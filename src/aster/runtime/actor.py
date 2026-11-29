@@ -2992,9 +2992,9 @@ class ActorRuntime:
         call_kwargs = call_kwargs or {}
 
         # Get current strategy
-        strategy = getattr(method, "_plan_strategy", None)
+        strategy = _current_strategy_var.get()
         if strategy is None:
-            strategy = _current_strategy_var.get()
+            strategy = getattr(method, "_plan_strategy", None)
 
         # Build evaluation context for DynamicContext expressions
         extra_context = {

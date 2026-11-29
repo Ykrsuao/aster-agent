@@ -47,7 +47,8 @@ def test_utf8_file_operations_with_utf8_mode_disabled(tmp_path, operation):
                         await shell.replace(anchor, replacement)
                     assert path.read_bytes() == expected.replace("\n", os.linesep).encode("utf-8")
                     after = path.stat()
-                    assert after.st_ino == before.st_ino
+                    # Atomic publication replaces the inode only after the full write succeeds.
+                    assert after.st_ino != before.st_ino
                     assert stat.S_IMODE(after.st_mode) == stat.S_IMODE(before.st_mode)
             finally:
                 await shell.close()

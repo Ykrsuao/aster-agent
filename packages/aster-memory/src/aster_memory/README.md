@@ -255,8 +255,9 @@ MemoryManager.install(agent, config=MemoryConfig(
    current consolidated one);
 3. **edge formation** — link memories whose embeddings are close;
 4. **re-score** importance (salience + access-frequency aware);
-5. **abstract** — an optional LLM `reasoner` turns clusters of episodes into compact
-   `reflection` memories (the generative abstraction step);
+5. **abstract** — an optional LLM `reasoner` turns the most recent episodes into compact
+   `reflection` memories, newest first and capped by `max_episodes_per_reflection`
+   (the generative abstraction step);
 6. **prune** — forget decayed memories.
 
 Deterministic steps (1, 3, 4, 6) run with no LLM. The generative steps (2, 5) only

@@ -195,6 +195,31 @@ def test_abstraction_with_reasoner_creates_skill_linked_to_episodes(store, emb):
     assert {e1.id, e2.id} <= targets
 
 
+def test_abstraction_uses_a_sorted_recent_window_and_links_only_selected_episodes(store, emb):
+    episodes = [
+        _add(store, emb, f"episode {timestamp}", type=MemoryType.EPISODE, created_at=timestamp)
+        for timestamp in (20, 10, 30)
+    ]
+    seen = []
+
+    def reasoner(batch):
+        seen.append([memory.id for memory in batch])
+        return [Memory(content="a lesson", type=MemoryType.REFLECTION)]
+
+    engine = _engine(store, emb, max_episodes_per_reflection=2)
+    assert engine._abstract_episodes(reasoner) == 1
+    latest = _add(store, emb, "new episode", type=MemoryType.EPISODE, created_at=40)
+    assert engine._abstract_episodes(reasoner) == 1
+    assert seen == [[episodes[2].id, episodes[0].id], [latest.id, episodes[2].id]]
+    reflections = [
+        memory for memory in store.all_memories() if memory.type is MemoryType.REFLECTION
+    ]
+    assert [
+        {edge.target_id for edge in memory.edges if edge.type is EdgeType.DERIVED_FROM}
+        for memory in reflections
+    ] == [set(batch) for batch in seen]
+
+
 @pytest.mark.parametrize("older_id,newer_id", [("a", "z"), ("z", "a")])
 def test_reconsolidate_archives_stale_and_keeps_current(store, emb, older_id, newer_id):
     # Give the facts explicit chronology even when the host clock has coarse ticks.

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import io
 import logging
 import os
 import stat
@@ -34,6 +33,7 @@ from aster_cli.coding.recovery import record_action
 from aster.agentdoc import pformat
 from aster.events import ExecutionResult
 from aster.runtime.event_manager import EventManager
+from aster.tools._atomic_file import atomic_write_text
 from aster.tools._bounded_io import FileTooLargeError, read_line_range, read_whole_file_checked
 from aster.tools.shell_tools import FileWrite, Match
 
@@ -368,11 +368,28 @@ class FileEditExecutor:
                         pass
                     if old_text and len(old_text) <= _MAX_EVENT_TEXT_CHARS:
                         start, end = 1, _line_count(old_text)
-            # Writing through the checked descriptor avoids reopening a replaced path.
-            with open(os.dup(fd), "r+b") as raw, io.TextIOWrapper(raw, encoding="utf-8") as writer:
-                writer.seek(0)
-                writer.write(written)
-                writer.truncate()
+
+            def before_commit() -> None:
+                nonlocal fd
+                current = os.fstat(fd)
+                named = path.stat(follow_symlinks=False)
+                parent = path.parent.stat()
+                if (
+                    current.st_nlink != 1
+                    or (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino)
+                    or self._parent_identity != (parent.st_dev, parent.st_ino)
+                    or _opened_file_path(fd) != path
+                    or _needs_approval(path, self._roots)
+                    or _protected_target(path, self._roots)
+                ):
+                    raise PermissionError("The file changed or is outside the approved boundary.")
+                if sys.platform == "win32":
+                    # Windows needs this handle closed to replace the file. The
+                    # atomic writer pins every ancestor until publication ends.
+                    os.close(fd)
+                    fd = -1
+
+            atomic_write_text(path, written, before_commit=before_commit)
             diff_path = (
                 path.relative_to(self._cwd).as_posix()
                 if path.is_relative_to(self._cwd)
@@ -425,7 +442,8 @@ class FileEditExecutor:
                 new_text=new_text,
             )
         finally:
-            os.close(fd)
+            if fd >= 0:
+                os.close(fd)
             if creating and not validated:
                 # shortcut: retain a refused empty file; pathname cleanup can delete
                 # a replacement. Upgrade with handle-relative creation/cleanup.

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for PredictStrategy."""
 
+import json
+
 import pytest
 from pydantic import BaseModel
 
@@ -80,25 +82,34 @@ class TestCreateResponseModel:
 
         assert "return type None" in str(exc_info.value)
 
-    def test_optional_unwraps_inner_type(self):
-        """Optional[X] unwraps to use X."""
+    @pytest.mark.parametrize("value", [None, {"name": "Alice"}])
+    def test_optional_preserves_nullable_model(self, value):
+        """Optional[X] wraps X and null in an object-rooted response schema."""
         strategy = self._create_strategy()
 
         class Person(BaseModel):
             name: str
 
         model = strategy._create_response_model(Person | None, "test")
-        # Should unwrap to Person
-        assert model is Person
+        schema = model.model_json_schema()
+        assert schema["type"] == "object"
+        assert schema["properties"]["value"]["anyOf"] == [
+            {"$ref": "#/$defs/Person"},
+            {"type": "null"},
+        ]
+        assert "value" in schema["required"]
+        assert model.model_validate({"value": value}).model_dump() == {"value": value}
 
-    def test_optional_basic_type_wrapped(self):
-        """Optional[str] unwraps and wraps str."""
+    @pytest.mark.parametrize("value", [None, "hello"])
+    def test_optional_basic_type_wrapped(self, value):
+        """Optional[str] preserves both string and null in the value wrapper."""
         strategy = self._create_strategy()
         model = strategy._create_response_model(str | None, "test")
 
-        # Should create wrapper model for str
-        assert hasattr(model, "model_fields")
-        assert "value" in model.model_fields
+        schema = model.model_json_schema()
+        assert schema["type"] == "object"
+        assert schema["properties"]["value"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+        assert model.model_validate({"value": value}).model_dump() == {"value": value}
 
     def test_model_name_generated(self):
         """Generated model name is based on method name."""
@@ -375,15 +386,16 @@ class TestPredictStrategyIntegration:
         assert "no return type annotation" in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_optional_type(self):
-        """Test structured output with Optional return type."""
+    @pytest.mark.parametrize("value", [None, {"name": "Diana", "age": 28}])
+    async def test_optional_type(self, value):
+        """Optional models return None or the declared model after one LLM call."""
 
         class Person(BaseModel):
             name: str
             age: int
 
-        # LLM returns valid Person (Optional unwraps to Person)
-        content = '{"name": "Diana", "age": 28}'
+        # Nullable responses use an object wrapper so null is a valid value.
+        content = json.dumps({"value": value})
         fake_llm = FakeLLMClient(
             scripted_responses=[
                 LLMResponse(
@@ -406,9 +418,12 @@ class TestPredictStrategyIntegration:
         agent_instance = TestAgent()
         result = await agent_instance.find_person()
 
-        assert isinstance(result, Person)
-        assert result.name == "Diana"
-        assert result.age == 28
+        if value is None:
+            assert result is None
+        else:
+            assert isinstance(result, Person)
+            assert result.model_dump() == value
+        assert fake_llm.call_count == 1
 
 
 class TestStripXMLWrapper:

@@ -316,34 +316,44 @@ class MemoryManager:
 
         if dedup and self.store.count() > 0:
             # Dedup within own scope only — never reinforce another agent's memory.
-            for nid, cos in self.store.knn(emb, self.config.write.dedup_top_k, owner=self.role):
-                if cos >= self.config.write.dedup_threshold:
-                    with self.store.edit(nid) as existing:
-                        if (
-                            existing is None
-                            or existing.archived
-                            or existing.type != type
-                            or not owner_matches(existing.owner, self.role)
-                        ):
-                            continue
-                        existing.log_access(
-                            self._access("reinforced"),
-                            cap=self.config.observability.access_log_cap,
+            limit = self.config.write.dedup_top_k
+            while limit > 0:
+                candidates = self.store.knn(emb, limit, owner=self.role)
+                for nid, cos in candidates:
+                    if cos >= self.config.write.dedup_threshold:
+                        with self.store.edit(nid) as existing:
+                            if (
+                                existing is None
+                                or existing.archived
+                                or existing.type != type
+                                or existing.status != mem.status
+                                or not owner_matches(existing.owner, self.role)
+                            ):
+                                continue
+                            existing.log_access(
+                                self._access("reinforced"),
+                                cap=self.config.observability.access_log_cap,
+                            )
+                            existing.reinforcement_count += 1
+                            existing.importance = max(existing.importance, mem.importance)
+                            existing.salience = max(existing.salience, mem.salience)
+                        self.stats.reinforced += 1
+                        self._emit(
+                            MemoryWritten(
+                                memory_id=existing.id,
+                                mem_type=type.value,
+                                op="reinforce",
+                                importance=existing.importance,
+                            )
                         )
-                        existing.reinforcement_count += 1
-                        existing.importance = max(existing.importance, mem.importance)
-                        existing.salience = max(existing.salience, mem.salience)
-                    self.stats.reinforced += 1
-                    self._emit(
-                        MemoryWritten(
-                            memory_id=existing.id,
-                            mem_type=type.value,
-                            op="reinforce",
-                            importance=existing.importance,
+                        mem_logger.debug(
+                            "memory.reinforce id=%s type=%s", existing.id[:8], type.value
                         )
-                    )
-                    mem_logger.debug("memory.reinforce id=%s type=%s", existing.id[:8], type.value)
-                    return existing.id  # NOOP: reinforced the duplicate
+                        return existing.id  # NOOP: reinforced the duplicate
+                if len(candidates) < limit or candidates[-1][1] < self.config.write.dedup_threshold:
+                    break
+                # Closed todos and other types must not exhaust the candidate budget.
+                limit *= 4
 
         self.store.add(mem, emb)
         self.stats.writes += 1

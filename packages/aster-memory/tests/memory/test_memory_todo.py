@@ -9,7 +9,7 @@ from aster_memory import (
     MemoryToolsMixin,
     MemoryType,
 )
-from aster_memory.config import EmbeddingConfig, SpontaneousConfig
+from aster_memory.config import EmbeddingConfig, SpontaneousConfig, VectorConfig
 from aster_memory.descriptors import to_status
 from aster_memory.schema import Memory, _now
 
@@ -72,6 +72,43 @@ def test_update_memory_closes_todo(agent):
     mid = agent.remember("ship the migration guide", type="todo")
     assert agent.update_memory(mid, status="DONE") is True
     assert mgr.store.get(mid).status == "done"
+
+
+@pytest.mark.parametrize("status", ["done", "dropped"])
+@pytest.mark.parametrize("dedup", [True, False])
+def test_repeated_todo_stays_open_after_dedup_and_reflection(agent, status, dedup):
+    mgr = _install(agent)
+    old = agent.remember("run the production backup", type="todo")
+    agent.update_memory(old, status=status)
+    fresh = mgr.remember("run the production backup", type=MemoryType.TODO, dedup=dedup)
+    assert fresh != old
+    fresh_memory = mgr.store.get(fresh)
+    assert fresh_memory is not None and fresh_memory.status == "open"
+
+    mgr.reflect()
+
+    old_memory = mgr.store.get(old)
+    fresh_memory = mgr.store.get(fresh)
+    assert old_memory is not None and old_memory.status == status
+    assert fresh_memory is not None and not fresh_memory.archived
+    assert fresh_memory.status == "open"
+    assert [memory.id for memory in mgr._open_todos(10)] == [fresh]
+
+
+@pytest.mark.parametrize("backend", ["numpy", "sqlite_vec"])
+@pytest.mark.parametrize("status", ["done", "dropped"])
+def test_closed_todos_do_not_hide_an_open_duplicate(agent, status, backend):
+    if backend == "sqlite_vec":
+        pytest.importorskip("sqlite_vec")
+    mgr = _install(agent, vector=VectorConfig(backend=backend))
+    content = "run the production database backup and verify"
+    for _ in range(5):
+        closed = agent.remember(content, type="todo")
+        agent.update_memory(closed, status=status)
+    pending = agent.remember(content + " nightly", type="todo")
+
+    assert agent.remember(content, type="todo") == pending
+    mgr.uninstall()
 
 
 def test_update_status_on_non_todo_raises(agent):

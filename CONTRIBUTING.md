@@ -87,6 +87,31 @@ The default root `uv run pytest` collection includes the CLI, ACP, bench and mem
 
 `linux-terminal` and `windows-core-smoke` run Rust formatting, Clippy, tests and a release build. The Linux job also runs the Python terminal launcher and real ACP subprocess protocol regressions; Rust transport tests cover backend startup and process-tree cleanup using the synced Python environment. Windows additionally checks installed wheels and the complete terminal bundle. Tests in `tests/test_native_windows.py` exercise public interfaces on Windows, and WSL supplies additional Linux coverage.
 
+Real microVM tests must also run on native Windows. Dispatch CI with
+`windows_sandbox` on a dedicated runner labelled `self-hosted`, `Windows`, `X64`
+and `microsandbox-whp`, with Windows Hypervisor Platform enabled. The job checks
+the host platform and `msb doctor` before executing the sandbox suite; an unusable
+runtime fails the job. The runner should be disposable and run trusted refs only.
+To run the same checks locally in PowerShell:
+
+```powershell
+uv sync --locked --all-extras
+uv run --no-sync msb doctor
+uv run --no-sync pytest -m "not integration and not stress and not sandbox"
+uv run --no-sync pytest -m "sandbox and not integration and not stress" --durations=20
+uv run --no-sync pytest -m "sandbox and stress and not integration" tests/runtime/sandbox
+uv run --no-sync pytest -m stress tests/viewer
+uv run --no-sync msb ls
+```
+
+The sandbox suite covers Linux guests on each host, including broker calls,
+permissions, path translation, resource limits, cancellation and cleanup. A WSL
+run is Linux coverage; record it separately from Windows. Live provider calls
+remain opt-in and are not part of these commands.
+The Linux unit and Windows core CI jobs also run the viewer pressure tests with
+real HTTP ingestion and SQLite persistence. These record queue-full retries and
+verify all accepted spans after shutdown; they do not enforce a latency SLA.
+
 For terminal development, install Python dependencies before running Rust tests:
 
 ```sh

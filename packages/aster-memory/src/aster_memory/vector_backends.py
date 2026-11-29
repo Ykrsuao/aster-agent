@@ -149,10 +149,19 @@ class SqliteVecVectorIndex:
         self._conn.commit()
 
     def query(self, vector: np.ndarray, k: int) -> list[tuple[str, float]]:
+        if k > 4096:
+            # vec0 caps MATCH queries at 4096; scan to preserve larger result requests.
+            sql = (
+                f"SELECT memory_id, vec_distance_L2(embedding, ?) AS distance "
+                f"FROM {self._table} ORDER BY distance LIMIT ?"
+            )
+        else:
+            sql = (
+                f"SELECT memory_id, distance FROM {self._table} "
+                f"WHERE embedding MATCH ? AND k = ? ORDER BY distance"
+            )
         rows = self._conn.execute(
-            f"SELECT memory_id, distance FROM {self._table} "
-            f"WHERE embedding MATCH ? AND k = ? ORDER BY distance",
-            (self._serialize(vector.astype(np.float32).tolist()), k),
+            sql, (self._serialize(vector.astype(np.float32).tolist()), k)
         ).fetchall()
         out: list[tuple[str, float]] = []
         for mid, dist in rows:

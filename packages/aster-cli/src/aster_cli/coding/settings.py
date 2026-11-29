@@ -140,16 +140,21 @@ def load_task_budget(workspace: str | Path) -> TaskBudgetLimits | None:
     return TaskBudgetLimits.model_validate(dict(value))
 
 
-def _project_memory_document(workspace: str | Path) -> tuple[Path, dict[str, Any]]:
-    """Read only the explicit settings belonging to this trusted workspace."""
-    import yaml
-
+def _project_memory_path(workspace: str | Path) -> Path:
     root = Path(workspace).expanduser().resolve()
     if not workspace_trust.is_trusted(root):
         raise ValueError("Project memory requires a trusted workspace.")
     path = root / ".aster" / _SETTINGS_FILENAME
     if not path.resolve().is_relative_to(root):
         raise ValueError("Project memory settings must stay inside the workspace.")
+    return path
+
+
+def _project_memory_document(workspace: str | Path) -> tuple[Path, dict[str, Any]]:
+    """Read only the explicit settings belonging to this trusted workspace."""
+    import yaml
+
+    path = _project_memory_path(workspace)
     try:
         value = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
@@ -184,22 +189,25 @@ def disable_project_memory(workspace: str | Path) -> None:
 
     import yaml
 
-    path, document = _project_memory_document(workspace)
-    document.setdefault("coding", {}).setdefault("project_memory", {})["enabled"] = False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=".settings-", delete=False
-        ) as stream:
-            staged = Path(stream.name)
-            yaml.safe_dump(document, stream, allow_unicode=True, sort_keys=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        staged.replace(path)
-    finally:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
+    from aster_cli._tui_model import _settings_write_lock
+
+    path = _project_memory_path(workspace)
+    with _settings_write_lock(path):
+        path, document = _project_memory_document(workspace)
+        document.setdefault("coding", {}).setdefault("project_memory", {})["enabled"] = False
+        staged: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent, prefix=".settings-", delete=False
+            ) as stream:
+                staged = Path(stream.name)
+                yaml.safe_dump(document, stream, allow_unicode=True, sort_keys=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            staged.replace(path)
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
 
 
 def _setting_paths(settings: Mapping[str, Any], section: str) -> list[str | Path]:

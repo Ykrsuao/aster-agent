@@ -142,6 +142,37 @@ async def test_save_close_reopen_recall_delete_and_persistently_disable(tmp_path
     assert memory.inspect() == []
 
 
+def test_memory_off_waits_for_model_settings_writer(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from aster_cli._tui_model import _settings_write_lock, _write_tui_model
+    from aster_cli.coding import settings as coding_settings
+
+    root = tmp_path / "workspace"
+    path = _configure(root)
+    entered = Event()
+    real_document = coding_settings._project_memory_document
+
+    def read_document(workspace):
+        entered.set()
+        return real_document(workspace)
+
+    monkeypatch.setattr(coding_settings, "_project_memory_document", read_document)
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        with _settings_write_lock(path):
+            saving = workers.submit(coding_settings.disable_project_memory, root)
+            # A competing writer must not read an old document before acquiring the lock.
+            assert not entered.wait(0.15)
+            _write_tui_model(path, "new-model")
+        saving.result(timeout=5)
+
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["tui"]["default_model"] == "new-model"
+    assert saved["coding"]["project_memory"]["enabled"] is False
+    assert saved["unrelated"] == {"keep": "保留"}
+
+
 @pytest.mark.parametrize("action", ["status", "list", "view", "delete", "off"])
 async def test_memory_controls_remain_available_after_budget_stops(tmp_path, make_agent, action):
     root = tmp_path / "workspace"

@@ -116,6 +116,33 @@ async def test_encoding_failure_preserves_target(tmp_path, observed_events, exis
         assert not path.exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS named data streams")
+@pytest.mark.parametrize("operation", ["write_file", "replace"])
+async def test_windows_named_streams_survive_file_edit(tmp_path, observed_events, operation):
+    manager, events = observed_events
+    target = tmp_path / "note.txt"
+    target.write_bytes(b"original")
+    streams = {
+        "Zone.Identifier": b"[ZoneTransfer]\r\nZoneId=3\r\n",
+        "user_note": bytes(range(256)) * 8192,
+        "empty": b"",
+    }
+    for name, value in streams.items():
+        Path(f"{target}:{name}").write_bytes(value)
+    code = (
+        "await self.shell.write_file('note.txt', 'changed')"
+        if operation == "write_file"
+        else "await self.shell.replace('note.txt', 'original', 'changed')"
+    )
+    result = await _executor(code, tmp_path, manager).run_cell(code)
+
+    assert result.success, result.error
+    assert target.read_bytes() == b"changed"
+    assert {name: Path(f"{target}:{name}").read_bytes() for name in streams} == streams
+    assert len([event for event in events if isinstance(event, FileEdit)]) == 1
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["note.txt"]
+
+
 @pytest.mark.parametrize("operation", ["read", "write_file", "replace"])
 async def test_maps_only_the_target_and_preserves_path_looking_content(
     tmp_path, observed_events, operation
@@ -167,6 +194,71 @@ async def test_mapped_path_does_not_replace_the_original_source_approval(tmp_pat
     assert isinstance(result.error, PermissionError)
     assert not result.has_return
     assert list(tmp_path.iterdir()) == []
+    assert events == []
+
+
+@pytest.mark.parametrize("operation", ["write_file", "replace"])
+async def test_partial_write_failure_preserves_original(
+    tmp_path, observed_events, monkeypatch, operation
+):
+    import errno
+    import io
+
+    manager, events = observed_events
+    target = tmp_path / "note.txt"
+    original = b"ORIGINAL DATA MUST SURVIVE"
+    target.write_bytes(original)
+    code = (
+        "await self.shell.write_file('note.txt', 'NEW CONTENT')"
+        if operation == "write_file"
+        else "await self.shell.replace('note.txt', 'ORIGINAL', 'NEW')"
+    )
+    executor = _executor(code, tmp_path, manager)
+    real_wrapper = io.TextIOWrapper
+
+    class PartialFailure(real_wrapper):
+        def write(self, value):
+            super().write(value[:4])
+            self.flush()
+            raise OSError(errno.ENOSPC, "disk full after partial write")
+
+    monkeypatch.setattr(io, "TextIOWrapper", PartialFailure)
+    result = await executor.run_cell(code)
+
+    assert isinstance(result.error, OSError)
+    assert result.error.errno == errno.ENOSPC
+    assert target.read_bytes() == original
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["note.txt"]
+    assert events == []
+
+
+async def test_protected_link_added_during_staging_prevents_publication(
+    tmp_path, observed_events, monkeypatch
+):
+    manager, events = observed_events
+    directory = tmp_path / "files"
+    directory.mkdir()
+    target = directory / "note.txt"
+    target.write_bytes(b"original")
+    code = "await self.shell.write_file('files/note.txt', 'changed')"
+    executor = _executor(code, tmp_path, manager)
+    fsync = os.fsync
+
+    def make_protected(fd):
+        fsync(fd)
+        if sys.platform == "win32":
+            import _winapi
+
+            _winapi.CreateJunction(str(directory), str(tmp_path / ".aster"))
+        else:
+            (tmp_path / ".aster").symlink_to(directory, target_is_directory=True)
+
+    monkeypatch.setattr(os, "fsync", make_protected)
+    result = await executor.run_cell(code)
+
+    assert isinstance(result.error, PermissionError)
+    assert target.read_bytes() == b"original"
+    assert sorted(path.name for path in directory.iterdir()) == ["note.txt"]
     assert events == []
 
 
@@ -386,9 +478,10 @@ async def test_opened_file_is_closed_on_every_execution_outcome(
         assert isinstance(result.error, ValueError)
     else:
         assert result.success
-    assert len(closed) == 1
-    with pytest.raises(OSError):
-        os.fstat(closed[0])
+    assert closed
+    for fd in closed:
+        with pytest.raises(OSError):
+            os.fstat(fd)
     assert (tmp_path / "note.txt").read_text() == ("safe" if outcome == "success" else "original")
 
 

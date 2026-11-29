@@ -90,13 +90,32 @@ def test_backend_archive_removes_from_index(backend, emb):
     store.close()
 
 
-def test_all_available_backends_agree_on_ranking(emb):
-    """The whole point of the protocol: identical data -> identical top-k order."""
+@pytest.mark.parametrize("k", [4096, 4097, 5000])
+def test_sqlite_vec_large_query_keeps_ranking_and_count(k):
+    _require("sqlite_vec")
+    with closing(
+        MemoryStore(":memory:", vector_config=VectorConfig(backend="sqlite_vec"), embedding_dim=2)
+    ) as store:
+        with store.transaction():
+            for i in range(4097):
+                store.add(Memory(id=f"other-{i}", content="other"), np.array([0.0, 1.0]))
+            store.add(Memory(id="best", content="best"), np.array([1.0, 0.0]))
+
+        ranked = store.knn(np.array([1.0, 0.0]), k)
+
+        assert len(ranked) == min(k, 4098)
+        assert ranked[0] == ("best", pytest.approx(1.0))
+        assert len({mid for mid, _ in ranked}) == len(ranked)
+        assert all(score == pytest.approx(0.0, abs=1e-6) for _, score in ranked[1:])
+
+
+def test_all_available_backends_agree_on_ranking(emb, record_property):
+    """Distinct scores make identical data produce identical top-k order."""
     texts = [
         "deploy ship release production",
         "the cat sat on the mat",
         "kubernetes pod crashloop backoff",
-        "rollback with make undeploy",
+        "rollback production with make undeploy",
     ]
     query = "how to deploy and ship a release to production"
 
@@ -104,7 +123,7 @@ def test_all_available_backends_agree_on_ranking(emb):
     for backend in ALL_BACKENDS:
         try:
             _require(backend)
-        except Exception:
+        except pytest.skip.Exception:
             continue
         store = _store(backend)
         ids = []
@@ -117,8 +136,10 @@ def test_all_available_backends_agree_on_ranking(emb):
         rankings[backend] = [ids.index(mid) for mid in order]
         store.close()
 
+    record_property("compared_backends", ",".join(rankings))
     assert "numpy" in rankings
     baseline = rankings["numpy"]
+    assert baseline == [0, 2, 3, 1]
     for backend, order in rankings.items():
         assert order == baseline, f"{backend} ranking {order} != numpy {baseline}"
 

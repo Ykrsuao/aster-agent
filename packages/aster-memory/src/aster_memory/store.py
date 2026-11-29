@@ -710,7 +710,8 @@ class MemoryStore:
         always match."""
         if "@" in owner:
             return "owner IN (?, '')", [owner]
-        return "(owner = ? OR owner LIKE ? OR owner = '')", [owner, owner + "@%"]
+        prefix = owner + "@"
+        return "(owner = ? OR substr(owner, 1, ?) = ? OR owner = '')", [owner, len(prefix), prefix]
 
     @classmethod
     def _filters(cls, *, include_archived: bool, owner: str | None) -> tuple[str, list[object]]:

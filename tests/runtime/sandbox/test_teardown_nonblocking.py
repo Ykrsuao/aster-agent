@@ -9,7 +9,6 @@ checks event-loop progress and both public close entry points without booting a 
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -39,34 +38,40 @@ class _SlowVM:
         self.destroyed = True
 
 
+class _GatedVM(_SlowVM):
+    """Cleanup can finish only after another coroutine releases it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def destroy(self, *, force: bool, timeout: float) -> None:
+        assert force and timeout > 0
+        self.calls += 1
+        self.entered.set()
+        await self.release.wait()
+        self.destroyed = True
+
+
 @pytest.mark.asyncio
 async def test_async_teardown_does_not_block_the_event_loop():
     ex = SandboxedExecutor(_Agent(), SandboxConfig(require=False), cell_timeout=10.0)
-    vm = _SlowVM()
+    vm = _GatedVM()
     ex._vm = vm
-
-    ticks = 0
-
-    async def heartbeat() -> None:
-        nonlocal ticks
-        for _ in range(40):
-            await asyncio.sleep(0.01)
-            ticks += 1
-
-    hb = asyncio.create_task(heartbeat())
-    await asyncio.sleep(0)  # let the heartbeat task start
-    t0 = time.monotonic()
-    await ex.aclose()
-    teardown_s = time.monotonic() - t0
-    # Capture progress before waiting for the heartbeat itself to finish.
-    ticks_during_teardown = ticks
-    await hb
+    closing = asyncio.create_task(ex.aclose())
+    try:
+        await asyncio.wait_for(vm.entered.wait(), timeout=10)
+        # This coroutine must run while destruction is still waiting for us.
+        assert not vm.destroyed, "cleanup blocked the event loop until destruction finished"
+        assert not closing.done(), "close returned before VM destruction finished"
+        assert ex._vm is vm
+    finally:
+        vm.release.set()
+        await asyncio.wait_for(closing, timeout=10)
 
     assert vm.calls == 1 and vm.destroyed
-    assert teardown_s >= _SlowVM.DESTROY_S * 0.8
-    assert ticks_during_teardown >= 20, (
-        f"event loop was blocked during teardown (only {ticks_during_teardown} ticks)"
-    )
+    assert ex._vm is None and ex._closed
 
 
 def test_close_sync_waits_for_vm_cleanup_without_a_running_loop():

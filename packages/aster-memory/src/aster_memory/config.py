@@ -110,7 +110,7 @@ class ReflectionPolicy(BaseModel, frozen=True):
     only_top_level: bool = True  # nested subagent calls do NOT each reflect
     entrypoint_methods: tuple[str, ...] = ()  # () = any top-level method
     background: bool = False  # False = await inline (deterministic); True = create_task
-    max_episodes_per_reflection: int = 50
+    max_episodes_per_reflection: int = 50  # most recent first; id breaks timestamp ties
     merge_threshold: float = 0.95  # cosine >= this -> merge duplicates
     edge_threshold: float = 0.80  # cosine >= this -> add a 'related' edge
     max_edges_per_node: int = 5

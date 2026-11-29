@@ -59,6 +59,110 @@ async def test_real_vm_keeps_namespace_and_brokers_state(tmp_path):
         await executor.aclose()
 
 
+@pytest.mark.stress
+async def test_parallel_real_vms_keep_state_and_workspaces_isolated(tmp_path):
+    import microsandbox as sdk
+
+    rounds = 12
+    services = [Service(), Service()]
+    workspaces = [tmp_path / f"worker-{index}" for index in range(len(services))]
+    executors = []
+    vm_names = []
+    for index, (service, workspace) in enumerate(zip(services, workspaces, strict=True)):
+        workspace.mkdir()
+        (workspace / "owner.txt").write_text(str(index), encoding="utf-8")
+        service.value = index * 100
+        executors.append(
+            SandboxedExecutor(
+                service,
+                SandboxConfig(workspace=str(workspace)),
+                cell_timeout=15,
+                framework_builtins={
+                    "worker_id": index,
+                    "state_path": workspace / "state.txt",
+                },
+            )
+        )
+
+    async def exercise(index, executor):
+        for step in range(1, rounds + 1):
+            result = await executor.run_cell(
+                "assert Path('owner.txt').read_text() == str(worker_id)\n"
+                "counter += 1\n"
+                "value = await self.bump_async()\n"
+                "assert value == worker_id * 100 + counter\n"
+                "payload = f'{worker_id}:{counter}:{value}'\n"
+                "state_path.write_text(payload, encoding='utf-8')\n"
+                "(counter, value, self.read_path(state_path))",
+                execution_count=step + 1,
+            )
+            assert result.error is None, result.error
+            assert result.returned_value == (
+                step,
+                index * 100 + step,
+                f"{index}:{step}:{index * 100 + step}",
+            )
+
+    try:
+        initialized = await asyncio.gather(
+            *(executor.run_cell("from pathlib import Path\ncounter = 0") for executor in executors),
+            return_exceptions=True,
+        )
+        for result in initialized:
+            if isinstance(result, BaseException):
+                raise result
+            assert result.error is None, result.error
+        vm_names = await asyncio.gather(*(executor._vm.name for executor in executors))
+        outcomes = await asyncio.gather(
+            *(exercise(index, executor) for index, executor in enumerate(executors)),
+            return_exceptions=True,
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+        assert len(set(vm_names)) == len(executors)
+        for index, (service, workspace) in enumerate(zip(services, workspaces, strict=True)):
+            assert service.value == index * 100 + rounds
+            assert (workspace / "owner.txt").read_text(encoding="utf-8") == str(index)
+            assert (workspace / "state.txt").read_text(encoding="utf-8") == (
+                f"{index}:{rounds}:{index * 100 + rounds}"
+            )
+    finally:
+        closed = await asyncio.gather(
+            *(executor.aclose() for executor in executors), return_exceptions=True
+        )
+        for outcome in closed:
+            if isinstance(outcome, BaseException):
+                raise outcome
+    for name in vm_names:
+        with pytest.raises(sdk.SandboxNotFoundError):
+            await sdk.Sandbox.get(name)
+
+
+async def test_real_vm_does_not_inherit_or_mutate_host_environment(tmp_path, monkeypatch):
+    import os
+
+    variable = "ASTER_TEST_HOST_ONLY_SECRET"
+    monkeypatch.setenv(variable, "synthetic-host-secret")
+    executor = SandboxedExecutor(
+        Service(),
+        SandboxConfig(workspace=str(tmp_path)),
+        cell_timeout=15,
+        framework_builtins={"variable": variable},
+    )
+    try:
+        result = await executor.run_cell(
+            "import os\nassert variable not in os.environ\nos.environ[variable] = 'guest-only'"
+        )
+        assert result.error is None, result.error
+        result = await executor.run_cell("os.environ[variable]")
+        assert result.error is None, result.error
+        assert result.returned_value == "guest-only"
+        assert os.environ[variable] == "synthetic-host-secret"
+    finally:
+        await executor.aclose()
+
+
 @pytest.mark.parametrize("strategy_type", [CodeActStrategy, CodeActV2])
 async def test_real_codeact_returns_guest_result(tmp_path, strategy_type):
     def response(code):
@@ -155,22 +259,32 @@ def test_framework_read_grants_respect_system_paths_opt_out(tmp_path):
 
 
 async def test_async_tools_are_lazy_and_host_paths_round_trip(tmp_path):
-    path = tmp_path / "输入 with spaces.txt"
+    workspace = tmp_path / "工作区 with spaces"
+    workspace.mkdir()
+    path = workspace / "输入 with spaces.txt"
     path.write_text("你好", encoding="utf-8")
     service = Service()
     executor = SandboxedExecutor(
         service,
-        SandboxConfig(workspace=str(tmp_path)),
+        SandboxConfig(workspace=str(workspace)),
         cell_timeout=15,
         framework_builtins={"input_path": path},
     )
     try:
         result = await executor.run_cell(
             "pending = self.bump_async()\nassert self.value == 2\nawait pending\n"
-            "assert self.value == 3\nprint(input_path.read_text(encoding='utf-8'))\nprint(self.read_path(input_path))"
+            "assert self.value == 3\nprint(input_path.read_text(encoding='utf-8'))\n"
+            "print(self.read_path(input_path))\n"
+            "output_path = input_path.with_name('输出 # [1].txt')\n"
+            "output_path.write_text('往返成功', encoding='utf-8')\n"
+            "assert self.read_path(output_path) == '往返成功'\n"
+            "output_path"
         )
         assert result.error is None, result.error
         assert result.stdout.splitlines() == ["你好", "你好"]
+        output_path = workspace / "输出 # [1].txt"
+        assert result.returned_value == output_path
+        assert output_path.read_text(encoding="utf-8") == "往返成功"
     finally:
         await executor.aclose()
 

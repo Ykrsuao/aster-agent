@@ -19,7 +19,7 @@ import threading
 import typing
 import uuid
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -265,9 +265,44 @@ class SQLiteEventBackend:
         # up at the right number. ``store()`` keeps it coherent when a
         # caller writes a tag higher than the current value.
         self._next_tag_num: int = self.max_tag_num() + 1
+        self._transaction_depth = 0
+        self._transaction_failed = False
         # Optional callback invoked on OperationalError("disk I/O error")
         # to allow the owning StorageManager to reconnect before retry.
         self._on_io_error: typing.Callable[[], None] | None = None
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Keep a compound event update in one transaction, including tag counters."""
+        with self._lock:
+            savepoint = f"event_write_{self._transaction_depth}"
+            counters = self._insertion_counter, self._next_tag_num
+            self._conn.execute(f"SAVEPOINT {savepoint}")
+            self._transaction_depth += 1
+            try:
+                yield
+                self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            except BaseException as error:
+                self._insertion_counter, self._next_tag_num = counters
+                try:
+                    if self._conn.in_transaction:
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        self._conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                except BaseException as rollback_error:
+                    error.add_note(f"Savepoint rollback failed: {rollback_error}")
+                    try:
+                        self._conn.rollback()
+                    except BaseException as connection_error:
+                        # Never let a later write or storage.close() commit a partial collapse.
+                        self._transaction_failed = True
+                        error.add_note(f"Connection rollback failed: {connection_error}")
+                        try:
+                            self._conn.close()
+                        except BaseException as close_error:
+                            error.add_note(f"Connection close failed: {close_error}")
+                raise
+            finally:
+                self._transaction_depth -= 1
 
     def register_event_type(self, cls: type[EventBase]) -> None:
         """Register a custom EventBase subclass for deserialization.
@@ -356,7 +391,11 @@ class SQLiteEventBackend:
             try:
                 self._do_store(tag, event, data, order)
             except sqlite3.OperationalError as e:
-                if "disk I/O error" not in str(e) or self._on_io_error is None:
+                if (
+                    self._transaction_depth
+                    or "disk I/O error" not in str(e)
+                    or self._on_io_error is None
+                ):
                     raise
                 logger.warning("store(%s): disk I/O error, attempting reconnect + retry", tag)
                 self._on_io_error()
@@ -389,7 +428,7 @@ class SQLiteEventBackend:
         raise CorruptDatabaseError(str(exc)) from exc
 
     def _do_store(self, tag: str, event: EventBase, data: str, order: int) -> None:
-        with self._conn:
+        with nullcontext() if self._transaction_depth else self._conn:
             self._conn.execute(
                 "INSERT INTO events (tag, event_id, event_type, status, data, insertion_order) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -407,7 +446,11 @@ class SQLiteEventBackend:
             try:
                 return fn()
             except sqlite3.OperationalError as e:
-                if "disk I/O error" not in str(e) or self._on_io_error is None:
+                if (
+                    self._transaction_depth
+                    or "disk I/O error" not in str(e)
+                    or self._on_io_error is None
+                ):
                     raise
                 logger.warning("disk I/O error, attempting reconnect + retry")
                 self._on_io_error()
@@ -461,7 +504,7 @@ class SQLiteEventBackend:
                 elif hasattr(event, key):
                     setattr(event, key, value)
             new_data = self._serialize(event)
-            with self._conn:
+            with nullcontext() if self._transaction_depth else self._conn:
                 self._conn.execute(
                     "UPDATE events SET data = ?, status = ? WHERE tag = ?",
                     (new_data, event.status.value, tag),
@@ -483,7 +526,7 @@ class SQLiteEventBackend:
                 return False
             if row is None:
                 return False
-            with self._conn:
+            with nullcontext() if self._transaction_depth else self._conn:
                 self._conn.execute("DELETE FROM events WHERE tag = ?", (tag,))
                 self._conn.execute("DELETE FROM active_tags WHERE tag = ?", (tag,))
             return True
@@ -500,7 +543,7 @@ class SQLiteEventBackend:
                 return False
             event.status = status
             new_data = self._serialize(event)
-            with self._conn:
+            with nullcontext() if self._transaction_depth else self._conn:
                 self._conn.execute(
                     "UPDATE events SET data = ?, status = ? WHERE tag = ?",
                     (new_data, status.value, tag),
@@ -524,7 +567,7 @@ class SQLiteEventBackend:
 
     def insert_active_tag(self, tag: str, index: int) -> None:
         with self._lock:
-            with self._conn:
+            with nullcontext() if self._transaction_depth else self._conn:
                 # Collapses leave gaps: a list index is not a stored position.
                 rows = self._conn.execute(
                     "SELECT position FROM active_tags ORDER BY position"
@@ -546,7 +589,7 @@ class SQLiteEventBackend:
 
     def remove_active_tag(self, tag: str) -> bool:
         with self._lock:
-            with self._conn:
+            with nullcontext() if self._transaction_depth else self._conn:
                 cursor = self._conn.execute("DELETE FROM active_tags WHERE tag = ?", (tag,))
             return cursor.rowcount > 0
 
@@ -584,7 +627,7 @@ class SQLiteEventBackend:
 
     def clear(self) -> None:
         with self._lock:
-            with self._conn:
+            with nullcontext() if self._transaction_depth else self._conn:
                 self._conn.execute("DELETE FROM events")
                 self._conn.execute("DELETE FROM active_tags")
             self._insertion_counter = 0
@@ -940,6 +983,7 @@ class SQLiteStorageManager:
             raise
         self._conn = new_conn
         self._backend._conn = self._conn
+        self._backend._transaction_failed = False
 
     @property
     def event_backend(self) -> SQLiteEventBackend:
@@ -1368,16 +1412,19 @@ class SQLiteStorageManager:
         try:
             lock = getattr(self, "_db_lock", None)
             conn = getattr(self, "_conn", None)
+            failed = getattr(getattr(self, "_backend", None), "_transaction_failed", False)
             if conn is not None:
                 if lock is not None:
                     with lock:
                         try:
-                            conn.commit()
+                            if not failed:
+                                conn.commit()
                         finally:
                             conn.close()
                 else:
                     try:
-                        conn.commit()
+                        if not failed:
+                            conn.commit()
                     finally:
                         conn.close()
         finally:

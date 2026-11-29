@@ -15,6 +15,8 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+from aster.tools._atomic_file import _windows_open
+
 _FILE_BYTES = 2 * 1024 * 1024
 _SEARCH_BYTES = 16 * 1024 * 1024
 _SEARCH_ENTRIES = 2000
@@ -28,39 +30,6 @@ def _integer(value: int, name: str, maximum: int) -> int:
     if type(value) is not int or not 1 <= value <= maximum:
         raise ValueError(f"{name} must be an integer between 1 and {maximum}.")
     return value
-
-
-def _windows_open(path: Path) -> int:
-    """Pin the named object against replacement, including directory junctions."""
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    create = kernel.CreateFileW
-    create.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    ]
-    create.restype = wintypes.HANDLE
-    close = kernel.CloseHandle
-    close.argtypes = [wintypes.HANDLE]
-    close.restype = wintypes.BOOL
-    # READ, share READ/WRITE (not DELETE), OPEN_EXISTING, open directories and
-    # reparse points themselves. Every component is checked before proceeding.
-    handle = create(str(path), 0x80000000, 3, None, 3, 0x02200000, None)
-    if handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
-    except BaseException:
-        close(handle)
-        raise
 
 
 class WorkspaceFiles:

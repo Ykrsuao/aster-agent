@@ -19,6 +19,7 @@ from aster.tracing._context_sideband import (
     JournalPayload,
     set_journal_payload,
 )
+from aster.tracing._secret_scrubber import scrub_value
 
 
 def _hash(content: str) -> str:
@@ -44,10 +45,9 @@ def build_journal_payload(messages: list[Any]) -> JournalPayload:
     """Build a :class:`JournalPayload` from a rendered message list.
 
     Walks each ``RenderedMessage.parts`` (populated by block-aware
-    formatters), hashes every ``BlockPart.content`` with SHA-256, and
-    constructs a skeleton that mirrors the wire message shape but with
-    block references replaced by their hashes.  Messages without
-    ``parts`` are carried through as-is (plain ``content``).
+    formatters), scrubs the journal copy before hashing with SHA-256, and
+    constructs a skeleton with references to the scrubbed blocks. Plain
+    message content uses the same path; provider messages remain unchanged.
 
     The shape returned here must match what
     :class:`aster.tracing._litellm_journal.MessageJournalCallback`
@@ -67,6 +67,7 @@ def build_journal_payload(messages: list[Any]) -> JournalPayload:
 
         entry: dict[str, Any] = {"role": role_s}
         if reasoning := getattr(msg, "reasoning", None):
+            reasoning, _ = scrub_value(reasoning)
             h = _hash(reasoning)
             blocks[h] = reasoning
             entry["reasoning_content_hash"] = h
@@ -75,8 +76,9 @@ def build_journal_payload(messages: list[Any]) -> JournalPayload:
             parts_repr: list[dict[str, Any]] = []
             for part in msg.parts:
                 if part.kind == "block":
-                    h = _hash(part.content)
-                    blocks[h] = part.content
+                    content, _ = scrub_value(part.content)
+                    h = _hash(content)
+                    blocks[h] = content
                     parts_repr.append({"block_hash": h, "key": part.key})
                 else:  # text
                     parts_repr.append({"text": part.text})
@@ -87,7 +89,7 @@ def build_journal_payload(messages: list[Any]) -> JournalPayload:
             # on each /v1/journal/calls POST.  ``_send_new_blocks`` ships
             # the same hash at most once per session, collapsing the
             # per-call journal record to O(delta).
-            content_s = str(msg.content)
+            content_s, _ = scrub_value(str(msg.content))
             h = _hash(content_s)
             blocks[h] = content_s
             entry["parts"] = [{"block_hash": h}]
@@ -96,6 +98,7 @@ def build_journal_payload(messages: list[Any]) -> JournalPayload:
             entry["tool_calls"] = []
             for tc in msg.tool_calls:
                 args = tc.arguments if isinstance(tc.arguments, str) else json.dumps(tc.arguments)
+                args, _ = scrub_value(args)
                 ah = _hash(args)
                 blocks[ah] = args
                 entry["tool_calls"].append(
@@ -110,12 +113,13 @@ def build_journal_payload(messages: list[Any]) -> JournalPayload:
         if msg.images:
             img_hashes: list[str] = []
             for img in msg.images:
-                s = _encode_image(img)
+                s, _ = scrub_value(_encode_image(img))
                 h = _hash(s)
                 blocks[h] = s
                 img_hashes.append(h)
             entry["image_hashes"] = img_hashes
 
+        entry, _ = scrub_value(entry)
         skeleton.append(entry)
 
     return JournalPayload(skeleton=skeleton, blocks=blocks)

@@ -27,7 +27,7 @@ from aster.events import (
     Summary,
 )
 from aster.runtime.context_vars import _current_event_format_var, _get_agent_call_stack
-from aster.runtime.event_backend import EventBackend, InMemoryBackend
+from aster.runtime.event_backend import EventBackend, InMemoryBackend, event_transaction
 from aster.task_budget import TaskBudgetError
 
 if TYPE_CHECKING:
@@ -501,6 +501,10 @@ class EventManager:
         if type is not None:
             _validate_event_type_name(type, action="query")
 
+        if limit is not None and limit < 0:
+            raise ValueError("limit must be non-negative")
+        if limit == 0:
+            return []
         events = list(self._backend.all_events())
 
         # Apply type filter
@@ -650,105 +654,60 @@ class EventManager:
     # === Archive Operations ===
 
     def collapse(self, start_tag: str, end_tag: str, summary_text: str | None = None) -> str:
-        """Archive a range of events and create a Summary marker.
+        """Atomically replace active events in a range with a Summary marker.
 
-        This is the primary method for both truncation and summarization:
-        - collapse("2", "40") → truncation (summary_text=None)
-        - collapse("2", "40", summary_text="...") → summarization
-
-        After collapse, the range is replaced with a single tag "start..end":
-        - keys() changes from ["1", "2", ..., "40", "41"] to ["1", "2..40", "41"]
-        - manager["5"] still returns the original event (stable access)
-        - manager["2..40"] returns the new Summary
-
-        Args:
-            start_tag: First tag to collapse (inclusive), e.g., "2"
-            end_tag: Last tag to collapse (inclusive), e.g., "40"
-            summary_text: Optional LLM-generated summary. None = truncation.
-
-        Returns:
-            The tag of the newly created Summary (e.g., "2..40").
+        Archived originals remain readable by their original tags. Overlapping
+        summaries are included in full, preserving their archive tree.
         """
-        # Parse tag numbers for range calculation
+        if summary_text is not None and not isinstance(summary_text, str):
+            raise TypeError("summary_text must be a string or None")
         start_num = self._parse_tag_start(start_tag)
         end_num = self._parse_tag_end(end_tag)
 
-        # Find events/tags to collapse
-        tags_to_collapse: list[str] = []
-        for tag in self._backend.active_tags():
-            tag_start = self._parse_tag_start(tag)
-            tag_end = self._parse_tag_end(tag)
-            # Include if ranges overlap
-            if tag_start <= end_num and tag_end >= start_num:
-                tags_to_collapse.append(tag)
+        with event_transaction(self._backend):
+            active_tags = self._backend.active_tags()
+            tags_to_collapse = [
+                tag
+                for tag in active_tags
+                if self._parse_tag_start(tag) <= end_num and self._parse_tag_end(tag) >= start_num
+            ]
+            if not tags_to_collapse:
+                raise ValueError(f"No active events in range '{start_tag}'..'{end_tag}'")
 
-        if not tags_to_collapse:
-            raise ValueError(f"No active events in range '{start_tag}'..'{end_tag}'")
-
-        if len(tags_to_collapse) == 1:
-            tag = tags_to_collapse[0]
-            existing = self._backend.get(tag)
-            if isinstance(existing, Summary):
-                # Reusing its tag must preserve the archive tree and active position.
-                self._backend.update(tag, summary_text=summary_text)
+            existing = self._backend.get(tags_to_collapse[0])
+            if len(tags_to_collapse) == 1 and isinstance(existing, Summary):
+                summary_tag = tags_to_collapse[0]
+                self._backend.update(summary_tag, summary_text=summary_text)
                 existing.summary_text = summary_text
-                self._emit(existing)
-                return tag
+                summary = existing
+            else:
+                actual_start = min(self._parse_tag_start(tag) for tag in tags_to_collapse)
+                actual_end = max(self._parse_tag_end(tag) for tag in tags_to_collapse)
+                summary_tag = f"{actual_start}..{actual_end}"
+                summary = Summary(
+                    summary_tag=summary_tag,
+                    replaced_range=(actual_start, actual_end),
+                    children_tags=tags_to_collapse,
+                    summary_text=summary_text,
+                    doc=(
+                        "Search original events (including archived): "
+                        'self.events.query(query="keyword", limit=10). '
+                        f'Read by tag, e.g. self.events["{actual_start}"]. '
+                        f'Expand this summary: self.events[self.events["{summary_tag}"].children_tags]. '
+                        "For nested summaries, expand their children_tags again. "
+                        "Inspect originals when exact wording or omitted details matter."
+                    ),
+                )
+                summary.tag = summary_tag
+                insert_idx = active_tags.index(tags_to_collapse[0])
+                self._backend.store(summary_tag, summary)
+                for tag in tags_to_collapse:
+                    self._backend.set_status(tag, EventStatus.ARCHIVED)
+                    self._backend.remove_active_tag(tag)
+                self._backend.remove_active_tag(summary_tag)
+                self._backend.insert_active_tag(summary_tag, insert_idx)
 
-        # Archive the events and remove from active list
-        for tag in tags_to_collapse:
-            self._backend.set_status(tag, EventStatus.ARCHIVED)
-            self._backend.remove_active_tag(tag)
-
-        # Calculate the full range for the new summary (flatten nested summaries)
-        actual_start = min(self._parse_tag_start(t) for t in tags_to_collapse)
-        actual_end = max(self._parse_tag_end(t) for t in tags_to_collapse)
-
-        # Create the summary tag (flattened range)
-        summary_tag = f"{actual_start}..{actual_end}"
-
-        # Find insertion point (where first collapsed tag was)
-        first_collapsed_start = self._parse_tag_start(tags_to_collapse[0])
-        insert_idx = 0
-        active_tags = self._backend.active_tags()
-        for i, tag in enumerate(active_tags):
-            if self._parse_tag_start(tag) > first_collapsed_start:
-                insert_idx = i
-                break
-        else:
-            insert_idx = len(active_tags)
-
-        # Create the Summary
-        summary = Summary(
-            summary_tag=summary_tag,
-            replaced_range=(actual_start, actual_end),
-            children_tags=tags_to_collapse,
-            summary_text=summary_text,
-            # Keep recovery instructions independent of the generated summary.
-            doc=(
-                "Search original events (including archived): "
-                'self.events.query(query="keyword", limit=10). '
-                f'Read by tag, e.g. self.events["{actual_start}"]. '
-                f'Expand this summary: self.events[self.events["{summary_tag}"].children_tags]. '
-                "For nested summaries, expand their children_tags again. "
-                "Inspect originals when exact wording or omitted details matter."
-            ),
-        )
-        summary.tag = summary_tag
-
-        # Store via backend (this adds to events list and tag mapping)
-        # But we need to insert at specific position, so use lower-level methods
-        # First store the event (adds to end of events list)
-        self._backend.store(summary_tag, summary)
-        # Remove from end of active list (store adds it there)
-        self._backend.remove_active_tag(summary_tag)
-        # Insert at correct position
-        self._backend.insert_active_tag(summary_tag, insert_idx)
-
-        # Emit symmetrically with add() so "Summary" subscribers actually
-        # see collapses. Historically collapse() was silent.
         self._emit(summary)
-
         return summary_tag
 
     # === Introspection (internal) ===

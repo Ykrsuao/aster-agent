@@ -42,6 +42,7 @@ from typing import Annotated, Any
 from aster._platform import is_native_windows
 from aster.agentdoc import hidden, spec
 from aster.skill import Skill
+from aster.tools._atomic_file import atomic_write_text
 from aster.tools._bash_session import BashSession
 from aster.tools._bounded_io import (
     DEFAULT_MAX_FILE_BYTES,
@@ -1033,9 +1034,9 @@ class ShellTools(Skill):
             ):
                 new_text += "\n"
             new_content = "".join(before) + new_text + "".join(after)
-            # Validate before write_text() truncates the original file.
+            # Validate encoding before staging the replacement.
             new_content.encode("utf-8")
-            resolved.write_text(new_content, encoding="utf-8")
+            atomic_write_text(resolved, new_content)
 
             diff = f"--- a/{target.path}\n+++ b/{target.path}\n"
             diff += f"@@ -{target.start},{target.end - target.start + 1} @@\n"
@@ -1069,9 +1070,9 @@ class ShellTools(Skill):
                 )
 
             new_content = content.replace(old_text, new, 1)
-            # Validate before write_text() truncates the original file.
+            # Validate encoding before staging the replacement.
             new_content.encode("utf-8")
-            resolved.write_text(new_content, encoding="utf-8")
+            atomic_write_text(resolved, new_content)
 
             return FileWrite(
                 path=target,
@@ -1098,7 +1099,7 @@ class ShellTools(Skill):
         content.encode("utf-8")
         resolved = self._resolve_path(path)
         resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_text(content, encoding="utf-8")
+        atomic_write_text(resolved, content)
         line_count = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
         return FileWrite(
             path=path,

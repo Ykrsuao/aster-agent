@@ -51,6 +51,8 @@ class EventQuery:
     limit: int | None = None
 
     def __post_init__(self) -> None:
+        if self.limit is not None and self.limit < 0:
+            raise ValueError("limit must be non-negative")
         if self.type is not None:
             _validate_event_type_name(self.type, action="query")
 
@@ -102,6 +104,8 @@ class EventQuery:
         Returns:
             Filtered list of events
         """
+        if self.limit == 0:
+            return []
         filtered = events
 
         # Filter by call_id (events store call_id in metadata, not as attribute)

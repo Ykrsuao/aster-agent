@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      windows_sandbox:
+        description: Run native microVM tests on a Windows runner with WHP enabled
+        type: boolean
+        default: false
       macos_native:
         description: Run experimental native macOS tests (not currently supported)
         type: boolean
@@ -75,6 +79,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Unit tests (no live API calls)
         run: uv run pytest -q -m "not integration and not stress and not sandbox"
+      - name: Viewer ingestion pressure with real SQLite
+        run: >-
+          uv run --no-sync pytest -q -m stress tests/viewer
+          -o junit_logging=system-out
+          --junitxml=artifacts/linux-viewer-stress.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-viewer-stress
+          path: artifacts/linux-viewer-stress.xml
 
   linux-terminal:
     name: Linux native terminal
@@ -143,13 +157,71 @@ jobs:
       # separate checks of the compatibility utilities. No provider keys are used.
       - name: Sandbox containment tests
         run: >-
-          uv run --no-sync pytest -v -m sandbox --maxfail=3
+          uv run --no-sync pytest -v -m "sandbox and not integration and not stress" --maxfail=3
           --durations=20 --junitxml=artifacts/linux-sandbox.xml
+      - name: Concurrent microVM isolation
+        run: >-
+          uv run --no-sync pytest -v -m "sandbox and stress and not integration"
+          tests/runtime/sandbox --junitxml=artifacts/linux-sandbox-stress.xml
       - name: Upload Linux sandbox results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: linux-sandbox
+          path: artifacts/
+
+  windows-sandbox:
+    name: Windows native sandbox
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_sandbox
+    runs-on: [self-hosted, Windows, X64, microsandbox-whp]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    permissions:
+      contents: read
+    env:
+      ASTER_MODEL_METADATA_REFRESH: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      MSB_HOME: ${{ runner.temp }}/aster-msb-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - name: Install microsandbox runtime
+        run: uv sync --locked --all-extras
+      - name: Check native Windows microVM runtime
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          uv run --no-sync python -c "import sys; assert sys.platform == 'win32', sys.platform"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-sync msb doctor 2>&1 | Tee-Object artifacts/windows-doctor.log
+          exit $LASTEXITCODE
+      - name: Native sandbox containment tests
+        run: >-
+          uv run --no-sync pytest -v -m "sandbox and not integration and not stress"
+          --maxfail=3 --durations=20 --junitxml=artifacts/windows-sandbox.xml
+      - name: Concurrent microVM isolation
+        run: >-
+          uv run --no-sync pytest -v -m "sandbox and stress and not integration"
+          tests/runtime/sandbox --junitxml=artifacts/windows-sandbox-stress.xml
+      - name: Verify sandbox cleanup
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $remaining = uv run --no-sync msb ls --format json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $remaining | Set-Content -Encoding utf8 artifacts/windows-cleanup.json
+          if (@($remaining | ConvertFrom-Json).Count -ne 0) {
+            throw 'The test runtime still contains sandboxes; see windows-cleanup.json'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-sandbox
           path: artifacts/
 
   python-313-error-compat:
@@ -264,7 +336,7 @@ jobs:
       # A runner without usable virtualization fails instead of skipping them.
       - name: Real macOS microVM and ACP tests
         run: |
-          uv run --no-sync pytest -q -m sandbox --maxfail=1 \
+          uv run --no-sync pytest -q -m "sandbox and not integration and not stress" --maxfail=1 \
             tests/runtime/sandbox/test_bootstrap.py \
             tests/runtime/sandbox/test_microsandbox_backend.py \
             tests/runtime/sandbox/test_codeact_sandbox.py \
@@ -508,6 +580,7 @@ jobs:
           tests/test_mcp/test_oauth_error_privacy.py
           tests/tracing/test_secret_scrubber.py
           tests/tracing/test_secret_scrubber_export.py
+          tests/tools/test_atomic_file.py
           packages/aster-cli/tests/test_coding_instructions.py
           packages/aster-cli/tests/test_start_dev_links.py
           packages/aster-cli/tests/test_tui_model.py
@@ -525,6 +598,20 @@ jobs:
         with:
           name: windows-security
           path: ${{ runner.temp }}/windows-security.xml
+      - name: Viewer ingestion pressure with real SQLite
+        shell: pwsh
+        env:
+          ASTER_MODEL_METADATA_REFRESH: "False"
+          LITELLM_LOCAL_MODEL_COST_MAP: "True"
+        run: >-
+          uv run --no-sync pytest -q -m stress tests/viewer
+          -o junit_logging=system-out
+          --junitxml="$env:RUNNER_TEMP/windows-viewer-stress.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-viewer-stress
+          path: ${{ runner.temp }}/windows-viewer-stress.xml
       - name: Terminal delivery and acceptance harness regressions
         shell: pwsh
         env:

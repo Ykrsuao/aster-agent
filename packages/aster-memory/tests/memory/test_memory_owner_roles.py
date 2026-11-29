@@ -92,6 +92,35 @@ def test_other_roles_stay_isolated(shared_path):
         b_agent.forget(mid)
 
 
+@pytest.mark.parametrize(
+    "scope, foreign",
+    [
+        ("Planner", "planner@other"),
+        ("Build_Agent", "BuildXAgent@other"),
+        ("role%name", "roleXname@other"),
+    ],
+)
+def test_sql_owner_scope_matches_literal_roles(shared_path, scope, foreign):
+    _, manager = _mgr(shared_path, "reader")
+    try:
+        records = [
+            Memory(content="deployment note", owner=owner)
+            for owner in (scope, f"{scope}@mine", "", foreign)
+        ]
+        for memory in records:
+            manager.store.add(memory, manager.embedder.embed(memory.embedding_text()))
+        expected = {memory.id for memory in records if owner_matches(memory.owner, scope)}
+        assert {memory.id for memory in manager.store.all_memories(owner=scope)} == expected
+        assert manager.store.count(owner=scope) == len(expected)
+        assert set(manager.store.keyword_search("deployment", 10, owner=scope)) == expected
+        assert {
+            mid
+            for mid, _ in manager.store.knn(manager.embedder.embed("deployment"), 10, owner=scope)
+        } == expected
+    finally:
+        manager.uninstall()
+
+
 def test_exact_instance_read(shared_path):
     a1_agent, _ = _mgr(shared_path, "agentx@aaaa1111")
     a1_agent.remember("written by instance one", type="info")
@@ -150,13 +179,14 @@ def test_reflection_merges_across_instances_of_same_role(shared_path):
 # --------------------------------------------------------------------------
 # the M3 patch-miss regression: open-todo section is role-scoped
 # --------------------------------------------------------------------------
-def test_always_todo_section_does_not_leak_other_roles(shared_path):
-    b_agent, _ = _mgr(shared_path, "other@cccc3333")
+@pytest.mark.parametrize("own_role, other_role", [("agentx", "other"), ("Planner", "planner")])
+def test_always_todo_section_does_not_leak_other_roles(shared_path, own_role, other_role):
+    b_agent, _ = _mgr(shared_path, f"{other_role}@cccc3333")
     b_agent.remember("other role's commitment to ship docs", type="todo")
 
     a_agent, a = _mgr(
         shared_path,
-        "agentx@aaaa1111",
+        f"{own_role}@aaaa1111",
         spontaneous=SpontaneousConfig(inject_open_todos="always"),
     )
     a_agent.remember("agentx commitment to update the readme", type="todo")

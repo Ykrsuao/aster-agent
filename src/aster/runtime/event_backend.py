@@ -11,7 +11,8 @@ The EventManager uses a backend for storage while handling:
 - Query convenience methods (search, since, for_call, etc.)
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any, Protocol, runtime_checkable
 
 from aster.context_blocks import EventBase, EventStatus
@@ -212,6 +213,45 @@ class EventBackend(Protocol):
         ...
 
 
+@contextmanager
+def event_transaction(backend: EventBackend) -> Iterator[None]:
+    """Use backend atomic writes, or undo a failed collapse on legacy backends."""
+    transaction: Callable[[], AbstractContextManager[None]] | None = getattr(
+        backend, "transaction", None
+    )
+    if callable(transaction):
+        with transaction():
+            yield
+        return
+
+    # shortcut: legacy backends need working undo writes; implement transaction() for durable atomicity.
+    active = list(backend.active_tags())
+    tags = {backend.find_tag(event) for event in backend.all_events()}
+    originals = {
+        tag: event.model_copy() for tag in active if (event := backend.get(tag)) is not None
+    }
+    try:
+        yield
+    except BaseException as error:
+        try:
+            for event in list(backend.all_events()):
+                tag = backend.find_tag(event)
+                if tag is not None and tag not in tags:
+                    backend.remove(tag)
+            for tag, event in originals.items():
+                fields: dict[str, Any] = {"status": event.status}
+                if hasattr(event, "summary_text"):
+                    fields["summary_text"] = getattr(event, "summary_text", None)
+                backend.update(tag, **fields)
+            for tag in list(backend.active_tags()):
+                backend.remove_active_tag(tag)
+            for index, tag in enumerate(active):
+                backend.insert_active_tag(tag, index)
+        except BaseException as rollback_error:
+            error.add_note(f"Legacy event backend rollback failed: {rollback_error}")
+        raise
+
+
 class InMemoryBackend:
     """In-memory implementation of EventBackend.
 
@@ -233,6 +273,31 @@ class InMemoryBackend:
         # writes a tag higher than the current value, so direct stores
         # and ``allocate_next_tag()`` never collide.
         self._next_tag_num: int = self.max_tag_num() + 1
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Restore event identities and history order if a compound write fails."""
+        events = self._events.copy()
+        tags = self._tag_to_event.copy()
+        active = self._active_tags.copy()
+        next_tag = self._next_tag_num
+        fields = [
+            (event, vars(event).copy(), event.__pydantic_fields_set__.copy()) for event in events
+        ]
+        try:
+            yield
+        except BaseException:
+            self._events[:] = events
+            self._tag_to_event.clear()
+            self._tag_to_event.update(tags)
+            self._active_tags[:] = active
+            self._next_tag_num = next_tag
+            for event, original, fields_set in fields:
+                vars(event).clear()
+                vars(event).update(original)
+                event.__pydantic_fields_set__.clear()
+                event.__pydantic_fields_set__.update(fields_set)
+            raise
 
     def store(self, tag: str, event: EventBase) -> None:
         self._events.append(event)

@@ -17,7 +17,7 @@ import math
 from collections.abc import Callable
 
 from aster_memory.config import ForgetPolicy
-from aster_memory.schema import Memory, MemoryType, _now
+from aster_memory.schema import Memory, MemoryType, _now, owner_matches
 from aster_memory.store import MemoryStore
 
 _HOUR = 3600.0
@@ -85,12 +85,21 @@ class ForgettingEngine:
         for m in self.store.all_memories(owner=self.owner):
             if should_stop is not None and should_stop():
                 break
-            if self.should_prune(m, now):
+            if not self.should_prune(m, now):
+                continue
+            with self.store.transaction():
+                current = self.store.get(m.id)
+                if (
+                    current is None
+                    or not owner_matches(current.owner, self.owner)
+                    or not self.should_prune(current, now)
+                ):
+                    continue
                 if self.config.archive_vs_delete == "delete":
-                    self.store.delete(m.id)
+                    self.store.delete(current.id)
                 else:
-                    self.store.archive(m.id)
-                pruned.append(m.id)
+                    self.store.archive(current.id)
+                pruned.append(current.id)
         return pruned
 
 

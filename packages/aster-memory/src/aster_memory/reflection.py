@@ -188,6 +188,7 @@ class ReflectionEngine:
                         dup is None
                         or dup.archived
                         or dup.type != current.type
+                        or dup.status != current.status
                         or not owner_matches(dup.owner, self.owner)
                         or dup_emb is None
                         or float(current_emb @ dup_emb) < self.config.merge_threshold
@@ -373,6 +374,7 @@ class ReflectionEngine:
         ]
         if not episodes or should_stop():
             return 0  # never START an LLM call when stopping
+        episodes.sort(key=lambda m: (m.created_at, m.id), reverse=True)
         sliced = episodes[: self.config.max_episodes_per_reflection]
         # A reasoner failure (e.g. an empty LLM reply) must be LOUD and retried
         # once — a silent ``return 0`` left consolidation dead for a whole run

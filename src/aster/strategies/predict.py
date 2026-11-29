@@ -50,7 +50,7 @@ class PredictStrategy(GenerationStrategy):
     The return type annotation is used to validate the output. Supports:
     - Pydantic models (used directly)
     - Basic types (str, int, bool, dict, list) - wrapped automatically
-    - Optional[T] - unwrapped to T
+    - Optional[T] - preserves None as a valid result
     - Nested models and complex types
 
     The strategy handles validation retry with clear error feedback if the LLM's
@@ -735,7 +735,7 @@ class PredictStrategy(GenerationStrategy):
         - list/tuple/set and basic types (str, int, bool) - wrap in model with a
           `value` field so the root schema stays `type: object` (the Responses API
           rejects array-rooted schemas; see issue 232)
-        - Optional[X] - unwrap to X
+        - Optional[X] - preserve X and None in the value wrapper
         - Nested types - preserve structure
 
         Args:
@@ -759,17 +759,11 @@ class PredictStrategy(GenerationStrategy):
         origin = get_origin(return_type)
         args = get_args(return_type)
 
-        # Handle Optional[X] → Union[X, None] - unwrap to inner type
-        # For Union types with multiple non-None types (e.g., int | float), pass through
-        # to create_model which handles them correctly via Pydantic's anyOf schema.
-        # Note: Python 3.10+ uses types.UnionType for X | Y syntax, while typing.Union is for Union[X, Y]
-        if origin is Union or origin is types.UnionType:
-            # Filter out None from Union (type(None) is NoneType singleton)
-            non_none_types = [t for t in args if t is not type(None)]
-            if len(non_none_types) == 1:
-                # Optional[X] case - recurse with the inner type
-                return self._create_response_model(non_none_types[0], method_name)
-            # Multiple non-None types: fall through to create_model which handles Union types
+        # Nullable models still need the public-only schema used by non-nullable models.
+        if origin in (Union, types.UnionType) and len(args) == 2 and type(None) in args:
+            inner = next(arg for arg in args if arg is not type(None))
+            if isinstance(inner, type) and issubclass(inner, BaseModel):
+                return_type = self._create_response_model(inner, method_name) | None
 
         # If already a Pydantic model, use it or a public-only subset
         if isinstance(return_type, type) and issubclass(return_type, BaseModel):
@@ -878,7 +872,10 @@ class PredictStrategy(GenerationStrategy):
             # RootModel takes the value directly, not as kwargs
             root_model_cls: type[RootModel[Any]] = response_model  # type: ignore[assignment]
             validated_root = root_model_cls(response_data)
-            # Return the unwrapped root value
+            if isinstance(original_return_type, type) and issubclass(
+                original_return_type, RootModel
+            ):
+                return validated_root
             return validated_root.root
 
         # Regular model validation
@@ -895,7 +892,11 @@ class PredictStrategy(GenerationStrategy):
 
         # Otherwise, unwrap the "value" field from wrapper model
         if hasattr(validated, "value"):
-            return getattr(validated, "value")  # noqa: B009
+            value = getattr(validated, "value", None)
+            original_cls = getattr(type(value), "_agentdoc_original_model", None)
+            if original_cls is not None and isinstance(value, BaseModel):
+                return original_cls(**value.model_dump())
+            return value
 
         # Fallback: return the model as-is (shouldn't happen)
         return validated

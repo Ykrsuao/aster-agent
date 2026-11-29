@@ -123,6 +123,51 @@ def test_prune_deletes_when_configured(store, emb):
     assert store.get(m.id) is None
 
 
+@pytest.mark.parametrize("mode", ["archive", "delete"])
+@pytest.mark.parametrize("change", ["importance", "touch", "owner", "todo", "delete"])
+def test_prune_rechecks_records_after_another_writer_changes_them(tmp_path, mode, change):
+    path = tmp_path / "memory.sqlite"
+    store, writer = MemoryStore(path), MemoryStore(path)
+    try:
+        now = time.time()
+        memory = Memory(
+            content="old deployment note",
+            owner="mine",
+            importance=1,
+            created_at=now - 100 * DAY,
+            last_accessed_at=now - 100 * DAY,
+        )
+        store.add(memory)
+        engine = ForgettingEngine(store, ForgetPolicy(archive_vs_delete=mode), owner="mine")
+
+        def update_after_snapshot():
+            if change == "delete":
+                writer.delete(memory.id)
+            else:
+                with writer.edit(memory.id) as current:
+                    assert current is not None
+                    if change == "importance":
+                        current.importance = 10
+                    elif change == "touch":
+                        current.touch(when=now)
+                    elif change == "owner":
+                        current.owner = "another"
+                    else:
+                        current.type = MemoryType.TODO
+                        current.status = "open"
+            return False
+
+        assert engine.prune(now=now, should_stop=update_after_snapshot) == []
+        current = store.get(memory.id)
+        if change == "delete":
+            assert current is None
+        else:
+            assert current is not None and not current.archived
+    finally:
+        writer.close()
+        store.close()
+
+
 def test_prune_disabled_is_noop(store, emb):
     now = time.time()
     m = Memory(
