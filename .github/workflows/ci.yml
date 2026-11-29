@@ -566,6 +566,22 @@ jobs:
         with:
           name: windows-memory
           path: ${{ runner.temp }}/windows-memory.xml
+      - name: Install ripgrep
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ripgrep-15.2.0-x86_64-pc-windows-msvc.zip'
+          $url = 'https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip'
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne '71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5') { throw 'ripgrep archive SHA-256 mismatch' }
+          $destination = Join-Path $env:RUNNER_TEMP 'ripgrep-15.2.0'
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+          $rg = Get-ChildItem -LiteralPath $destination -Filter rg.exe -File -Recurse | Select-Object -First 1
+          if (-not $rg) { throw 'rg.exe not found in verified archive' }
+          $rg.DirectoryName >> $env:GITHUB_PATH
+          & $rg.FullName --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Security regressions (no live API calls or VM)
         shell: pwsh
         env:
@@ -627,22 +643,6 @@ jobs:
           tests/test_terminal_acceptance_ci.py
           tests/test_terminal_acceptance_workflow.py
           tests/test_terminal_acceptance_worker_contract.py
-      - name: Install ripgrep
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'ripgrep-15.2.0-x86_64-pc-windows-msvc.zip'
-          $url = 'https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip'
-          $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri $url -OutFile $archive
-          $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne '71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5') { throw 'ripgrep archive SHA-256 mismatch' }
-          $destination = Join-Path $env:RUNNER_TEMP 'ripgrep-15.2.0'
-          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
-          $rg = Get-ChildItem -LiteralPath $destination -Filter rg.exe -File -Recurse | Select-Object -First 1
-          if (-not $rg) { throw 'rg.exe not found in verified archive' }
-          $rg.DirectoryName >> $env:GITHUB_PATH
-          & $rg.FullName --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:

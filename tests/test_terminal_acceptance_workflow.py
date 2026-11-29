@@ -68,7 +68,12 @@ def test_windows_core_smoke_uses_verified_ripgrep_release():
         Loader=yaml.BaseLoader,
     )
     job = workflow["jobs"]["windows-core-smoke"]
-    install = next(step for step in job["steps"] if step.get("name") == "Install ripgrep")
+    steps = job["steps"]
+    install = next(step for step in steps if step.get("name") == "Install ripgrep")
+    security = next(
+        step for step in steps if step.get("name", "").startswith("Security regressions")
+    )
+    assert steps.index(install) < steps.index(security)
     run = install["run"]
     assert "community.chocolatey.org" not in run
     assert "Get-FileHash -LiteralPath $archive -Algorithm SHA256" in run

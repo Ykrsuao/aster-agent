@@ -217,7 +217,9 @@ async def test_agent_default_reaches_docstring_and_call_context() -> None:
 
     result = await GreetingAgent().greet()
 
-    assert result == "Return hello.\n\nKeep this indentation.\n"
+    # CPython 3.13 removes docstring indentation during compilation.
+    assert result == (GreetingAgent.greet.__doc__ or "").replace("{greeting}", "hello")
+    assert inspect.cleandoc(result) == "Return hello.\n\nKeep this indentation."
     assert capture.call is not None
     assert capture.call.kwargs == {"greeting": "hello"}
     preview_call = CurrentCall.from_method(GreetingAgent.greet)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from importlib.machinery import ModuleSpec
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -118,6 +119,15 @@ async def test_cpu_exit_uses_installed_limit_when_ready_crosses_cpu_second(monke
         Stdin=SimpleNamespace(pipe=Mock()),
     )
     monkeypatch.setitem(sys.modules, "microsandbox", sdk)
+    # Serialization is mocked below; this protocol test needs no sandbox extras.
+    original_find_spec = backend.importlib.util.find_spec
+
+    def find_spec(name, package=None):
+        if name == "cloudpickle":
+            return ModuleSpec(name, loader=None)
+        return original_find_spec(name, package)
+
+    monkeypatch.setattr(backend.importlib.util, "find_spec", find_spec)
     monkeypatch.setattr(executor, "_mounts", Mock(return_value=[]))
     monkeypatch.setattr(executor, "_bootstrap", Mock(return_value={}))
     monkeypatch.setattr(executor, "_modules", Mock(return_value=[]))
