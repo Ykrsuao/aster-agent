@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from aster.agentdoc import FileBackedTruncatingStringIO, TruncatingStringIO
@@ -2833,11 +2833,7 @@ class ActorRuntime:
             # Strategy must be a GenerationStrategy instance
             if isinstance(strategy, GenerationStrategyABC):
                 # Use strategy's execute() method directly
-                from aster.strategies.current_call import (
-                    CurrentCall,
-                    merge_call_arguments,
-                    signature_parameter_names,
-                )
+                from aster.strategies.current_call import CurrentCall, merge_call_arguments
 
                 sig = inspect.signature(method)
                 merged_kwargs = merge_call_arguments(sig, args, kwargs)
@@ -2850,52 +2846,21 @@ class ActorRuntime:
                         raw_docstring, extra_context=merged_kwargs, error_mode="silent"
                     )
 
-                # Build CurrentCall for the strategy
-                # Extract return type annotation — use get_type_hints to
-                # resolve PEP 563 stringified annotations.
-                return_type = None
-                try:
-                    hints = get_type_hints(method, include_extras=True)
-                    return_annotation = hints.get("return", inspect.Signature.empty)
-                except (NameError, TypeError, AttributeError):
-                    return_annotation = sig.return_annotation
-                if return_annotation is not inspect.Signature.empty:
-                    return_type = return_annotation
-
-                # Extract pre-ellipsis code (setup code before ... marker)
-                # Use _original if method was wrapped by metaclass
-                from aster.ellipsis_detection import get_pre_ellipsis_code
-
-                original_method = getattr(method, "_original", method)
-                pre_ellipsis_code = get_pre_ellipsis_code(original_method)
-
-                # Use the call_id already pushed by the wrapper so events added
-                # during this call have metadata["call_id"] matching the agent
-                # call stack and runtime.current_call.id. CodeAct stores its
-                # display-only Task event tag separately on call.task_tag.
-                call_id = self._agent_call_id or str(uuid4())
-                call = CurrentCall(
-                    id=call_id,
-                    method_name=method_name,
-                    decorator="plan",
-                    signature=str(sig),
-                    docstring=expanded_docstring,
+                call = CurrentCall.from_method(
+                    method,
                     args=args,
-                    kwargs=merged_kwargs,
+                    kwargs=kwargs,
                     parent_id=self._agent_call_stack[-2]
                     if len(self._agent_call_stack) >= 2
                     else None,
-                    is_async=inspect.iscoroutinefunction(method),
-                    return_type=return_type,
-                    pre_ellipsis_code=pre_ellipsis_code,
-                    session_locals=call_session_locals,
-                    # Preserve Annotated parameter overrides on top-level calls,
-                    # just as the nested method wrapper does.
-                    param_specs=CurrentCall.from_method(method).param_specs,
-                    # Same live-signature names as from_method (excludes 'self'), so
-                    # format_parameters_as_code never re-parses the string.
-                    **signature_parameter_names(sig),
                 )
+                # Bind runtime identity before publishing the call to strategies
+                # so events, the agent call stack and current_call share an ID.
+                call.id = self._agent_call_id or str(uuid4())
+                call.method_name = method_name
+                call.docstring = expanded_docstring
+                call.kwargs = merged_kwargs
+                call.session_locals = call_session_locals
 
                 # Store current call context in context vars for RuntimeServices.generate()
                 # Using context vars (not instance attrs) allows parallel nested calls

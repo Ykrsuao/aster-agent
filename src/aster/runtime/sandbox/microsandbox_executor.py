@@ -11,6 +11,7 @@ import importlib.metadata
 import importlib.util
 import inspect
 import logging
+import math
 import os
 import platform
 import secrets
@@ -148,7 +149,7 @@ class SandboxedExecutor:
         self._messages: Any = None
         self._req_id = 0
         self._worker_pid: int | None = None
-        self._cpu_baseline = 0.0
+        self._cpu_limit = 0
         self._worker_failure: BaseException | None = None
         self._startup_task: asyncio.Task[None] | None = None
         self._cleanup_task: asyncio.Task[None] | None = None
@@ -501,6 +502,8 @@ class SandboxedExecutor:
                 raise SandboxUnavailable("microsandbox did not provide the worker input stream")
             self._messages = asyncio.Queue(maxsize=8)
             self._worker_failure = None
+            self._resource_error = None
+            self._cpu_limit = 0
             self._pump = asyncio.create_task(self._read_events())
             await self._sink.write(
                 frame(
@@ -515,13 +518,11 @@ class SandboxedExecutor:
             if ready.get("type") != "ready":
                 raise SandboxUnavailable(ready.get("error", "guest worker did not initialize"))
             self._worker_pid = ready["pid"]
-            self._cpu_baseline = ready["cpu_baseline"]
             self._degraded = ready.get("degraded", [])
             if self._degraded:
                 logger.warning(
                     "microsandbox guest has unavailable limits: %s", ", ".join(self._degraded)
                 )
-            self._resource_error = None
             if self._config.max_memory_mb or self._config.max_cpu_seconds:
                 self._watchdog = asyncio.create_task(self._watch_resources(ready))
         except BaseException as exc:
@@ -554,19 +555,40 @@ class SandboxedExecutor:
                         message = self._codec.loads(data, unmapped_fields=("error",))
                         if not isinstance(message, dict):
                             raise CellSerializationError("sandbox message must be an object")
+                        if message.get("type") == "ready":
+                            cpu_limit = message.get("cpu_limit")
+                            if (
+                                type(cpu_limit) is not int
+                                or cpu_limit < self._config.max_cpu_seconds
+                                or (not self._config.max_cpu_seconds and cpu_limit != 0)
+                            ):
+                                raise CellSerializationError("invalid guest CPU limit")
+                            # Install before queuing ready: an exit can share this frame batch.
+                            self._cpu_limit = cpu_limit
                         if message.get("type") == "worker_exit":
                             signum, cpu = message.get("signal"), message.get("cpu_seconds")
                             if (
-                                type(signum) is not int
-                                or not isinstance(cpu, int | float)
-                                or isinstance(cpu, bool)
+                                "cpu_seconds" not in message
+                                or type(signum) is not int
+                                or (
+                                    cpu is not None
+                                    and (
+                                        not isinstance(cpu, int | float)
+                                        or isinstance(cpu, bool)
+                                        or not math.isfinite(cpu)
+                                        or cpu < 0
+                                    )
+                                )
                             ):
                                 raise CellSerializationError("invalid guest exit information")
+                            if self._resource_error is not None:
+                                raise self._resource_error
                             # Linux SIGKILL / SIGXCPU, independent of host platform.
                             if (
                                 signum in (9, 24)
-                                and self._config.max_cpu_seconds
-                                and cpu >= self._cpu_baseline + self._config.max_cpu_seconds
+                                and self._cpu_limit
+                                and cpu is not None
+                                and cpu >= self._cpu_limit
                             ):
                                 raise CellTimeoutError("cell exceeded the worker CPU budget")
                             raise WorkerDiedError(

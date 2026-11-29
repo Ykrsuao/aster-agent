@@ -202,3 +202,86 @@ class TestIncrementalTurnLoading:
         assert "result" in data
         mock_store.get_descendant_spans.assert_called()
         mock_store.get_session_spans.assert_not_called()
+
+
+@pytest.fixture
+def journal_store(tmp_path, monkeypatch):
+    from aster.viewer import otlp_store
+
+    path = tmp_path / "journal-traces.db"
+    monkeypatch.setattr(otlp_store, "DB_PATH", path)
+    otlp_store.init_db()
+    root = _make_multi_agent_otlp_spans()[0]
+    generation = {
+        **root,
+        "spanId": "generation-1",
+        "parentSpanId": root["spanId"],
+        "name": "generation",
+        "attributes": [
+            *root["attributes"],
+            {"key": "generation.id", "value": {"stringValue": "generation-1"}},
+        ],
+    }
+    llm = {
+        **root,
+        "spanId": "llm-1",
+        "parentSpanId": generation["spanId"],
+        "name": "acompletion",
+        "attributes": [{"key": "openinference.span.kind", "value": {"stringValue": "LLM"}}],
+    }
+    otlp_store.ingest(
+        {
+            "resourceSpans": [
+                {
+                    "resource": {
+                        "attributes": [
+                            {"key": "session.id", "value": {"stringValue": "journal-session"}}
+                        ]
+                    },
+                    "scopeSpans": [{"spans": [root, generation, llm]}],
+                }
+            ]
+        }
+    )
+    otlp_store.ingest_journal_call(
+        {
+            "call_id": "journal-call",
+            "session_id": "journal-session",
+            "span_id": llm["spanId"],
+            "input_skeleton": [{"role": "user", "content": "JOURNAL_QUESTION"}],
+            "output_messages": [{"role": "assistant", "parts": [{"block_hash": "late-answer"}]}],
+        }
+    )
+    try:
+        yield otlp_store
+    finally:
+        otlp_store.close_db(path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["session", "turn"])
+async def test_fast_routes_restore_journal_and_pick_up_late_blocks(app, journal_store, endpoint):
+    params = {"session_id": "journal-session", "target_session_id": "root_a"}
+    if endpoint == "turn":
+        params["turn_index"] = 0
+    fast_params = {**params, "span_id": "root_agent_01"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for expected in ["<missing block: late-answer>", "JOURNAL_ANSWER"]:
+            regular = await client.get(f"/api/explorer/{endpoint}", params=params)
+            fast = await client.get(f"/api/explorer/{endpoint}-fast", params=fast_params)
+            assert regular.status_code == fast.status_code == 200
+            assert expected in regular.json()["result"]
+            assert expected in fast.json()["result"]
+            assert fast.json() == regular.json()
+            if endpoint == "turn":
+                assert "JOURNAL_QUESTION" in fast.json()["result"]
+            if expected.startswith("<missing"):
+                journal_store.ingest_journal_blocks(
+                    "journal-session", [{"hash": "late-answer", "content": "JOURNAL_ANSWER"}]
+                )
+            else:
+                assert "<missing block:" not in fast.json()["result"]
+        missing = await client.get(
+            f"/api/explorer/{endpoint}-fast", params={**fast_params, "span_id": "unknown"}
+        )
+        assert missing.status_code == 404

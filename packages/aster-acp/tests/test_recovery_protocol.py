@@ -51,16 +51,23 @@ async def test_process_kill_after_append_requires_review_before_continuing(
     marker = tmp_path / "effect-ready.json"
     fixture = Path(__file__).parent / "fixtures" / "recovery_agent.py"
     client = _Client()
+    executable = sys.executable
+    process_env = None
+    if sys.platform == "win32":
+        # Kill/wait must target the SQLite writer, not the venv redirector.
+        executable = sys._base_executable
+        process_env = {"__PYVENV_LAUNCHER__": sys.executable}
     async with (
         asyncio.timeout(90),
         spawn_agent_process(
             client,
-            sys.executable,
+            executable,
             str(fixture),
             "crash",
             phase,
             str(marker),
             operation,
+            env=process_env,
             cwd=tmp_path,
         ) as (connection, process),
     ):
@@ -79,7 +86,9 @@ async def test_process_kill_after_append_requires_review_before_continuing(
                         await prompt
                         pytest.fail("The process completed before reaching the crash boundary")
                     await asyncio.sleep(0.02)
-            action = json.loads(marker.read_text(encoding="utf-8"))["action_id"]
+            signal = json.loads(marker.read_text(encoding="utf-8"))
+            action = signal["action_id"]
+            assert signal["pid"] == process.pid, "Crash target must be the actual SQLite writer"
             assert (root / "append.txt").read_text(encoding="utf-8") == "once\n"
         finally:
             if process.returncode is None:

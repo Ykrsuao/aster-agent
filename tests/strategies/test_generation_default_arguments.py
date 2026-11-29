@@ -209,14 +209,19 @@ async def test_agent_default_reaches_docstring_and_call_context() -> None:
     class GreetingAgent(Agent, llm=FakeLLMClient()):
         @strategy(capture)
         async def greet(self, greeting: str = "hello") -> str:
-            """Return {greeting}."""
+            """Return {greeting}.
+
+            Keep this indentation.
+            """
             ...
 
     result = await GreetingAgent().greet()
 
-    assert result == "Return hello."
+    assert result == "Return hello.\n\nKeep this indentation.\n"
     assert capture.call is not None
     assert capture.call.kwargs == {"greeting": "hello"}
+    preview_call = CurrentCall.from_method(GreetingAgent.greet)
+    assert preview_call.docstring == "Return {greeting}.\n\nKeep this indentation."
 
 
 @pytest.mark.asyncio
@@ -259,21 +264,107 @@ def test_signature_parameter_names_classifies_every_parameter_kind() -> None:
 
 @pytest.mark.asyncio
 async def test_top_level_call_metadata_matches_from_method() -> None:
-    """The runtime's top-level call and from_method describe parameters identically."""
+    """Runtime and factory calls share the same method declaration and argument binding."""
     capture = _CaptureCallStrategy()
 
     class RenderAgent(Agent, llm=FakeLLMClient()):
         @strategy(capture)
-        async def render(self, head: str, /, *parts: str, suffix: str = "", **metadata: str) -> str:
+        async def render(
+            self,
+            head: Annotated[str, spec(max_string=7)],
+            /,
+            *parts: str,
+            suffix: str = "!",
+            **metadata: str,
+        ) -> str:
             """Render the parts."""
+            head = head.strip()
             ...
 
     await RenderAgent().render("h", "a", "b", source="x")
 
     assert capture.call is not None
-    nested = CurrentCall.from_method(RenderAgent.render)
-    for field_name in signature_parameter_names(None):
-        assert getattr(capture.call, field_name) == getattr(nested, field_name), field_name
+    from_method = CurrentCall.from_method(
+        RenderAgent.render, args=("h", "a", "b"), kwargs={"source": "x"}
+    )
+    for field_name in (
+        "signature",
+        "method_name",
+        "is_async",
+        "args",
+        "kwargs",
+        "return_type",
+        "param_specs",
+        "pre_ellipsis_code",
+        *signature_parameter_names(None),
+    ):
+        assert getattr(capture.call, field_name) == getattr(from_method, field_name), field_name
+    assert capture.call.return_type is str
+    assert capture.call.param_specs == {"head": {"max_string": 7}}
+    assert capture.call.pre_ellipsis_code == "head = head.strip()"
+    assert capture.call.bound_parameters() == {
+        "head": "h",
+        "parts": ("a", "b"),
+        "suffix": "!",
+        "metadata": {"source": "x"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_docstring_mutation_of_variadic_keywords_reaches_strategy() -> None:
+    """The strategy sees the same bound keyword dictionary that prompt expansion used."""
+    capture = _CaptureCallStrategy()
+
+    class RenderAgent(Agent, llm=FakeLLMClient()):
+        @strategy(capture)
+        async def render(self, **metadata: str) -> str:
+            """Prepare {metadata.update(source="updated") or "done"}."""
+            ...
+
+    assert await RenderAgent().render(source="original") == "Prepare done."
+    assert capture.call is not None
+    assert capture.call.kwargs["metadata"] == {"source": "updated"}
+    assert capture.call.bound_parameters() == {"metadata": {"source": "updated"}}
+
+
+@pytest.mark.asyncio
+async def test_nested_generation_preserves_call_identity_and_parent() -> None:
+    """Nested generation retains wrapper identity and restores its parent's call context."""
+    calls: dict[str, CurrentCall] = {}
+
+    class NestedCaptureStrategy(PurePythonStrategy):
+        async def execute(self, runtime: Any, call: CurrentCall) -> str:
+            calls[call.method_name] = call
+            assert call.id == runtime._agent_call_id
+            assert runtime.current_call is call
+            if call.method_name == "outer":
+                result = await runtime.agent.inner()
+                assert runtime.current_call is call
+                return result
+            return "done"
+
+    capture = NestedCaptureStrategy()
+
+    class NestedAgent(Agent, llm=FakeLLMClient()):
+        @strategy(capture)
+        async def outer(self) -> str:
+            """Run the inner task."""
+            ...
+
+        @strategy(capture)
+        async def inner(self) -> str:
+            """Return the result."""
+            ...
+
+    agent = NestedAgent()
+    try:
+        assert await agent.outer() == "done"
+        assert calls["outer"].parent_id is None
+        assert calls["inner"].parent_id == calls["outer"].id
+        assert calls["inner"].id != calls["outer"].id
+        assert agent.runtime.current_call is None
+    finally:
+        await agent.aclose()
 
 
 @pytest.mark.asyncio

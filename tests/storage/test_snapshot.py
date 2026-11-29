@@ -15,6 +15,7 @@ from aster import Agent, Context
 from aster.context_blocks import DynamicContext
 from aster.context_blocks.exceptions import ProtectedBlockError
 from aster.storage.snapshot import SNAPSHOT_VERSION, AgentSnapshot
+from aster.storage.sqlite import SQLiteStorageManager
 from aster.unifiedllm import FakeLLMClient
 
 
@@ -160,10 +161,11 @@ class TestDynamicContextPlacement:
 
 
 class TestOptionalContextSnapshot:
+    @pytest.mark.parametrize("backend", ["json", "sqlite"])
     @pytest.mark.parametrize("prefix", [False, True])
     @pytest.mark.parametrize("expression", [False, True])
     @pytest.mark.parametrize("disabled", [False, True])
-    def test_optional_block_round_trip(self, prefix, expression, disabled):
+    def test_optional_block_round_trip(self, prefix, expression, disabled, backend, tmp_path):
         agent = _SimpleAgent()
         content = {"expr": "self.value"} if expression else {"value": "catalog"}
         agent.context["catalog"] = Context(**content, prefix=prefix, optional=True)
@@ -176,7 +178,12 @@ class TestOptionalContextSnapshot:
         assert block.optional
 
         restored = _SimpleAgent()
-        saved.restore(restored)
+        if backend == "json":
+            saved.restore(restored)
+        else:
+            with SQLiteStorageManager(tmp_path / "context.db") as storage:
+                snapshot_id = storage.save_snapshot(agent)
+                storage.restore_snapshot(snapshot_id, restored)
         assert restored.context_manager.is_optional("catalog")
         assert restored.context_manager.is_disabled("catalog") is disabled
         raw = dict(restored.context_manager._raw_items())["catalog"]
@@ -244,3 +251,96 @@ class TestOptionalContextSnapshot:
 
         assert "catalog" not in restored.context_manager
         assert restored.context_manager.is_disabled("catalog")
+
+    @pytest.mark.parametrize("backend", ["json", "sqlite"])
+    @pytest.mark.parametrize("expression", [False, True])
+    @pytest.mark.parametrize("prefix", [False, True])
+    @pytest.mark.parametrize("optional", [False, True])
+    def test_literal_context_object_restores_as_user_declaration(
+        self, backend, expression, prefix, optional, tmp_path
+    ):
+        agent = _SimpleAgent()
+        value = (
+            Context(expr="self.value", prefix=prefix, optional=not optional)
+            if expression
+            else Context("catalog", prefix=prefix, optional=not optional)
+        )
+        # This older API allows Context itself to be stored as a literal.
+        agent.context_manager.set_static("catalog", value=value)
+        agent.context_manager.set_optional("catalog", optional)
+
+        restored = _SimpleAgent()
+        if backend == "json":
+            AgentSnapshot.model_validate_json(
+                AgentSnapshot.from_agent(agent).model_dump_json()
+            ).restore(restored)
+        else:
+            with SQLiteStorageManager(tmp_path / "literal-context.db") as storage:
+                snapshot_id = storage.save_snapshot(agent)
+                storage.restore_snapshot(snapshot_id, restored)
+
+        declaration = restored.context_manager.declaration("catalog")
+        assert declaration.prefix is prefix
+        # The snapshot field has precedence over the nested Context object.
+        assert declaration.optional is optional
+        assert not declaration.protected
+        if expression:
+            assert isinstance(declaration.value, DynamicContext)
+            assert declaration.expr == "self.value"
+        else:
+            assert restored.context_manager["catalog"] == "catalog"
+
+    @pytest.mark.parametrize("expression", [False, True])
+    def test_external_protected_literal_context_object_is_not_reinterpreted(self, expression):
+        agent = _SimpleAgent()
+        value = (
+            Context(expr="self.value", optional=True)
+            if expression
+            else Context("catalog", optional=True)
+        )
+        agent.context_manager.set_static("catalog", value=value)
+        saved = AgentSnapshot.from_agent(agent)
+        # Framework blocks are normally excluded; old or external JSON can
+        # nevertheless supply a serialized Context object under a protected key.
+        saved.context[0].key = "state"
+
+        restored = _SimpleAgent()
+        AgentSnapshot.model_validate_json(saved.model_dump_json()).restore(restored)
+
+        declaration = restored.context_manager.declaration("state")
+        assert declaration.value == value
+        assert declaration.expr is None
+        assert declaration.prefix and declaration.protected
+        assert not declaration.optional
+
+    @pytest.mark.parametrize("backend", ["json", "sqlite"])
+    def test_legacy_snapshot_preserves_protection_and_missing_suppression(self, backend, tmp_path):
+        restored = _SimpleAgent()
+        cm = restored.context_manager
+        cm["catalog"] = Context(expr="'stale'", prefix=True, optional=True)
+        cm._update_resolved({"catalog": "stale", "state": "stale state"})
+        payload = AgentSnapshot.model_validate(
+            {
+                "context": [
+                    {"key": "catalog", "type": "static", "value": [1, {"x": 2}]},
+                    {"key": "state", "type": "static", "value": None, "optional": True},
+                ],
+                "disabled_context": ["future"],
+            }
+        ).model_dump_json()
+        if backend == "json":
+            AgentSnapshot.model_validate_json(payload).restore(restored)
+        else:
+            with SQLiteStorageManager(tmp_path / "legacy-context.db") as storage:
+                snapshot_id = storage.save_snapshot_json(payload)
+                storage.restore_snapshot(snapshot_id, restored)
+
+        assert cm["catalog"] == [1, {"x": 2}]
+        assert not cm.declaration("catalog").prefix
+        assert not cm.declaration("catalog").optional
+        state = cm.declaration("state")
+        assert cm["state"] is None
+        assert state.prefix and state.protected and state.optional
+        assert cm.is_enabled("state")
+        assert cm.is_disabled("future") and "future" not in cm
+        assert all(block.key != "state" for block in AgentSnapshot.from_agent(restored).context)

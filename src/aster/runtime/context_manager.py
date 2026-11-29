@@ -19,12 +19,28 @@ Cache lifecycle for DynamicContext blocks:
 """
 
 from collections.abc import ItemsView, Iterator, KeysView
+from dataclasses import dataclass
 from typing import Any
 
 from aster.context_blocks import Context, DynamicContext
 from aster.context_blocks.exceptions import DynamicNotResolvedError, ProtectedBlockError
 
 _SENTINEL = object()
+
+
+@dataclass(frozen=True)
+class ContextDeclaration:
+    """One persistent or override block, without resolution or suppression state."""
+
+    value: Any
+    prefix: bool = False
+    optional: bool = False
+    protected: bool = False
+
+    @property
+    def expr(self) -> str | None:
+        """Expression to evaluate, or None for an arbitrary literal value."""
+        return self.value.expr if isinstance(self.value, DynamicContext) else None
 
 
 class ContextManager:
@@ -71,42 +87,63 @@ class ContextManager:
         if value is None:
             self.disable(key)
             self._optional.discard(key)
-            if key in self._blocks and key not in self.protected_keys:
+            if key in self._blocks and not self.is_protected(key):
                 del self._blocks[key]
                 self._static.pop(key, None)
             return
+        if self.is_protected(key) and not isinstance(value, (Context, DynamicContext)):
+            raise ProtectedBlockError(key, "modify")
+        self.replace_declaration(key, self.normalize(value))
+
+    @staticmethod
+    def normalize(value: Any, *, prefix: bool = False) -> ContextDeclaration:
+        """Interpret an input declaration using the caller's implicit placement.
+
+        An explicit Context always supplies its own placement and optional flag.
+        Bare values and legacy DynamicContext markers use the supplied default.
+        None remains a literal here; each input API owns suppression semantics.
+        """
         if isinstance(value, Context):
-            if value.is_dynamic:
-                if value.prefix:
-                    if key in self.protected_keys:
-                        self.set_static_protected(key, expr=value.expr)
-                    else:
-                        self.set_static(key, expr=value.expr)
-                else:
-                    if key in self.protected_keys:
-                        self.set_dynamic_protected(key, value.expr)
-                    else:
-                        self.set_dynamic(key, value.expr)
-            else:
-                if value.prefix:
-                    if key in self.protected_keys:
-                        self.set_static_protected(key, value.value)
-                    else:
-                        self.set_static(key, value.value)
-                else:
-                    if key in self.protected_keys:
-                        self.set_dynamic_protected(key, value=value.value)
-                    else:
-                        self.set_dynamic(key, value=value.value)
-            self.set_optional(key, value.optional)
-            return
-        if isinstance(value, DynamicContext):
-            if key in self.protected_keys:
-                self.set_dynamic_protected(key, value.expr)
-            else:
-                self.set_dynamic(key, value.expr)
-            return
-        self.set_dynamic(key, value=value)
+            raw = DynamicContext(value.expr) if value.expr is not None else value.value
+            return ContextDeclaration(raw, prefix=value.prefix, optional=value.optional)
+        return ContextDeclaration(value, prefix=prefix)
+
+    def declaration(self, key: str) -> ContextDeclaration:
+        """Read a complete block declaration without evaluating its expression."""
+        return ContextDeclaration(
+            self._blocks[key],
+            prefix=self.is_static(key),
+            optional=self.is_optional(key),
+            protected=self.is_protected(key),
+        )
+
+    def declarations(self) -> Iterator[tuple[str, ContextDeclaration]]:
+        """Iterate declarations, including suppressed blocks, in insertion order."""
+        for key in self._blocks:
+            yield key, self.declaration(key)
+
+    def replace_declaration(self, key: str, declaration: ContextDeclaration) -> None:
+        """Install a complete declaration through the trusted framework API.
+
+        Existing protection is retained. None is stored as a literal; callers
+        adapting declarations or old snapshot formats handle suppression first.
+        Resolution caches and suppression are reset together with the declaration.
+        """
+        self._blocks[key] = declaration.value
+        self._static[key] = declaration.prefix
+        self.set_optional(key, declaration.optional)
+        if declaration.protected:
+            self.protected_keys.add(key)
+        self.disabled_keys.discard(key)
+        self._invalidate(key)
+
+    def is_protected(self, key: object) -> bool:
+        """Return whether mutations through the user API are guarded."""
+        return key in self.protected_keys
+
+    def user_keys(self) -> set[str]:
+        """Return the declared block keys visible in the user-facing mapping."""
+        return self._blocks.keys() - self.protected_keys
 
     def set(
         self,
@@ -167,21 +204,17 @@ class ContextManager:
             raise TypeError("Cannot specify both value and expr=")
 
         if expr is not None:
-            self._blocks[key] = DynamicContext(expr)
+            value = DynamicContext(expr)
         elif _SENTINEL is not value:
             if isinstance(value, DynamicContext):
                 raise TypeError(
                     f"Use self.context.set_static({key!r}, expr={value.expr!r}) "
                     f"instead of passing a DynamicContext as value"
                 )
-            self._blocks[key] = value
         else:
             raise TypeError("set_static() requires either value or expr=")
 
-        self._static[key] = True
-        self._optional.discard(key)
-        self.disabled_keys.discard(key)
-        self._invalidate(key)
+        self.replace_declaration(key, ContextDeclaration(value, prefix=True))
 
     def set_dynamic(self, key: str, expr: str | None = None, *, value: Any = _SENTINEL) -> None:
         """Set a dynamic context block (placed in the volatile suffix).
@@ -205,15 +238,10 @@ class ContextManager:
             raise TypeError("Cannot specify both expr and value=")
 
         if expr is not None:
-            self._blocks[key] = DynamicContext(expr)
-        elif _SENTINEL is not value:
-            self._blocks[key] = value
-        else:
+            value = DynamicContext(expr)
+        elif _SENTINEL is value:
             raise TypeError("set_dynamic() requires either expr or value=")
-        self._static[key] = False
-        self._optional.discard(key)
-        self.disabled_keys.discard(key)
-        self._invalidate(key)
+        self.replace_declaration(key, ContextDeclaration(value))
 
     def is_static(self, key: str) -> bool:
         """Return True if the block is in the static (cacheable) partition."""
@@ -321,8 +349,8 @@ class ContextManager:
     def _raw_items(self) -> ItemsView[str, Any]:
         """Return raw key-value pairs including DynamicContext markers.
 
-        Internal method for context_builder — not part of the LLM-facing API.
-        Use keys() + __getitem__ for resolved access.
+        Legacy inspection helper. Framework consumers use declarations() to
+        read placement, optionality and protection together with the raw value.
         """
         return self._blocks.items()
 
@@ -376,40 +404,14 @@ class ContextManager:
         Handles both protected and unprotected keys. Used by Agent._apply_context_dict
         to apply class-level and instance-level context overrides at init time.
 
-        Overrides preserve the static/dynamic partition of the block they replace.
-        If the key doesn't exist yet, DynamicContext overrides go to dynamic,
-        plain values go to dynamic (matching __setitem__ behavior).
+        Plain overrides preserve placement only for protected framework blocks.
+        Explicit Context declarations supply their own placement; ordinary user
+        overrides use the suffix, matching __setitem__.
         """
-        is_protected = key in self.protected_keys
-        is_static_block = self._static.get(key, False)
-
-        if value is None:
-            self.disable(key)
-            self._optional.discard(key)
-            if not is_protected and key in self._blocks:
-                # Remove block definition without clearing disabled_keys
-                # (pop() would discard from disabled_keys, undoing the disable)
-                del self._blocks[key]
-                self._static.pop(key, None)
-        elif isinstance(value, Context):
-            # Route through __setitem__ which handles all Context cases
+        if value is None or isinstance(value, Context) or not self.is_protected(key):
             self[key] = value
-        elif isinstance(value, DynamicContext):
-            if is_protected:
-                if is_static_block:
-                    self.set_static_protected(key, expr=value.expr)
-                else:
-                    self.set_dynamic_protected(key, value.expr)
-            else:
-                self.set_dynamic(key, value.expr)
         else:
-            if is_protected:
-                if is_static_block:
-                    self.set_static_protected(key, value)
-                else:
-                    self.set_dynamic_protected(key, value=value)
-            else:
-                self[key] = value
+            self.replace_declaration(key, self.normalize(value, prefix=self.is_static(key)))
 
     def _update_resolved(self, resolved: dict[str, Any]) -> None:
         """Cache resolved DynamicContext block values.
@@ -435,16 +437,8 @@ class ContextManager:
             expr: Python expression to evaluate each turn (keyword-only).
         """
         if expr is not None:
-            self._blocks[key] = DynamicContext(expr)
-        elif isinstance(value, DynamicContext):
-            self._blocks[key] = value
-        else:
-            self._blocks[key] = value
-        self.protected_keys.add(key)
-        self._static[key] = True
-        self._optional.discard(key)
-        self.disabled_keys.discard(key)
-        self._invalidate(key)
+            value = DynamicContext(expr)
+        self.replace_declaration(key, ContextDeclaration(value, prefix=True, protected=True))
 
     def set_dynamic_protected(
         self, key: str, expr: str | None = None, *, value: Any = _SENTINEL
@@ -460,16 +454,10 @@ class ContextManager:
             value: Plain value to store (keyword-only).
         """
         if expr is not None:
-            self._blocks[key] = DynamicContext(expr)
-        elif _SENTINEL is not value:
-            self._blocks[key] = value
-        else:
+            value = DynamicContext(expr)
+        elif _SENTINEL is value:
             raise TypeError("set_dynamic_protected() requires either expr or value=")
-        self.protected_keys.add(key)
-        self._static[key] = False
-        self._optional.discard(key)
-        self.disabled_keys.discard(key)
-        self._invalidate(key)
+        self.replace_declaration(key, ContextDeclaration(value, protected=True))
 
     def remove_protected(self, key: str) -> None:
         """Remove a protected block (used by _apply_context_dict with value=None).

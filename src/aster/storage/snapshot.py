@@ -13,6 +13,7 @@ from pydantic import BaseModel, field_serializer, field_validator
 
 from aster.context_blocks import DynamicContext
 from aster.errors.storage import DeserializationError, SerializationError
+from aster.runtime.context_manager import ContextDeclaration
 from aster.storage.markers import is_nosnapshot_field, is_nosnapshot_value
 from aster.storage.serialization import SKIP, deserialize, serialize
 
@@ -85,31 +86,28 @@ class AgentSnapshot(BaseModel):
         all_allowlist: set[str] = set()
 
         context_blocks: list[StaticContextBlock | DynamicContextBlock] = []
-        protected = agent.context_manager.protected_keys
-        for key, value in agent.context_manager._raw_items():
-            if key in protected:
+        for key, declaration in agent.context_manager.declarations():
+            if declaration.protected:
                 continue  # Framework blocks are recreated by __init__
-            if isinstance(value, DynamicContext):
+            if declaration.expr is not None:
                 context_blocks.append(
                     DynamicContextBlock(
                         key=key,
-                        expr=value.expr,
-                        prefix=agent.context_manager.is_static(key),
-                        optional=agent.context_manager.is_optional(key),
+                        expr=declaration.expr,
+                        prefix=declaration.prefix,
+                        optional=declaration.optional,
                     )
                 )
             else:
                 try:
-                    serialized, allowlist = serialize(value, strict=strict)
+                    serialized, allowlist = serialize(declaration.value, strict=strict)
                     all_allowlist |= allowlist
                 except SerializationError as exc:
                     raise SerializationError(
                         f"Context block {key!r} is not serializable: {exc}"
                     ) from exc
                 context_blocks.append(
-                    StaticContextBlock(
-                        key=key, value=serialized, optional=agent.context_manager.is_optional(key)
-                    )
+                    StaticContextBlock(key=key, value=serialized, optional=declaration.optional)
                 )
 
         attributes: dict[str, Any] = {}
@@ -180,32 +178,28 @@ class AgentSnapshot(BaseModel):
             )
 
         for block in self.context:
-            # ``from_agent`` skips protected (framework) keys, so snapshots
-            # produced by this codebase never carry them and the
-            # ``is_protected`` branches below are unreachable for round-tripped
-            # data. They are kept deliberately as defensive handling for
-            # externally-supplied snapshot JSON — hand-edited or legacy
-            # payloads that may still contain protected keys — so such keys are
-            # restored via the protected setters rather than corrupting state.
-            is_protected = block.key in agent.context_manager.protected_keys
+            manager = agent.context_manager
             if isinstance(block, DynamicContextBlock):
-                if block.prefix:
-                    if is_protected:
-                        agent.context_manager.set_static_protected(block.key, expr=block.expr)
-                    else:
-                        agent.context_manager.set_static(block.key, expr=block.expr)
-                elif is_protected:
-                    agent.context_manager.set_dynamic_protected(block.key, block.expr)
-                else:
-                    agent.context_manager.set_dynamic(block.key, block.expr)
+                value = DynamicContext(block.expr)
+                prefix = block.prefix
             else:
                 value = deserialize(block.value, self.type_allowlist)
-                if is_protected:
-                    agent.context_manager.set_static_protected(block.key, value)
-                else:
-                    agent.context_manager[block.key] = value
-            if block.key in agent.context_manager:
-                agent.context_manager.set_optional(block.key, block.optional)
+                # The legacy literal format has no placement field. User
+                # literals restore to the suffix; external snapshots containing
+                # framework keys retain the protected literal prefix behavior.
+                prefix = manager.is_protected(block.key)
+                if not prefix:
+                    if value is None:
+                        manager[block.key] = None
+                        continue
+                    # Legacy user literals went through __setitem__, which
+                    # interprets a serialized Context object as a declaration.
+                    declaration = manager.normalize(value)
+                    value, prefix = declaration.value, declaration.prefix
+            manager.replace_declaration(
+                block.key,
+                ContextDeclaration(value, prefix=prefix, optional=block.optional),
+            )
 
         if self.disabled_context:
             agent.context_manager.disable(*self.disabled_context)

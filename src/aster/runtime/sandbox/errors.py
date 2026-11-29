@@ -45,7 +45,7 @@ class SandboxUnavailable(SandboxError):
 
 
 class CellTimeoutError(SandboxError):
-    """A cell exceeded its wall-clock deadline and the worker was killed."""
+    """A cell reached its wall-clock deadline or exhausted its worker CPU budget."""
 
 
 class CellMemoryError(SandboxError):

@@ -28,6 +28,7 @@ from aster.runtime.sandbox.errors import (
     CellSerializationError,
     CellTimeoutError,
     SandboxExecutionError,
+    WorkerDiedError,
 )
 from aster.runtime.sandbox.executor import SandboxedExecutor
 from aster.unifiedllm.fake import FakeLLMClient
@@ -794,6 +795,24 @@ async def test_filesystem_guard_inside_cell():
             assert "TOPSECRET" not in res.stdout
         finally:
             await ex2.aclose()
+
+
+@pytest.mark.parametrize("max_cpu_seconds", [0, 10], ids=["uncapped", "capped"])
+async def test_external_kill_is_not_cpu_exhaustion(max_cpu_seconds):
+    ex = _executor(
+        SandboxConfig(
+            network=True, filesystem=False, max_cpu_seconds=max_cpu_seconds, rss_poll_s=60
+        ),
+        cell_timeout=None,
+    )
+    try:
+        killed = await _run(ex, "import os\nself.value = 17\nos.kill(os.getpid(), 9)")
+        assert type(killed.error) is WorkerDiedError, killed.error
+        recovered = await _run(ex, "self.value + 1", 2)
+        assert recovered.error is None, recovered.error
+        assert recovered.returned_value == 18
+    finally:
+        await ex.aclose()
 
 
 @pytest.mark.parametrize("max_cpu_seconds", [0, 1], ids=["uncapped", "capped"])

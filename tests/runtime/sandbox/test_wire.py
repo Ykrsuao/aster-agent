@@ -383,16 +383,19 @@ async def test_kernel_cpu_limit_uses_final_guest_usage(signum, cpu, exceeded):
 
     async def events():
         yield types.SimpleNamespace(
+            event_type="stdout", data=frame(CODEC.dumps({"type": "ready", "cpu_limit": 3}))
+        )
+        yield types.SimpleNamespace(
             event_type="stdout",
             data=frame(CODEC.dumps({"type": "worker_exit", "signal": signum, "cpu_seconds": cpu})),
         )
 
     ex = SandboxedExecutor(_Target(), SandboxConfig(max_cpu_seconds=1), cell_timeout=None)
-    ex._cpu_baseline = 2.0
     ex._stream = events()
     ex._messages = asyncio.Queue()
     try:
         await ex._read_events()
+        assert (await ex._messages.get())["type"] == "ready"
         failure = await ex._messages.get()
         assert isinstance(failure, CellTimeoutError if exceeded else WorkerDiedError)
     finally:

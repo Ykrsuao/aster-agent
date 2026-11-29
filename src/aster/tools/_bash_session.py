@@ -24,15 +24,19 @@ import base64
 import logging
 import os
 import secrets
+import shlex
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from pathlib import Path
+from typing import Literal
 
 from aster._platform import is_native_windows
 from aster.agentdoc import TruncatingStringIO
+from aster.tools._results import StreamDone, StreamEvent
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +312,14 @@ class BashSession:
             finally:
                 self._running_init = False
 
-    def _build_script(self, command: str, sentinel: str) -> str:
+    def _build_script(
+        self,
+        command: str,
+        sentinel: str,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
+    ) -> str:
         """Compose the wire script: the command, then the control-channel protocol.
 
         The command is base64'd and decoded inside bash, so bash's parser never
@@ -321,11 +332,36 @@ class BashSession:
         The payload travels in a here-string so command length is bounded by memory
         rather than ARG_MAX.
         """
+        command = self._with_stdin(self._in_directory(command, cwd), stdin)
         protocol = f"_aster_ec=$?\necho $_aster_ec >&3\npwd >&3\njobs -p >&3\necho {sentinel} >&3\n"
         # b64encode, not encodebytes: the latter wraps at 76 characters, and a
         # newline inside the here-string would split the payload across lines.
         blob = base64.b64encode(command.encode()).decode()
         return f'eval "$(base64 -d <<<{blob})" </dev/null\n{protocol}'
+
+    @staticmethod
+    def _in_directory(command: str, cwd: str | Path | None) -> str:
+        """Run in a temporary cwd without losing exports or other shell state."""
+        if cwd is None:
+            return command
+        return (
+            "__aster_back=$PWD; "
+            f"if CDPATH= cd -- {shlex.quote(str(cwd))}; then {{ {command}\n}}; "
+            '__aster_rc=$?; cd -- "$__aster_back"; else __aster_rc=$?; fi; '
+            "( exit $__aster_rc )"
+        )
+
+    @staticmethod
+    def _with_stdin(command: str, stdin: str | None) -> str:
+        """Feed stdin through a tempfile while retaining the command's shell state."""
+        if stdin is None:
+            return command
+        b64 = base64.b64encode(stdin.encode()).decode()
+        return (
+            f"__aster_in=$(mktemp); base64 -d <<<'{b64}' > $__aster_in; "
+            f"{{ {command}\n}} < $__aster_in; __aster_rc=$?; rm -f $__aster_in; "
+            "( exit $__aster_rc )"
+        )
 
     def _ensure_lock_on_current_loop(self) -> None:
         """Recreate the lock if serialized commands move to another event loop.
@@ -342,7 +378,14 @@ class BashSession:
             self._lock = asyncio.Lock()
             self._lock_loop = loop
 
-    async def run(self, command: str, timeout: float = 30.0) -> tuple[str, str, int]:
+    async def run(
+        self,
+        command: str,
+        timeout: float = 30.0,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
+    ) -> tuple[str, str, int]:
         """Run a command and return (stdout, stderr, exit_code).
 
         The session persists state: cd, export, etc. carry over.
@@ -354,18 +397,32 @@ class BashSession:
         """
         self._ensure_lock_on_current_loop()
         async with self._lock:
-            stdout, stderr, code, _ = await self._run_unlocked(command, timeout)
+            stdout, stderr, code, _ = await self._run_unlocked(
+                command, timeout, stdin=stdin, cwd=cwd
+            )
             return stdout, stderr, code
 
     async def run_with_timeout_flag(
-        self, command: str, timeout: float = 30.0
+        self,
+        command: str,
+        timeout: float = 30.0,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
     ) -> tuple[str, str, int, bool]:
         """Like run(), but returns a 4th element: whether the command timed out."""
         self._ensure_lock_on_current_loop()
         async with self._lock:
-            return await self._run_unlocked(command, timeout)
+            return await self._run_unlocked(command, timeout, stdin=stdin, cwd=cwd)
 
-    async def _run_unlocked(self, command: str, timeout: float) -> tuple[str, str, int, bool]:
+    async def _run_unlocked(
+        self,
+        command: str,
+        timeout: float,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
+    ) -> tuple[str, str, int, bool]:
         """Actual run implementation (caller must hold self._lock).
 
         Returns (stdout, stderr, exit_code, timed_out).
@@ -379,7 +436,7 @@ class BashSession:
         sentinel = f"__CTRL_{secrets.token_hex(8)}__"
 
         # Command runs normally; exit code + cwd + sentinel go to fd 3.
-        script = self._build_script(command, sentinel)
+        script = self._build_script(command, sentinel, stdin=stdin, cwd=cwd)
 
         ctrl_lines, stdout, stderr, timed_out = await self._send_and_wait(script, sentinel, timeout)
 
@@ -410,25 +467,55 @@ class BashSession:
         return stdout.strip(), stderr.strip(), exit_code, timed_out
 
     async def run_stream(
-        self, command: str, timeout: float = 30.0
-    ) -> AsyncIterator[tuple[str, str]]:
-        """Run a command and yield (stream_name, chunk) pairs as output arrives.
+        self,
+        command: str,
+        timeout: float = 30.0,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
+    ) -> AsyncGenerator[tuple[str, str], None]:
+        """Yield legacy output tuples; use stream() for typed events.
 
-        stream_name is 'stdout' or 'stderr'. After the command finishes,
-        yields ('__done__', 'exit_code,timed_out_flag') where timed_out_flag
-        is '1' if the command timed out, '0' otherwise.
+        Ends with ('__done__', 'exit_code,timed_out_flag'), with a 0/1 timeout flag.
+        """
+        async with aclosing(self.stream(command, timeout, stdin=stdin, cwd=cwd)) as events:
+            async for event in events:
+                if event.kind == "done":
+                    yield "__done__", f"{event.returncode},{int(event.timed_out)}"
+                else:
+                    yield event.kind, event.text
 
-        Concurrent calls on the same event loop are serialized via an internal lock.
+    async def stream(
+        self,
+        command: str,
+        timeout: float = 30.0,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
+    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+        """Yield output as it arrives, followed by one explicit completion event.
+
+        Commands are serialized. Closing the stream before completion stops the
+        running command and releases the session for the next command. stdin
+        supplies text input; cwd changes the directory for this command only.
         """
         self._ensure_lock_on_current_loop()
         async with self._lock:
-            async for item in self._run_stream_unlocked(command, timeout):
-                yield item
+            async with aclosing(
+                self._run_stream_unlocked(command, timeout, stdin=stdin, cwd=cwd)
+            ) as events:
+                async for event in events:
+                    yield event
 
     async def _run_stream_unlocked(
-        self, command: str, timeout: float
-    ) -> AsyncIterator[tuple[str, str]]:
-        """Actual run_stream implementation (caller must hold self._lock)."""
+        self,
+        command: str,
+        timeout: float,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
+    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+        """Actual streaming implementation (caller must hold self._lock)."""
         if not self._started:
             await self.start()
         elif self._started_on_loop is not asyncio.get_running_loop():
@@ -436,7 +523,7 @@ class BashSession:
 
         self._last_command = command
         sentinel = f"__CTRL_{secrets.token_hex(8)}__"
-        script = self._build_script(command, sentinel)
+        script = self._build_script(command, sentinel, stdin=stdin, cwd=cwd)
 
         proc = self._process
         ctrl = self._control_reader
@@ -467,51 +554,55 @@ class BashSession:
 
         assert proc.stdout is not None and proc.stderr is not None
 
-        # Read stdout/stderr concurrently, yielding chunks as they arrive,
-        # while watching the control fd for the sentinel.
-        stdout_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
-        stderr_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+        events: asyncio.Queue[StreamEvent] = asyncio.Queue()
 
-        async def _read_stream(stream, name, queue):
+        async def read_stream(stream: asyncio.StreamReader, name: Literal["stdout", "stderr"]):
             try:
-                while True:
-                    chunk = await stream.read(4096)
-                    if not chunk:
-                        break
-                    queue.put_nowait((name, chunk.decode("utf-8", errors="replace")))
-            except asyncio.CancelledError:
+                while chunk := await stream.read(4096):
+                    events.put_nowait(StreamEvent(name, chunk.decode("utf-8", errors="replace")))
+            except (asyncio.CancelledError, Exception):
                 pass
-            except Exception:
-                pass
-            finally:
-                queue.put_nowait(None)
 
-        stdout_task = asyncio.create_task(_read_stream(proc.stdout, "stdout", stdout_queue))
-        stderr_task = asyncio.create_task(_read_stream(proc.stderr, "stderr", stderr_queue))
-
+        stdout_task = asyncio.create_task(read_stream(proc.stdout, "stdout"))
+        stderr_task = asyncio.create_task(read_stream(proc.stderr, "stderr"))
+        control_task = asyncio.create_task(self._read_control_until(sentinel, timeout))
         try:
-            ctrl_lines, timed_out = await self._read_control_until(sentinel, timeout)
+            while not control_task.done():
+                receive = asyncio.create_task(events.get())
+                try:
+                    done, _ = await asyncio.wait(
+                        (control_task, receive), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if receive in done:
+                        yield receive.result()
+                finally:
+                    receive.cancel()
+                    await asyncio.gather(receive, return_exceptions=True)
+            ctrl_lines, timed_out = await control_task
         finally:
-            # Release both StreamReader consumers even when the caller cancels.
+            # Await control cancellation before dropping readers: it stops the command tree.
+            if not control_task.done():
+                control_task.cancel()
+            await asyncio.gather(control_task, return_exceptions=True)
             stdout_task.cancel()
             stderr_task.cancel()
             await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
 
-        # Drain queues
-        for q in (stdout_queue, stderr_queue):
-            while not q.empty():
-                item = q.get_nowait()
-                if item is not None:
-                    yield item
+        while not events.empty():
+            yield events.get_nowait()
 
         # Greedy-drain remaining pipe data
-        for stream, name in [(proc.stdout, "stdout"), (proc.stderr, "stderr")]:
+        streams: list[tuple[asyncio.StreamReader, Literal["stdout", "stderr"]]] = [
+            (proc.stdout, "stdout"),
+            (proc.stderr, "stderr"),
+        ]
+        for stream, name in streams:
             while True:
                 try:
                     chunk = await asyncio.wait_for(stream.read(4096), timeout=_DRAIN_TIMEOUT)
                     if not chunk:
                         break
-                    yield (name, chunk.decode("utf-8", errors="replace"))
+                    yield StreamEvent(name, chunk.decode("utf-8", errors="replace"))
                 except (TimeoutError, Exception):
                     break
 
@@ -536,7 +627,7 @@ class BashSession:
         elif ctrl_lines:
             self._last_successful_command = time.time()
 
-        yield ("__done__", f"{exit_code},{1 if timed_out else 0}")
+        yield StreamDone("done", exit_code, timed_out)
 
     async def _send_and_wait(
         self, script: str, sentinel: str, timeout: float

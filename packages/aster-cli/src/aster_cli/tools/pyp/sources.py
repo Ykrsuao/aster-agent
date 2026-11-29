@@ -9,7 +9,8 @@ import fnmatch as _fnmatch
 import os
 import re as _re
 import sys
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from contextlib import aclosing
 from pathlib import Path
 
 from aster.agentdoc._truncating_stream import TruncatingStringIO
@@ -27,7 +28,7 @@ async def _stream_bash_lines(
     cwd: str | None = None,
     ok_codes: tuple[int, ...] = (0,),
     error_prefix: str = "Command failed",
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Stream stdout lines from a BashSession command, handling line buffering.
 
     Shared implementation for run(), rg(), and find() sources.
@@ -39,30 +40,29 @@ async def _stream_bash_lines(
     try:
         buffer = ""
         stderr_buf = ""
-        async for stream_name, chunk in bash.run_stream(cmd, timeout=timeout):
-            if stream_name == "__done__":
-                parts = chunk.split(",")
-                returncode = int(parts[0])
-                # Flush trailing partial line first
-                if buffer:
-                    yield buffer
-                # Then check for errors
-                if returncode not in ok_codes:
-                    raise make_pipe_error(
-                        f"{error_prefix}: {cmd}",
-                        cmd=cmd,
-                        returncode=returncode,
-                        stderr=stderr_buf,
-                    )
-                break
-            elif stream_name == "stdout":
-                buffer += chunk
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    yield line
-            elif stream_name == "stderr":
-                if len(stderr_buf) < _STDERR_CAP:
-                    stderr_buf += chunk
+        async with aclosing(bash.stream(cmd, timeout=timeout)) as events:
+            async for event in events:
+                if event.kind == "done":
+                    # Flush trailing partial line first
+                    if buffer:
+                        yield buffer
+                    # Then check for errors
+                    if event.returncode not in ok_codes:
+                        raise make_pipe_error(
+                            f"{error_prefix}: {cmd}",
+                            cmd=cmd,
+                            returncode=event.returncode,
+                            stderr=stderr_buf,
+                        )
+                    break
+                elif event.kind == "stdout":
+                    buffer += event.text
+                    while "\n" in buffer:
+                        line, buffer = buffer.split("\n", 1)
+                        yield line
+                elif event.kind == "stderr":
+                    if len(stderr_buf) < _STDERR_CAP:
+                        stderr_buf += event.text
     finally:
         await bash.close()
 
@@ -98,7 +98,7 @@ def run(cmd: str, *, check: bool = True, timeout: float = 30.0, cwd: str | None 
     """
     Run a shell command and stream its stdout lines as they arrive (non-blocking).
 
-    Uses BashSession.run_stream() for true streaming — lines are yielded
+    Uses BashSession.stream() for true streaming — lines are yielded
     as the subprocess emits them, not buffered.
 
     Args:
@@ -119,31 +119,30 @@ def run(cmd: str, *, check: bool = True, timeout: float = 30.0, cwd: str | None 
         try:
             buffer = ""
             _stderr_io = TruncatingStringIO(limit=_STDERR_CAP)
-            async for stream_name, chunk in bash.run_stream(cmd, timeout=timeout):
-                if stream_name == "__done__":
-                    parts = chunk.split(",")
-                    returncode = int(parts[0])
-                    meta["returncode"] = returncode
-                    meta["stderr"] = _stderr_io.getvalue()
-                    # Flush trailing partial line first
-                    if buffer:
-                        yield buffer
-                    # Then check for errors
-                    if check and returncode != 0:
-                        raise make_pipe_error(
-                            f"Command failed: {cmd}",
-                            cmd=cmd,
-                            returncode=returncode,
-                            stderr=_stderr_io.getvalue(),
-                        )
-                    break
-                elif stream_name == "stdout":
-                    buffer += chunk
-                    while "\n" in buffer:
-                        line, buffer = buffer.split("\n", 1)
-                        yield line
-                elif stream_name == "stderr":
-                    _stderr_io.write(chunk)
+            async with aclosing(bash.stream(cmd, timeout=timeout)) as events:
+                async for event in events:
+                    if event.kind == "done":
+                        meta["returncode"] = event.returncode
+                        meta["stderr"] = _stderr_io.getvalue()
+                        # Flush trailing partial line first
+                        if buffer:
+                            yield buffer
+                        # Then check for errors
+                        if check and event.returncode != 0:
+                            raise make_pipe_error(
+                                f"Command failed: {cmd}",
+                                cmd=cmd,
+                                returncode=event.returncode,
+                                stderr=_stderr_io.getvalue(),
+                            )
+                        break
+                    elif event.kind == "stdout":
+                        buffer += event.text
+                        while "\n" in buffer:
+                            line, buffer = buffer.split("\n", 1)
+                            yield line
+                    elif event.kind == "stderr":
+                        _stderr_io.write(event.text)
         finally:
             await bash.close()
 
@@ -167,23 +166,24 @@ def arun(shell_tools, cmd: str, *, timeout: float = 30.0, check: bool = True) ->
 
     async def _gen() -> AsyncIterator[str]:
         buffer = ""
-        async for event in shell_tools.run_stream(cmd, timeout=timeout):
-            if hasattr(event, "text"):
-                if event.kind == "stdout":
-                    buffer += event.text
-                    while "\n" in buffer:
-                        line, buffer = buffer.split("\n", 1)
-                        yield line
-            else:
-                # Flush remaining partial line
-                if buffer:
-                    yield buffer
-                if check and event.returncode != 0:
-                    raise make_pipe_error(
-                        f"Command failed: {cmd}",
-                        cmd=cmd,
-                        returncode=event.returncode,
-                    )
+        async with aclosing(shell_tools.run_stream(cmd, timeout=timeout)) as events:
+            async for event in events:
+                if hasattr(event, "text"):
+                    if event.kind == "stdout":
+                        buffer += event.text
+                        while "\n" in buffer:
+                            line, buffer = buffer.split("\n", 1)
+                            yield line
+                else:
+                    # Flush remaining partial line
+                    if buffer:
+                        yield buffer
+                    if check and event.returncode != 0:
+                        raise make_pipe_error(
+                            f"Command failed: {cmd}",
+                            cmd=cmd,
+                            returncode=event.returncode,
+                        )
 
     return Stream(_gen(), _steps=[f"arun({cmd!r})"])
 
@@ -275,15 +275,18 @@ def find(
     cmd = " ".join(_shell_quote(a) for a in args)
 
     async def _gen() -> AsyncIterator[str]:
-        async for line in _stream_bash_lines(
-            cmd,
-            timeout=30.0,
-            ok_codes=(0, 1),  # rg --files returns 1 if no files found
-            error_prefix="find failed",
-        ):
-            if regex and not regex.search(line):
-                continue
-            yield line
+        async with aclosing(
+            _stream_bash_lines(
+                cmd,
+                timeout=30.0,
+                ok_codes=(0, 1),  # rg --files returns 1 if no files found
+                error_prefix="find failed",
+            )
+        ) as output:
+            async for line in output:
+                if regex and not regex.search(line):
+                    continue
+                yield line
 
     return Stream(_gen(), _steps=[f"find({str(root)!r})"])
 
@@ -375,13 +378,16 @@ def rg(
     cmd = " ".join(_shell_quote(a) for a in args)
 
     async def _gen() -> AsyncIterator[str]:
-        async for line in _stream_bash_lines(
-            cmd,
-            timeout=30.0,
-            ok_codes=(0, 1),  # rg returns 1 for "no matches"
-            error_prefix="rg failed",
-        ):
-            yield line
+        async with aclosing(
+            _stream_bash_lines(
+                cmd,
+                timeout=30.0,
+                ok_codes=(0, 1),  # rg returns 1 for "no matches"
+                error_prefix="rg failed",
+            )
+        ) as output:
+            async for line in output:
+                yield line
 
     return Stream(_gen(), _steps=[f"rg({pattern!r})"])
 

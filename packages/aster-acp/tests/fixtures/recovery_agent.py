@@ -38,10 +38,20 @@ if mode == "crash":
     def pause_after_effect(self, action_id, *, outcome):
         if phase == "outcome":
             original_finish(self, action_id, outcome=outcome)
+        if sys.platform == "win32":
+            import mmap
+
+            shm_files = list((Path(os.environ["ASTER_PROJECT_DIR"]) / "sessions").glob("*.db-shm"))
+            assert len(shm_files) == 1
+            # Amplify Windows' lock-release/unmap gap to expose waiting for the wrong PID.
+            with shm_files[0].open("r+b") as shared_memory:
+                views = [mmap.mmap(shared_memory.fileno(), 0) for _ in range(16384)]
+            for view in views:
+                view.read_byte()
         signal = Path(signal_path)
         temporary = signal.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as stream:
-            json.dump({"action_id": action_id}, stream)
+            json.dump({"action_id": action_id, "pid": os.getpid()}, stream)
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(signal)

@@ -25,15 +25,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from aster.agentdoc import pformat as _pformat_value
 from aster.context_blocks import (
     BlockMetadata,
-    Context,
     DynamicContext,
     ResolvedBlock,
     Role,
 )
+from aster.runtime.context_manager import ContextManager
 
 if TYPE_CHECKING:
     from aster.config.truncation_config import FormatConfig
-    from aster.runtime.context_manager import ContextManager
     from aster.runtime.event_query import EventQuery
     from aster.strategies.base import GenerationStrategy
 
@@ -48,7 +47,7 @@ ResolveFunc = Callable[[str, "str | DynamicContext"], Coroutine[Any, Any, "str |
 # ---------------------------------------------------------------------------
 async def _apply_overrides(
     blocks: list[ResolvedBlock],
-    overrides: dict[str, str | DynamicContext | None],
+    overrides: dict[str, Any],
     resolve_fn: ResolveFunc,
     static_expr: Callable[[str], str],
     static_keys: set[str] | None = None,
@@ -93,43 +92,24 @@ async def _apply_overrides(
                 replacements[index[key]] = None
             continue
 
-        # Normalize Context to DynamicContext/str for the pipeline
-        context_prefix = None
-        optional = False
-        if isinstance(value, Context):
-            context_prefix = value.prefix
-            optional = value.optional
-            if value.is_dynamic:
-                assert value.expr is not None  # guaranteed by is_dynamic
-                value = DynamicContext(value.expr)
-            else:
-                assert value.value is not None  # guaranteed by not is_dynamic
-                value = value.value
-
-        content = await resolve_fn(key, value)
+        # Placement inheritance belongs to the override pipeline. An explicit
+        # Context declaration takes precedence over this implicit placement.
+        if key in index:
+            prefix = blocks[index[key]].metadata.static
+        elif static_keys and key in static_keys:
+            prefix = True
+        else:
+            prefix = not isinstance(value, DynamicContext)
+        declaration = ContextManager.normalize(value, prefix=prefix)
+        content = await resolve_fn(key, declaration.value)
         if content is None:
             content = "None"
 
-        # Determine static partition: inherit from existing block if present,
-        # otherwise check static_keys or default based on value type.
-        existing_static = None
-        if key in index:
-            existing_static = blocks[index[key]].metadata.static
-        if context_prefix is not None:
-            is_block_static = context_prefix
-        elif existing_static is not None:
-            is_block_static = existing_static
-        elif static_keys and key in static_keys:
-            is_block_static = True
-        else:
-            # New block: DynamicContext is dynamic, plain values are static
-            is_block_static = not isinstance(value, DynamicContext)
-
-        if isinstance(value, DynamicContext):
-            meta = BlockMetadata(expr=value.expr, static=is_block_static, optional=optional)
-        else:
-            meta = BlockMetadata(expr=static_expr(key), static=is_block_static, optional=optional)
-
+        meta = BlockMetadata(
+            expr=declaration.expr if declaration.expr is not None else static_expr(key),
+            static=declaration.prefix,
+            optional=declaration.optional,
+        )
         new_block = ResolvedBlock(key=key, content=content, role=Role.SYSTEM, metadata=meta)
         if key in index:
             replacements[index[key]] = new_block
@@ -296,43 +276,28 @@ async def _phase_persistent_blocks(
         The caller should pass resolved_cache to context_manager._update_resolved().
     """
     resolved_cache: dict[str, Any] = {}
-    protected_keys = context_manager.protected_keys
-
-    for key, value in context_manager._raw_items():
+    for key, declaration in context_manager.declarations():
         if context_manager.is_disabled(key):
             continue
 
-        is_user = key not in protected_keys
-        is_static = context_manager.is_static(key)
-        if isinstance(value, DynamicContext):
-            # DynamicContext path: resolve via async eval
-            # resolve_fn returns pre-formatted string (already pprinted if non-string)
+        value = declaration.value
+        if declaration.expr is not None:
+            # resolve_fn returns a pre-formatted value for expression blocks.
             resolved = await resolve_fn(key, value)
             content = resolved if resolved is not None else "None"
-            meta = BlockMetadata(
-                expr=value.expr,
-                user_block=is_user,
-                static=is_static,
-                optional=context_manager.is_optional(key),
-                source_dynamic=True,
-            )
-            # Cache the resolved value for __getitem__ access
             resolved_cache[key] = resolved
+        elif value is None:
+            content = "None"
         else:
-            # Static path: render value through cfg.context_block_format bounds.
-            # Strings pass verbatim; non-strings go through pformat with the
-            # supplied structural knobs (max_string / max_length / max_depth).
-            if value is None:
-                content = "None"
-            else:
-                kwargs = context_block_format.model_dump() if context_block_format else {}
-                content = _pformat_value(value, unquote_strings=True, **kwargs)
-            meta = BlockMetadata(
-                expr=f'self.context["{key}"]',
-                user_block=is_user,
-                static=is_static,
-                optional=context_manager.is_optional(key),
-            )
+            kwargs = context_block_format.model_dump() if context_block_format else {}
+            content = _pformat_value(value, unquote_strings=True, **kwargs)
+        meta = BlockMetadata(
+            expr=(declaration.expr if declaration.expr is not None else f'self.context["{key}"]'),
+            user_block=not declaration.protected,
+            static=declaration.prefix,
+            optional=declaration.optional,
+            source_dynamic=declaration.expr is not None,
+        )
 
         blocks = [
             *blocks,

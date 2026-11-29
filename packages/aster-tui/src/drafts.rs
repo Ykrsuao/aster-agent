@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Durable unsent input. Loading always pauses recovery; this module never sends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -181,6 +181,220 @@ pub struct LoadedDraft {
     pub warning: Option<String>,
 }
 
+/// A window's draft ownership and durable submission protocol.
+///
+/// Revision bookkeeping and reclaiming cleared scopes stay here; the controller
+/// supplies editor snapshots and merges returned recovery input before saving.
+pub struct DraftPersistence {
+    store: DraftStore,
+    window_id: String,
+    next_scope: u64,
+    scope: Option<Option<String>>,
+    revisions: BTreeMap<Option<String>, u64>,
+    last_saved: Option<(Option<String>, DraftSnapshot)>,
+    save_failed: bool,
+    retry_at: Option<Instant>,
+}
+
+/// Carries the source ownership across the controller's recovery-input merge.
+/// Its contents are private so callers cannot reorder or retarget the transfer.
+pub struct DraftSubmission {
+    target: String,
+    source: Option<(Option<String>, u64)>,
+}
+
+impl DraftPersistence {
+    pub fn new(store: DraftStore, window_id: String) -> Self {
+        let mut persistence = Self {
+            store,
+            window_id,
+            next_scope: 0,
+            scope: None,
+            revisions: BTreeMap::new(),
+            last_saved: None,
+            save_failed: false,
+            retry_at: None,
+        };
+        persistence.start_new();
+        persistence
+    }
+
+    pub fn start_new(&mut self) {
+        let identifier = format!("{}-{}", self.window_id, self.next_scope);
+        self.next_scope += 1;
+        self.scope = Some(Some(provisional_scope(&identifier)));
+        self.last_saved = None;
+        self.save_failed = false;
+        self.retry_at = None;
+    }
+
+    pub fn load(&self, scope: Option<&str>) -> Result<Option<LoadedDraft>> {
+        self.store.load(scope)
+    }
+
+    pub fn list_pending(&self) -> Result<Vec<LoadedDraft>> {
+        Ok(self
+            .store
+            .list_pending()?
+            .into_iter()
+            .filter(|draft| self.scope.as_ref() != Some(&draft.session_id))
+            .collect())
+    }
+
+    /// Adopt only input that the controller is about to merge into its editor.
+    pub fn restore(&mut self, loaded: &LoadedDraft) {
+        self.scope = Some(loaded.session_id.clone());
+        self.revisions
+            .insert(loaded.session_id.clone(), loaded.revision);
+        self.last_saved = loaded
+            .snapshot
+            .is_empty()
+            .then(|| (loaded.session_id.clone(), loaded.snapshot.clone()));
+        self.save_failed = false;
+        self.retry_at = None;
+    }
+
+    pub fn activate(&mut self, scope: Option<String>) -> Result<Option<LoadedDraft>> {
+        if self.scope.as_ref() == Some(&scope) {
+            return Ok(None);
+        }
+        self.last_saved = None;
+        let loaded = match self.store.load(scope.as_deref()) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                // Never retain an owner whose saved input was not consumed.
+                self.scope = None;
+                return Err(error);
+            }
+        };
+        if let Some(loaded) = &loaded {
+            self.restore(loaded);
+        } else {
+            self.revisions.remove(&scope);
+            self.scope = Some(scope);
+            self.save_failed = false;
+            self.retry_at = None;
+        }
+        Ok(loaded.filter(|loaded| !loaded.snapshot.is_empty()))
+    }
+
+    pub fn save_failed(&self) -> bool {
+        self.save_failed
+    }
+
+    pub fn autosave_ready(&self) -> bool {
+        self.retry_at.is_none_or(|retry| Instant::now() >= retry)
+    }
+
+    /// An unowned scope cannot be saved. Failures keep the last committed
+    /// snapshot and explicit calls retry immediately, regardless of backoff.
+    pub fn save(&mut self, snapshot: DraftSnapshot) -> Result<bool> {
+        let Some(scope) = self.scope.clone() else {
+            return Ok(false);
+        };
+        if snapshot.is_empty() && !self.revisions.contains_key(&scope) {
+            return Ok(true);
+        }
+        if !self.save_failed
+            && self
+                .last_saved
+                .as_ref()
+                .is_some_and(|(saved_scope, saved)| saved_scope == &scope && saved == &snapshot)
+        {
+            return Ok(true);
+        }
+        let revision = self.revisions.get(&scope).copied();
+        // Only a successfully cleared record may be recreated after reclamation.
+        // The final CAS still rejects a competing writer after this read.
+        let revision = if revision.is_some()
+            && self
+                .last_saved
+                .as_ref()
+                .is_some_and(|(saved_scope, saved)| saved_scope == &scope && saved.is_empty())
+            && self
+                .store
+                .load(scope.as_deref())
+                .is_ok_and(|saved| saved.is_none())
+        {
+            None
+        } else {
+            revision
+        };
+        match self.store.save(scope.as_deref(), revision, &snapshot) {
+            Ok(revision) => {
+                self.save_failed = false;
+                self.retry_at = None;
+                if snapshot.is_empty() && scope.is_some() && is_provisional_scope(scope.as_deref())
+                {
+                    self.revisions.remove(&scope);
+                    self.start_new();
+                } else {
+                    self.revisions.insert(scope.clone(), revision);
+                    self.last_saved = Some((scope, snapshot));
+                }
+                Ok(true)
+            }
+            Err(error) => {
+                self.save_failed = true;
+                self.retry_at = Some(Instant::now() + Duration::from_secs(1));
+                Err(error)
+            }
+        }
+    }
+
+    /// Loading may reveal earlier input that must be merged before committing.
+    pub fn prepare_submission(
+        &mut self,
+        target: String,
+    ) -> Result<(DraftSubmission, Option<LoadedDraft>)> {
+        let source = self.scope.as_ref().and_then(|scope| {
+            (scope.as_ref() != Some(&target) && is_provisional_scope(scope.as_deref()))
+                .then(|| {
+                    self.revisions
+                        .get(scope)
+                        .map(|revision| (scope.clone(), *revision))
+                })
+                .flatten()
+        });
+        let loaded = self.activate(Some(target.clone()))?;
+        Ok((DraftSubmission { target, source }, loaded))
+    }
+
+    /// A successful destination save authorizes dispatch even if source cleanup
+    /// conflicts. That partial success is a warning, never a failed submission.
+    pub fn commit_submission(
+        &mut self,
+        submission: DraftSubmission,
+        snapshot: DraftSnapshot,
+    ) -> Result<Option<String>> {
+        if self.scope.as_ref() != Some(&Some(submission.target.clone())) {
+            bail!("The draft changed while preparing the message");
+        }
+        if !self.save(snapshot)? {
+            bail!("The message has no owned draft scope");
+        }
+        let Some((source, revision)) = submission.source else {
+            return Ok(None);
+        };
+        match self.store.save(
+            source.as_deref(),
+            Some(revision),
+            &DraftSnapshot {
+                migrated_to: Some(submission.target),
+                ..Default::default()
+            },
+        ) {
+            Ok(revision) => {
+                self.revisions.insert(source, revision);
+                Ok(None)
+            }
+            Err(error) => Ok(Some(format!(
+                "The earlier draft was kept because it changed elsewhere: {error}"
+            ))),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Record {
     schema_version: u32,
@@ -357,8 +571,8 @@ impl DraftStore {
     /// Compare-and-swap protects unsent input in another terminal. Pass None
     /// only for an absent scope, and retain the returned revision for later saves.
     /// Callers may debounce composer changes but must save before dispatching.
-    /// An empty named provisional scope may be reclaimed; start a new scope
-    /// for later input after successfully clearing one.
+    /// Empty named scopes may be reclaimed. A caller that last saved empty
+    /// input can reload an absent scope before saving with no expected revision.
     pub fn save(
         &self,
         session_id: Option<&str>,
@@ -400,8 +614,8 @@ impl DraftStore {
             .filter(|(_, warning)| warning.is_none())
             .map(|(record, _)| encode_bounded(record, MAX_RECORD_BYTES))
             .transpose()?;
-        // Include temporary copies in the bound. Only empty named
-        // provisional records may be reclaimed to make room for another save.
+        // Include temporary copies in the bound; only healthy empty records
+        // without incoming transfer references can be reclaimed.
         let incoming_bytes = (bytes.len() as u64)
             .saturating_add(backup.as_ref().map_or(0, |bytes| bytes.len() as u64));
         let adding_scope = !scopes.contains_key(&key);
@@ -410,11 +624,39 @@ impl DraftStore {
                 || stored_bytes.saturating_add(incoming_bytes) > MAX_DISK_BYTES
         };
         let mut scope_count = scopes.len();
-        if needs_space(scope_count, disk_bytes) {
+        // Reclaiming a source can release its target on the next pass.
+        while needs_space(scope_count, disk_bytes) {
+            let previous_scope_count = scope_count;
+            let mut transfer_targets = BTreeSet::new();
+            let mut transfers_known = true;
+            for (source_key, scope) in &scopes {
+                if !is_provisional_scope(scope.as_deref()) {
+                    continue;
+                }
+                match self.read_existing(source_key, scope.as_deref()) {
+                    Ok(Some((source, _))) => {
+                        transfer_targets.extend(source.snapshot.migrated_to);
+                    }
+                    Ok(None) => {}
+                    Err(_) => transfers_known = false,
+                }
+                // A valid backup can become the source after primary corruption.
+                if let Ok(Some(source)) = self.read_record(
+                    &self.directory.join(format!("{source_key}.bak")),
+                    scope.as_deref(),
+                ) {
+                    transfer_targets.extend(source.snapshot.migrated_to);
+                }
+            }
+            transfer_targets.extend(record.snapshot.migrated_to.iter().cloned());
             for (candidate_key, scope) in &scopes {
                 if candidate_key == &key
                     || scope.is_none()
-                    || !is_provisional_scope(scope.as_deref())
+                    || (!is_provisional_scope(scope.as_deref())
+                        && (!transfers_known
+                            || scope
+                                .as_ref()
+                                .is_some_and(|scope| transfer_targets.contains(scope))))
                 {
                     continue;
                 }
@@ -424,7 +666,7 @@ impl DraftStore {
                 ) else {
                     continue;
                 };
-                if self.reclaim_empty_provisional(&candidate, sequence, &lock)? {
+                if self.reclaim_empty_named(&candidate, sequence, &lock)? {
                     let (remaining, remaining_bytes) = self.inventory()?;
                     scope_count = remaining.len();
                     disk_bytes = remaining_bytes;
@@ -432,6 +674,9 @@ impl DraftStore {
                         break;
                     }
                 }
+            }
+            if scope_count == previous_scope_count {
+                break;
             }
         }
         if adding_scope && scope_count >= MAX_SCOPES {
@@ -547,7 +792,7 @@ impl DraftStore {
         Ok(Some((destination, warning)))
     }
 
-    fn reclaim_empty_provisional(
+    fn reclaim_empty_named(
         &self,
         expected: &Record,
         sequence: u64,
@@ -557,10 +802,7 @@ impl DraftStore {
             // The legacy shared scope can still belong to older clients.
             return Ok(false);
         };
-        if !is_provisional_scope(Some(scope))
-            || !expected.snapshot.is_empty()
-            || expected.revision > sequence
-        {
+        if !expected.snapshot.is_empty() || expected.revision > sequence {
             return Ok(false);
         }
         if let Some(target) = expected.snapshot.migrated_to.as_deref() {
@@ -609,16 +851,14 @@ impl DraftStore {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).context("Could not reclaim empty provisional draft")
-                }
+                Err(error) => return Err(error).context("Could not reclaim empty draft"),
             }
         }
         #[cfg(unix)]
         File::open(&self.directory)?
             .sync_all()
             .context("Could not flush draft directory")?;
-        fs::remove_file(&paths[2]).context("Could not reclaim empty provisional draft")?;
+        fs::remove_file(&paths[2]).context("Could not reclaim empty draft")?;
         #[cfg(unix)]
         File::open(&self.directory)?
             .sync_all()
@@ -906,6 +1146,141 @@ mod tests {
             composer: text.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn persistence_submission_failure_preserves_both_source_and_competing_target() {
+        let root = tempfile::tempdir().unwrap();
+        let store = DraftStore::for_workspace(root.path()).unwrap();
+        let mut drafts = DraftPersistence::new(
+            DraftStore::for_workspace(root.path()).unwrap(),
+            "window".into(),
+        );
+        assert!(drafts.save(snapshot("original input")).unwrap());
+        let source = store.load_latest().unwrap().unwrap();
+        let (submission, restored) = drafts.prepare_submission("session".into()).unwrap();
+        assert!(restored.is_none());
+        store
+            .save(Some("session"), None, &snapshot("other window's input"))
+            .unwrap();
+
+        assert!(drafts
+            .commit_submission(
+                submission,
+                DraftSnapshot {
+                    in_flight: Some("original input".into()),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        assert!(drafts.save_failed());
+        assert!(!drafts.autosave_ready());
+        assert_eq!(
+            store
+                .load(source.session_id.as_deref())
+                .unwrap()
+                .unwrap()
+                .snapshot,
+            source.snapshot
+        );
+        assert_eq!(
+            store
+                .load(Some("session"))
+                .unwrap()
+                .unwrap()
+                .snapshot
+                .composer,
+            "other window's input"
+        );
+    }
+
+    #[test]
+    fn persistence_submission_keeps_concurrent_source_after_target_is_durable() {
+        let root = tempfile::tempdir().unwrap();
+        let store = DraftStore::for_workspace(root.path()).unwrap();
+        let mut drafts = DraftPersistence::new(
+            DraftStore::for_workspace(root.path()).unwrap(),
+            "window".into(),
+        );
+        assert!(drafts.save(snapshot("original input")).unwrap());
+        let source = store.load_latest().unwrap().unwrap();
+        let (submission, _) = drafts.prepare_submission("session".into()).unwrap();
+        store
+            .save(
+                source.session_id.as_deref(),
+                Some(source.revision),
+                &snapshot("concurrent source edit"),
+            )
+            .unwrap();
+
+        let warning = drafts
+            .commit_submission(
+                submission,
+                DraftSnapshot {
+                    in_flight: Some("original input".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(warning.is_some());
+        assert!(!drafts.save_failed());
+        assert_eq!(
+            store
+                .load(Some("session"))
+                .unwrap()
+                .unwrap()
+                .snapshot
+                .in_flight,
+            Some("original input".into())
+        );
+        assert_eq!(
+            store
+                .load(source.session_id.as_deref())
+                .unwrap()
+                .unwrap()
+                .snapshot
+                .composer,
+            "concurrent source edit"
+        );
+    }
+
+    #[test]
+    fn persistence_failed_activation_cannot_save_into_the_previous_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let store = DraftStore::for_workspace(root.path()).unwrap();
+        let mut drafts = DraftPersistence::new(
+            DraftStore::for_workspace(root.path()).unwrap(),
+            "window".into(),
+        );
+        assert!(drafts.save(snapshot("original input")).unwrap());
+        let source = store.load_latest().unwrap().unwrap();
+        store
+            .save(Some("damaged"), None, &snapshot("damaged input"))
+            .unwrap();
+        fs::write(
+            root.path()
+                .join(".aster/tui-drafts")
+                .join(format!("{}.json", scope_key(Some("damaged")).unwrap())),
+            b"broken",
+        )
+        .unwrap();
+
+        assert!(drafts.activate(Some("damaged".into())).is_err());
+        assert!(!drafts
+            .save(snapshot("input after failed recovery"))
+            .unwrap());
+        assert_eq!(
+            store
+                .load(source.session_id.as_deref())
+                .unwrap()
+                .unwrap()
+                .snapshot,
+            source.snapshot
+        );
+        drafts.start_new();
+        assert!(drafts
+            .save(snapshot("input after failed recovery"))
+            .unwrap());
     }
 
     #[test]
@@ -1209,7 +1584,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_quota_reclaims_only_consumed_named_provisional_records() {
+    fn scope_quota_reclaims_consumed_named_provisional_records() {
         assert_scope_quota_reclaims_empty_provisional_record(Some("session"));
     }
 
@@ -1224,7 +1599,7 @@ mod tests {
         let pending = provisional_scope("pending");
         let consumed = provisional_scope("zz-consumed");
         let legacy = store.save(None, None, &snapshot("legacy input")).unwrap();
-        store
+        let legacy = store
             .save(None, Some(legacy), &DraftSnapshot::default())
             .unwrap();
         store
@@ -1238,6 +1613,16 @@ mod tests {
             .unwrap();
         store
             .save(Some("empty-session"), None, &DraftSnapshot::default())
+            .unwrap();
+        store
+            .save(
+                None,
+                Some(legacy),
+                &DraftSnapshot {
+                    migrated_to: Some("empty-session".into()),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         for (name, saved) in [
             ("whitespace", snapshot(" \t\n ")),
@@ -1349,6 +1734,141 @@ mod tests {
     }
 
     #[test]
+    fn scope_quota_reclaims_empty_sessions_without_removing_pending_input() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = DraftStore::for_workspace(workspace.path()).unwrap();
+        let first = store
+            .save(Some("cleared"), None, &snapshot("completed message"))
+            .unwrap();
+        let cleared = store
+            .save(Some("cleared"), Some(first), &DraftSnapshot::default())
+            .unwrap();
+        let mut preserved = Vec::new();
+        for index in 1..MAX_SCOPES {
+            let scope = format!("pending-{index}");
+            let saved = snapshot(&format!("unsent message {index}"));
+            let revision = store.save(Some(&scope), None, &saved).unwrap();
+            preserved.push((scope, revision, saved));
+        }
+        let revision = store
+            .save(Some("incoming"), None, &snapshot("new input"))
+            .unwrap();
+        assert!(revision > cleared);
+        for extension in ["json", "bak", "tmp"] {
+            assert!(!store
+                .directory
+                .join(format!(
+                    "{}.{extension}",
+                    scope_key(Some("cleared")).unwrap()
+                ))
+                .exists());
+        }
+        for (scope, revision, saved) in preserved {
+            let actual = store.load(Some(&scope)).unwrap().unwrap();
+            assert_eq!(actual.revision, revision);
+            assert_eq!(actual.snapshot.composer, saved.composer);
+        }
+        assert!(store
+            .save(Some("cleared"), Some(cleared), &snapshot("stale writer"))
+            .is_err());
+    }
+
+    #[test]
+    fn scope_quota_preserves_transfer_targets_in_legacy_backup_and_incoming_records() {
+        for source_kind in ["legacy", "backup", "backup-only", "incoming"] {
+            let workspace = tempfile::tempdir().unwrap();
+            let store = DraftStore::for_workspace(workspace.path()).unwrap();
+            for scope in ["a-target", "b-cleared"] {
+                store
+                    .save(Some(scope), None, &DraftSnapshot::default())
+                    .unwrap();
+            }
+            let marker = DraftSnapshot {
+                migrated_to: Some("a-target".into()),
+                ..Default::default()
+            };
+            let source = provisional_scope("source");
+            if source_kind != "incoming" {
+                let scope = (source_kind != "legacy").then_some(source.as_str());
+                let first = store.save(scope, None, &marker).unwrap();
+                if source_kind == "backup" {
+                    store.save(scope, Some(first), &marker).unwrap();
+                    fs::write(
+                        store
+                            .directory
+                            .join(format!("{}.json", scope_key(scope).unwrap())),
+                        b"broken primary",
+                    )
+                    .unwrap();
+                } else if source_kind == "backup-only" {
+                    store
+                        .save(scope, Some(first), &DraftSnapshot::default())
+                        .unwrap();
+                }
+            }
+            for index in store.inventory().unwrap().0.len()..MAX_SCOPES {
+                store
+                    .save(Some(&format!("pending-{index}")), None, &snapshot("kept"))
+                    .unwrap();
+            }
+            let incoming = provisional_scope("incoming");
+            let saved = if source_kind == "incoming" {
+                marker
+            } else {
+                snapshot("new input")
+            };
+            store.save(Some(&incoming), None, &saved).unwrap();
+            assert!(
+                store.load(Some("a-target")).unwrap().is_some(),
+                "{source_kind}"
+            );
+            assert!(
+                store.load(Some("b-cleared")).unwrap().is_none(),
+                "{source_kind}"
+            );
+            assert_eq!(store.inventory().unwrap().0.len(), MAX_SCOPES);
+        }
+    }
+
+    #[test]
+    fn unidentifiable_transfer_source_blocks_session_reclamation_but_not_provisional() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = DraftStore::for_workspace(workspace.path()).unwrap();
+        store
+            .save(Some("a-session"), None, &DraftSnapshot::default())
+            .unwrap();
+        let damaged = provisional_scope("damaged");
+        store
+            .save(Some(&damaged), None, &snapshot("unreadable input"))
+            .unwrap();
+        fs::write(
+            store
+                .directory
+                .join(format!("{}.json", scope_key(Some(&damaged)).unwrap())),
+            b"broken primary without backup",
+        )
+        .unwrap();
+        let cleared = provisional_scope("cleared");
+        store
+            .save(Some(&cleared), None, &DraftSnapshot::default())
+            .unwrap();
+        for index in store.inventory().unwrap().0.len()..MAX_SCOPES {
+            store
+                .save(Some(&format!("pending-{index}")), None, &snapshot("kept"))
+                .unwrap();
+        }
+        store
+            .save(Some("incoming"), None, &snapshot("new input"))
+            .unwrap();
+        assert!(store.load(Some("a-session")).unwrap().is_some());
+        assert!(store.load(Some(&cleared)).unwrap().is_none());
+        assert!(store
+            .save(Some("no-room"), None, &snapshot("keep this"))
+            .is_err());
+        assert!(store.load(Some("a-session")).unwrap().is_some());
+    }
+
+    #[test]
     fn disk_quota_reclaims_multiple_consumed_sources_before_scope_limit() {
         assert_disk_quota_reclaims_empty_provisional_records(Some("session"));
     }
@@ -1356,6 +1876,88 @@ mod tests {
     #[test]
     fn disk_quota_reclaims_multiple_cleared_sources_before_scope_limit() {
         assert_disk_quota_reclaims_empty_provisional_records(None);
+    }
+
+    #[test]
+    fn disk_quota_reclaims_transfer_target_before_source_in_one_save() {
+        assert_disk_quota_reclaims_transfer_target("a-target");
+    }
+
+    #[test]
+    fn disk_quota_reclaims_transfer_target_after_source_in_one_save() {
+        assert_disk_quota_reclaims_transfer_target("z-target");
+    }
+
+    fn assert_disk_quota_reclaims_transfer_target(target: &str) {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = DraftStore::for_workspace(workspace.path()).unwrap();
+        let revision = store
+            .save(Some(target), None, &snapshot(&"x".repeat(16 * 1024)))
+            .unwrap();
+        store
+            .save(Some(target), Some(revision), &DraftSnapshot::default())
+            .unwrap();
+        let source = provisional_scope("transferred");
+        store
+            .save(
+                Some(&source),
+                None,
+                &DraftSnapshot {
+                    migrated_to: Some(target.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let revision = store
+            .save(Some("pending"), None, &snapshot("previous input"))
+            .unwrap();
+        let pending = DraftSnapshot {
+            composer: "unsent input".into(),
+            queued: vec!["queued input".into()],
+            in_flight: Some("interrupted input".into()),
+            ..Default::default()
+        };
+        store
+            .save(Some("pending"), Some(revision), &pending)
+            .unwrap();
+        let pending_files: Vec<_> = ["json", "bak"]
+            .map(|extension| {
+                let path = store.directory.join(format!(
+                    "{}.{extension}",
+                    scope_key(Some("pending")).unwrap()
+                ));
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .into();
+        let (_, stored_bytes) = store.inventory().unwrap();
+        let padding = store.directory.join("quota-padding");
+        let padding_bytes = MAX_DISK_BYTES - stored_bytes - 512;
+        File::create(&padding)
+            .unwrap()
+            .set_len(padding_bytes)
+            .unwrap();
+
+        let incoming = snapshot(&"y".repeat(2300));
+        store.save(Some("incoming"), None, &incoming).unwrap();
+        assert!(store.load(Some(&source)).unwrap().is_none());
+        assert!(store.load(Some(target)).unwrap().is_none());
+        assert_eq!(store.inventory().unwrap().0.len(), 2);
+        let saved = store.load(Some("incoming")).unwrap().unwrap();
+        assert_eq!(saved.snapshot.composer, incoming.composer);
+
+        let failure = store
+            .save(Some("too-large"), None, &snapshot(&"z".repeat(32 * 1024)))
+            .unwrap_err();
+        assert!(failure.to_string().contains("256 MiB limit"));
+        assert!(store.load(Some("too-large")).unwrap().is_none());
+        let after = store.load(Some("incoming")).unwrap().unwrap();
+        assert_eq!(after.revision, saved.revision);
+        assert_eq!(after.snapshot, saved.snapshot);
+        for (path, bytes) in pending_files {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(fs::metadata(padding).unwrap().len(), padding_bytes);
     }
 
     fn assert_disk_quota_reclaims_empty_provisional_records(target: Option<&str>) {
@@ -1441,7 +2043,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!store
-            .reclaim_empty_provisional(&legacy, revision + 1, &lock)
+            .reclaim_empty_named(&legacy, revision + 1, &lock)
             .unwrap());
         for changed_revision in [false, true] {
             let mut changed = expected.clone();
@@ -1453,7 +2055,7 @@ mod tests {
             let bytes = serde_json::to_vec(&changed).unwrap();
             fs::write(&source_path, &bytes).unwrap();
             assert!(!store
-                .reclaim_empty_provisional(&expected, revision + 1, &lock)
+                .reclaim_empty_named(&expected, revision + 1, &lock)
                 .unwrap());
             assert_eq!(fs::read(&source_path).unwrap(), bytes);
             assert_eq!(fs::read(&backup_path).unwrap(), backup);
@@ -1471,14 +2073,14 @@ mod tests {
             .warning
             .is_some());
         assert!(!store
-            .reclaim_empty_provisional(&expected, revision, &lock)
+            .reclaim_empty_named(&expected, revision, &lock)
             .unwrap());
         assert_eq!(fs::read(&source_path).unwrap(), original);
         assert_eq!(fs::read(&backup_path).unwrap(), backup);
         fs::write(&target_path, &target_bytes).unwrap();
         fs::remove_file(store.directory.join(".sequence")).unwrap();
         assert!(store
-            .reclaim_empty_provisional(&expected, revision, &lock)
+            .reclaim_empty_named(&expected, revision, &lock)
             .unwrap());
         assert_eq!(
             fs::read_to_string(store.directory.join(".sequence")).unwrap(),

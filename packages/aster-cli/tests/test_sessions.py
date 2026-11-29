@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import traceback
 from datetime import UTC, datetime
 
 import aster_cli.sessions.store as store_module
@@ -299,6 +300,49 @@ def test_open_missing_or_invalid_session(tmp_path):
     for unsafe in ("", ".", "..", "../escape", "nested/id", "nested\\id", "bad\x00id"):
         with pytest.raises(InvalidSessionIdError):
             store.path_for(unsafe)
+
+
+@pytest.mark.parametrize("stage", ["connect", "query"])
+@pytest.mark.parametrize("error_code", [sqlite3.SQLITE_IOERR_READ, sqlite3.SQLITE_IOERR_SHMMAP])
+def test_open_preserves_sqlite_io_error_while_discovery_stays_best_effort(
+    tmp_path, monkeypatch, stage, error_code
+):
+    store = SessionStore(tmp_path)
+    with store.create(session_id="interrupted"):
+        pass
+    error = sqlite3.OperationalError("disk I/O error")
+    error.sqlite_errorcode = error_code
+    error.sqlite_errorname = (
+        "SQLITE_IOERR_READ" if error_code == sqlite3.SQLITE_IOERR_READ else "SQLITE_IOERR_SHMMAP"
+    )
+    real_connect = sqlite3.connect
+    closed = []
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, *args, **kwargs):
+            raise error
+
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    def connect(*args, **kwargs):
+        if stage == "connect":
+            raise error
+        return real_connect(*args, **kwargs, factory=FailingConnection)
+
+    monkeypatch.setattr(store_module.sqlite3, "connect", connect)
+    with pytest.raises(sqlite3.OperationalError) as raised:
+        store.open("interrupted")
+    assert raised.value is error
+    assert raised.value.sqlite_errorcode == error_code
+    diagnostic = "".join(traceback.format_exception(raised.value))
+    assert f"SQLite {error.sqlite_errorname} (code {error_code})" in diagnostic
+    assert str(store.path_for("interrupted")) in diagnostic
+    assert store.list() == []
+    with pytest.raises(SessionNotFoundError):
+        store.get("interrupted")
+    assert len(closed) == (3 if stage == "query" else 0)
 
 
 @pytest.mark.parametrize("session_id", ["D:outside", "name:stream", ":leading", "trailing:"])

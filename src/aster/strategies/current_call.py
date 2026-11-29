@@ -486,8 +486,9 @@ class CurrentCall:
         except Exception:
             param_specs = {}
 
-        # Extract pre-ellipsis code (setup code before ... marker)
-        pre_ellipsis_code = get_pre_ellipsis_code(method)
+        # Wrappers carry the declaration's setup code on the original method.
+        original_method = getattr(method, "_original", method)
+        pre_ellipsis_code = get_pre_ellipsis_code(original_method)
 
         return cls(
             id=call_id,

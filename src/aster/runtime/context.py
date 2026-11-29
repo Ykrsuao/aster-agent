@@ -136,17 +136,17 @@ class ContextApi(Skill):
         del self._context[key]
 
     def __contains__(self, key: object) -> bool:
-        return key in self._context and key not in self._context.protected_keys
+        return key in self._context and not self._context.is_protected(key)
 
     def __len__(self) -> int:
-        return sum(1 for k in self._context if k not in self._context.protected_keys)
+        return len(self._context.user_keys())
 
     def __iter__(self) -> Iterator[str]:
-        return (k for k in self._context if k not in self._context.protected_keys)
+        return (k for k in self._context if not self._context.is_protected(k))
 
     def keys(self) -> Set[str]:
         """Return user (non-protected) block keys."""
-        return self._context.keys() - self._context.protected_keys
+        return self._context.user_keys()
 
     def disable(self, *keys: str) -> None:
         """Suppress named blocks from future prompts without deleting them.

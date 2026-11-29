@@ -831,7 +831,7 @@ class SkillRegistry(Skill):
         if isinstance(block, tuple) and len(block) == 2:
             key, expr = block
             cm = self._agent.context_manager
-            if key not in cm.protected_keys:
+            if not cm.is_protected(key):
                 cm.set_dynamic(key, expr)
 
     def _unregister_context_block(self, name: str) -> None:
@@ -844,7 +844,7 @@ class SkillRegistry(Skill):
         if isinstance(block, tuple) and len(block) == 2:
             key, _ = block
             cm = self._agent.context_manager
-            if key in cm and key not in cm.protected_keys:
+            if key in cm and not cm.is_protected(key):
                 cm.pop(key, None)
 
     # ------------------------------------------------------------------
@@ -977,9 +977,10 @@ class SkillRegistry(Skill):
                 return result
 
             previous_name = source.module_name
-            previous_module = self._python_modules.pop(previous_name, None)
-            if previous_name is not None and sys.modules.get(previous_name) is previous_module:
-                sys.modules.pop(previous_name, None)
+            if previous_name is not None:
+                previous_module = self._python_modules.pop(previous_name, None)
+                if sys.modules.get(previous_name) is previous_module:
+                    sys.modules.pop(previous_name, None)
             self._python_modules[module_name] = sys.modules[module_name]
             self._sources[name] = _SkillSource(
                 "python",
@@ -1330,7 +1331,7 @@ class SkillRegistry(Skill):
         if self.context_block and hasattr(self._agent, "context_manager"):
             key, _ = self.context_block
             cm = self._agent.context_manager
-            if key in cm and key not in cm.protected_keys:
+            if key in cm and not cm.is_protected(key):
                 cm.pop(key, None)
 
     def close(self) -> None:

@@ -10,11 +10,13 @@ import codecs
 import json
 import secrets
 import subprocess
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
 from aster.agentdoc import TruncatingStringIO
+from aster.tools._results import StreamDone, StreamEvent
 from aster.tools._windows_process import WindowsJob, powershell_executable
 
 _BOOTSTRAP = r"""
@@ -338,18 +340,24 @@ class PowerShellSession:
             await self._stop_unlocked(False)
             raise
 
-    async def run_stream(
+    async def stream(
         self,
         command: str,
         timeout: float = 30.0,
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncIterator[tuple[str, str]]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+        """Yield output chunks as they arrive, followed by one completion event.
+
+        Closing early stops the command and releases the session. stdin supplies
+        text input; cwd changes the directory for this command only.
+        """
         self._ensure_lock_on_current_loop()
         async with self._lock:
             self._events = asyncio.Queue(maxsize=128)
             task = asyncio.create_task(self._run(command, timeout, stdin=stdin, cwd=cwd))
+            receive = None
             try:
                 while not task.done() or not self._events.empty():
                     receive = asyncio.create_task(self._events.get())
@@ -357,17 +365,40 @@ class PowerShellSession:
                         (task, receive), return_when=asyncio.FIRST_COMPLETED
                     )
                     if receive in done:
-                        yield receive.result()
+                        name, text = receive.result()
+                        yield StreamEvent(kind=name, text=text)
                     else:
                         receive.cancel()
                         await asyncio.gather(receive, return_exceptions=True)
                 _, _, code, timed = await task
-                yield "__done__", f"{code},{int(timed)}"
+                yield StreamDone(kind="done", returncode=code, timed_out=timed)
             finally:
+                if receive is not None and not receive.done():
+                    receive.cancel()
+                    await asyncio.gather(receive, return_exceptions=True)
                 if not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                 self._events = None
+
+    async def run_stream(
+        self,
+        command: str,
+        timeout: float = 30.0,
+        *,
+        stdin: str | None = None,
+        cwd: str | Path | None = None,
+    ) -> AsyncGenerator[tuple[str, str], None]:
+        """Yield legacy output tuples; use stream() for typed events.
+
+        Ends with ('__done__', 'exit_code,timed_out_flag'), with a 0/1 timeout flag.
+        """
+        async with aclosing(self.stream(command, timeout, stdin=stdin, cwd=cwd)) as events:
+            async for event in events:
+                if event.kind == "done":
+                    yield "__done__", f"{event.returncode},{int(event.timed_out)}"
+                else:
+                    yield event.kind, event.text
 
     async def reset(self) -> None:
         self._ensure_lock_on_current_loop()

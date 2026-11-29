@@ -86,12 +86,14 @@ def apply_limits(config):
         baseline = config["baseline"]
         cap = baseline + config["max_memory_mb"] * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+    cpu_limit = 0
     if config["max_cpu_seconds"]:
         import math
 
         usage = resource.getrusage(resource.RUSAGE_SELF)
-        cap = math.ceil(usage.ru_utime + usage.ru_stime) + config["max_cpu_seconds"]
-        resource.setrlimit(resource.RLIMIT_CPU, (cap, cap))
+        cpu_limit = math.ceil(usage.ru_utime + usage.ru_stime) + config["max_cpu_seconds"]
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
+    return cpu_limit
 
 
 async def _run_one(
@@ -158,7 +160,7 @@ def main(*, protocol_fd=None):
             }
             baseline = memory["VmSize"]
         degraded = apply_permissions(init["permissions"])
-        apply_limits({**init["limits"], "baseline": baseline})
+        cpu_limit = apply_limits({**init["limits"], "baseline": baseline})
         import resource
 
         usage = resource.getrusage(resource.RUSAGE_SELF)
@@ -171,6 +173,7 @@ def main(*, protocol_fd=None):
                 "degraded": degraded,
                 "rss_baseline": memory.get("VmRSS", 0),
                 "cpu_baseline": usage.ru_utime + usage.ru_stime,
+                "cpu_limit": cpu_limit,
                 "clock_ticks": os.sysconf("SC_CLK_TCK"),
             },
         )

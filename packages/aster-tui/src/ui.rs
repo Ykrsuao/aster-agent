@@ -4515,7 +4515,8 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     let gap = u16::from(screen.height >= 12);
     let fixed_footer = 1;
     let above = queue_height + attachment_height + plan_height + activity_height + gap;
-    let welcome_screen = state.entries.is_empty()
+    let welcome_screen = (state.preparing() || state.phase == Phase::Ready)
+        && state.entries.is_empty()
         && state.queued.is_empty()
         && state.editor.lines() == [""]
         && state.slash_choices().is_empty();

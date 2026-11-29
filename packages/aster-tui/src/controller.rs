@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tui_textarea::{CursorMove, TextArea};
 
 use crate::drafts::{
-    is_provisional_scope, provisional_scope, DraftSnapshot, DraftStore, LoadedDraft, MessageDraft,
+    is_provisional_scope, DraftPersistence, DraftSnapshot, DraftStore, LoadedDraft, MessageDraft,
 };
 use crate::input_history::InputHistory;
 use crate::state::{
@@ -246,15 +246,10 @@ pub struct Controller {
     tree_prompt: Option<(String, Option<String>)>,
     id_prefix: String,
     next_local_id: u64,
-    draft_store: Option<DraftStore>,
-    draft_revisions: HashMap<Option<String>, u64>,
-    last_draft: Option<(Option<String>, DraftSnapshot)>,
+    drafts: Option<DraftPersistence>,
     in_flight: Option<MessageDraft>,
-    draft_scope: Option<Option<String>>,
     recovering_session: bool,
     draft_to_restore: Option<LoadedDraft>,
-    draft_save_failed: bool,
-    draft_retry_at: Option<Instant>,
     steering_drafts: HashMap<String, String>,
     pub fatal_error: Option<String>,
 }
@@ -337,15 +332,10 @@ impl Controller {
                     .as_nanos()
             ),
             next_local_id: 0,
-            draft_store: None,
-            draft_revisions: HashMap::new(),
-            last_draft: None,
+            drafts: None,
             in_flight: None,
-            draft_scope: None,
             recovering_session: false,
             draft_to_restore: None,
-            draft_save_failed: false,
-            draft_retry_at: None,
             steering_drafts: HashMap::new(),
             fatal_error: None,
         }
@@ -888,8 +878,7 @@ impl Controller {
             Some(ListPurpose::Resume(id)) => store.load(Some(id)),
             _ => Ok(None),
         };
-        self.draft_store = Some(store);
-        self.start_new_draft();
+        self.drafts = Some(DraftPersistence::new(store, self.local_id()));
         match loaded {
             Ok(Some(loaded)) => {
                 if !loaded.snapshot.is_empty() {
@@ -910,22 +899,18 @@ impl Controller {
     }
 
     fn start_new_draft(&mut self) {
-        self.draft_scope = Some(Some(provisional_scope(&self.local_id())));
-        self.last_draft = None;
-        self.draft_save_failed = false;
-        self.draft_retry_at = None;
+        if let Some(drafts) = &mut self.drafts {
+            drafts.start_new();
+        }
     }
 
     fn refresh_saved_drafts(&mut self) {
-        let Some(store) = &self.draft_store else {
+        let Some(store) = &self.drafts else {
             return;
         };
         match store.list_pending() {
             Ok(drafts) => {
-                self.state.saved_drafts = drafts
-                    .into_iter()
-                    .filter(|draft| self.draft_scope.as_ref() != Some(&draft.session_id))
-                    .collect();
+                self.state.saved_drafts = drafts;
                 if let Some(warning) = self
                     .state
                     .saved_drafts
@@ -956,7 +941,7 @@ impl Controller {
             return vec![];
         };
         let loaded = self
-            .draft_store
+            .drafts
             .as_ref()
             .expect("saved drafts have a store")
             .load(scope.as_deref());
@@ -1023,9 +1008,9 @@ impl Controller {
     }
 
     fn restore_draft(&mut self, loaded: LoadedDraft) {
-        self.draft_scope = Some(loaded.session_id.clone());
-        self.draft_revisions
-            .insert(loaded.session_id, loaded.revision);
+        if let Some(drafts) = &mut self.drafts {
+            drafts.restore(&loaded);
+        }
         let snapshot = loaded.snapshot;
         if self.state.editor.lines().join("\n").is_empty() && self.state.attachments.is_empty() {
             self.set_draft(&snapshot.composer.text);
@@ -1059,8 +1044,9 @@ impl Controller {
     /// dispatch and exit still call persist_draft to make one immediate attempt.
     pub fn autosave_draft(&mut self) -> bool {
         if self
-            .draft_retry_at
-            .is_some_and(|retry| Instant::now() < retry)
+            .drafts
+            .as_ref()
+            .is_none_or(|drafts| !drafts.autosave_ready())
         {
             return false;
         }
@@ -1105,54 +1091,20 @@ impl Controller {
                 .in_flight
                 .clone()
                 .or_else(|| self.state.recovery.clone()),
-            migrated_to: None,
+            ..Default::default()
         }
     }
 
     pub fn persist_draft(&mut self) -> bool {
-        if self.draft_store.is_none() {
-            return false;
-        }
-        // A prepared runtime ID is provisional, and startup list/load RPCs do
-        // not choose where input is saved. Keep the owned scope until input is
-        // committed to a conversation or a saved provisional draft is cleared.
-        let Some(scope) = self.draft_scope.clone() else {
+        let snapshot = self.draft_snapshot();
+        let Some(drafts) = &mut self.drafts else {
             return false;
         };
-        let snapshot = self.draft_snapshot();
-        // Opening an empty window must not publish a record or supersede saved input.
-        if snapshot.is_empty() && !self.draft_revisions.contains_key(&scope) {
-            return true;
-        }
-        if !self.draft_save_failed
-            && self
-                .last_draft
-                .as_ref()
-                .is_some_and(|(saved_scope, saved)| saved_scope == &scope && saved == &snapshot)
-        {
-            return true;
-        }
-        let store = self.draft_store.as_ref().expect("draft store exists");
-        let revision = self.draft_revisions.get(&scope).copied();
-        match store.save(scope.as_deref(), revision, &snapshot) {
-            Ok(revision) => {
-                self.draft_save_failed = false;
-                self.draft_retry_at = None;
-                if snapshot.is_empty() && scope.is_some() && is_provisional_scope(scope.as_deref())
-                {
-                    // The cleared record is durable and may now be reclaimed.
-                    // Future input must not retain a revision for a removed scope.
-                    self.draft_revisions.remove(&scope);
-                    self.start_new_draft();
-                } else {
-                    self.draft_revisions.insert(scope.clone(), revision);
-                    self.draft_scope = Some(scope.clone());
-                    self.last_draft = Some((scope, snapshot));
-                }
-                true
-            }
+        let report_error = !drafts.save_failed();
+        match drafts.save(snapshot) {
+            Ok(saved) => saved,
             Err(error) => {
-                if !self.draft_save_failed {
+                if report_error {
                     self.state.notice(
                         format!(
                             "Could not save drafts: {error}. Your input is still available here."
@@ -1160,11 +1112,6 @@ impl Controller {
                         true,
                     );
                 }
-                self.draft_save_failed = true;
-                self.draft_retry_at = Some(Instant::now() + Duration::from_secs(1));
-                // Failed snapshots still retry even if the user stops typing.
-                // The failure flag deduplicates notices until storage recovers.
-                self.last_draft = Some((scope, snapshot));
                 false
             }
         }
@@ -1183,22 +1130,13 @@ impl Controller {
     }
 
     fn load_draft_scope(&mut self, scope: Option<String>) -> bool {
-        if self.draft_scope.as_ref() == Some(&scope) {
-            return true;
-        }
-        let Some(store) = &self.draft_store else {
+        let Some(drafts) = &mut self.drafts else {
             return false;
         };
-        match store.load(scope.as_deref()) {
-            Ok(Some(loaded)) if !loaded.snapshot.is_empty() => self.restore_draft(loaded),
-            Ok(Some(loaded)) => {
-                self.draft_revisions.insert(scope.clone(), loaded.revision);
-                self.draft_scope = Some(scope);
-            }
-            Ok(None) => self.draft_scope = Some(scope),
+        match drafts.activate(scope) {
+            Ok(Some(loaded)) => self.restore_draft(loaded),
+            Ok(None) => {}
             Err(error) => {
-                // Never adopt a revision without consuming its saved input.
-                self.draft_scope = None;
                 self.state.notice(
                     format!("Could not restore this session's draft: {error}"),
                     true,
@@ -1206,57 +1144,63 @@ impl Controller {
                 return false;
             }
         }
-        self.last_draft = None;
-        self.draft_save_failed = false;
-        self.draft_retry_at = None;
         true
     }
 
     fn bind_prompt_draft(&mut self, draft: &MessageDraft) -> bool {
-        let previous = self.draft_scope.clone();
-        if self.draft_store.is_some() && !self.load_draft_scope(self.state.session_id.clone()) {
-            return false;
-        }
-        // Loading a scope can restore an earlier interrupted input. Keep it
+        let submission = if let Some(drafts) = &mut self.drafts {
+            let target = self.state.session_id.clone().expect("prepared session");
+            match drafts.prepare_submission(target) {
+                Ok((submission, loaded)) => {
+                    if let Some(loaded) = loaded {
+                        self.restore_draft(loaded);
+                    }
+                    Some(submission)
+                }
+                Err(error) => {
+                    self.state.notice(
+                        format!("Could not restore this session's draft: {error}"),
+                        true,
+                    );
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
+        // Loading a scope can restore earlier interrupted input. Keep it
         // alongside the new request before publishing the in-flight snapshot.
         if let Some(recovered) = self.state.recovery.take() {
             self.state.queued.push_back(recovered);
             self.state.queue_paused = true;
         }
         self.in_flight = Some(draft.clone());
-        if self.draft_store.is_none() {
+        let Some(submission) = submission else {
             return true;
-        }
-        if !self.persist_draft() {
-            self.in_flight = None;
-            return false;
-        }
-        if let Some(previous) = previous.filter(|scope| {
-            is_provisional_scope(scope.as_deref())
-                && self.draft_scope.as_ref() != Some(scope)
-                && self.draft_revisions.contains_key(scope)
-        }) {
-            // Publish the complete session snapshot before consuming the
-            // provisional draft. A failed CAS keeps the other writer's input.
-            let store = self.draft_store.as_ref().expect("draft store exists");
-            match store.save(
-                previous.as_deref(),
-                self.draft_revisions.get(&previous).copied(),
-                &DraftSnapshot {
-                    migrated_to: self.state.session_id.clone(),
-                    ..Default::default()
-                },
-            ) {
-                Ok(revision) => {
-                    self.draft_revisions.insert(previous, revision);
+        };
+        let snapshot = self.draft_snapshot();
+        let drafts = self.drafts.as_mut().expect("draft persistence exists");
+        let report_error = !drafts.save_failed();
+        match drafts.commit_submission(submission, snapshot) {
+            Ok(warning) => {
+                if let Some(warning) = warning {
+                    self.state.notice(warning, true);
                 }
-                Err(error) => self.state.notice(
-                    format!("The earlier draft was kept because it changed elsewhere: {error}"),
-                    true,
-                ),
+                true
+            }
+            Err(error) => {
+                self.in_flight = None;
+                if report_error {
+                    self.state.notice(
+                        format!(
+                            "Could not save drafts: {error}. Your input is still available here."
+                        ),
+                        true,
+                    );
+                }
+                false
             }
         }
-        true
     }
 
     fn prepare_recovered_session(&mut self) -> Vec<Action> {
@@ -1849,7 +1793,7 @@ impl Controller {
                 if self.queue_blocks_switch() {
                     return vec![];
                 }
-                if self.draft_store.is_some() && !self.persist_draft() {
+                if self.drafts.is_some() && !self.persist_draft() {
                     return vec![];
                 }
                 self.draft_to_restore = None;
@@ -1990,7 +1934,7 @@ impl Controller {
             );
             return vec![];
         }
-        if self.draft_store.is_some() && !self.persist_draft() {
+        if self.drafts.is_some() && !self.persist_draft() {
             return vec![];
         }
         let Some(source) = self.state.session_id.clone() else {
@@ -3652,7 +3596,7 @@ impl Controller {
     pub fn save_for_exit(&mut self) -> bool {
         // Controllers embedded without persistence retain their original behavior.
         // The terminal always attaches a store before accepting any input.
-        if self.draft_store.is_none() || self.persist_draft() {
+        if self.drafts.is_none() || self.persist_draft() {
             return true;
         }
         let snapshot = self.draft_snapshot();
@@ -4099,7 +4043,7 @@ impl Controller {
                 }
                 // Input can change while the navigation RPC is pending. It must
                 // be durable before the existing staged session switch begins.
-                if self.draft_store.is_some() && !self.persist_draft() {
+                if self.drafts.is_some() && !self.persist_draft() {
                     return self.ready("Branch switch paused; save your draft first");
                 }
                 if self.queue_blocks_switch() {
@@ -4171,7 +4115,7 @@ impl Controller {
                             "Branch switch paused; background work is still running.",
                         );
                     }
-                    if self.draft_store.is_some() && !self.persist_draft() {
+                    if self.drafts.is_some() && !self.persist_draft() {
                         return self.reject_loaded_tree(
                             id,
                             "Branch switch paused; save your draft first.",
@@ -7291,6 +7235,188 @@ mod tests {
         assert_eq!(c.state.selected, 0);
         assert_eq!(c.state.entries.len(), 4);
         assert_eq!(c.state.editor.lines(), &[""]);
+    }
+
+    #[test]
+    fn double_escape_rewind_does_not_flash_welcome_while_loading() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut c = rewind_ready();
+        assert!(esc(&mut c).is_empty());
+        assert!(matches!(
+            esc(&mut c).as_slice(),
+            [Action::Request {
+                method: "_aster/session/checkpoints",
+                ..
+            }]
+        ));
+        let generation = c.state.conversation_generation;
+        reply(
+            &mut c,
+            Pending::Checkpoints {
+                source: "old".into(),
+                generation,
+            },
+            json!({"checkpoints":[{"userMessageIndex":1,"prompt":"second"}]}),
+        );
+        assert!(matches!(
+            c.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                .as_slice(),
+            [Action::Request {
+                method: "_aster/session/rewind",
+                ..
+            }]
+        ));
+        assert!(matches!(
+            rewind_response(&mut c).as_slice(),
+            [Action::Request {
+                method: "session/load",
+                ..
+            }]
+        ));
+        assert_eq!(c.state.phase, Phase::Busy);
+        assert!(c.state.entries.is_empty());
+        for (columns, rows) in [(80, 24), (40, 12)] {
+            let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let hits = crate::ui::draw(frame, &mut c.state);
+                    assert!(
+                        hits.welcome_rows.is_empty(),
+                        "rewind must not display the welcome screen before replay arrives"
+                    );
+                })
+                .unwrap();
+            let screen: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(screen.contains("Restoring"), "{columns}x{rows}: {screen}");
+        }
+    }
+
+    #[test]
+    fn cancelled_first_message_rewind_keeps_welcome_hidden_through_empty_replay() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let render = |c: &mut Controller, stage: &str| {
+            for (columns, rows) in [(80, 24), (40, 12)] {
+                let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+                terminal
+                    .draw(|frame| {
+                        assert!(
+                            crate::ui::draw(frame, &mut c.state).welcome_rows.is_empty(),
+                            "welcome flashed at {stage} ({columns}x{rows})"
+                        );
+                    })
+                    .unwrap();
+            }
+        };
+        let mut c = ready();
+        c.rewind_supported = true;
+        c.state.runtime_supported = true;
+        c.state.session_id = Some("old".into());
+        c.paste("你好".into());
+        assert!(matches!(
+            c.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).as_slice(),
+            [Action::Request { method: "session/prompt", params, .. }]
+                if params["prompt"][0]["text"] == "你好"
+        ));
+        render(&mut c, "first prompt sent");
+        assert!(matches!(
+            esc(&mut c).as_slice(),
+            [Action::Notify {
+                method: "session/cancel",
+                ..
+            }]
+        ));
+        render(&mut c, "cancellation pending");
+        assert!(reply(&mut c, Pending::Prompt, json!({"stopReason":"cancelled"})).is_empty());
+        render(&mut c, "cancelled");
+        assert!(esc(&mut c).is_empty());
+        render(&mut c, "first escape");
+        assert!(matches!(
+            esc(&mut c).as_slice(),
+            [Action::Request {
+                method: "_aster/session/checkpoints",
+                ..
+            }]
+        ));
+        render(&mut c, "checkpoints pending");
+        let generation = c.state.conversation_generation;
+        reply(
+            &mut c,
+            Pending::Checkpoints {
+                source: "old".into(),
+                generation,
+            },
+            json!({"checkpoints":[{"userMessageIndex":0,"prompt":"你好"}]}),
+        );
+        render(&mut c, "checkpoint picker");
+        assert!(matches!(
+            c.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).as_slice(),
+            [Action::Request { method: "_aster/session/rewind", params, .. }]
+                if params["userMessageIndex"] == 0
+        ));
+        render(&mut c, "rewind pending");
+        let actions = reply(
+            &mut c,
+            Pending::Rewind {
+                source: "old".into(),
+                generation,
+            },
+            json!({"sessionId":"fork","prompt":"你好"}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request {
+                method: "session/load",
+                ..
+            }]
+        ));
+        assert!(c.state.entries.is_empty());
+        render(&mut c, "empty replay pending");
+        let actions = reply(
+            &mut c,
+            Pending::Load {
+                id: "fork".into(),
+                previous: Some("old".into()),
+            },
+            json!({}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request {
+                method: "session/close",
+                ..
+            }]
+        ));
+        assert_eq!(c.state.editor.lines(), &["你好"]);
+        render(&mut c, "empty replay committed");
+        let mut actions = reply(&mut c, Pending::OldClose("old".into()), json!({}));
+        render(&mut c, "old session closed");
+        assert_eq!(actions.len(), 1);
+        let Action::Request {
+            method, pending, ..
+        } = actions.pop().unwrap()
+        else {
+            panic!("expected runtime request");
+        };
+        assert_eq!(method, "_aster/session/runtime");
+        assert!(reply(&mut c, pending, json!({})).is_empty());
+        render(&mut c, "runtime refreshed");
+        assert_eq!(c.state.session_id.as_deref(), Some("fork"));
+        assert_eq!(c.state.editor.lines(), &["你好"]);
+        assert_eq!(c.state.phase, Phase::Ready);
+        assert!(c.state.queued.is_empty());
+        assert!(!c
+            .state
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::User(_))));
     }
 
     #[test]

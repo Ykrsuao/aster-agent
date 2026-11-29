@@ -8,6 +8,7 @@ from aster import Agent
 from aster.context_blocks import Context, DynamicContext
 from aster.context_blocks.exceptions import DynamicNotResolvedError, ProtectedBlockError
 from aster.runtime.context import ContextApi
+from aster.runtime.context_manager import ContextDeclaration, ContextManager
 from aster.unifiedllm import FakeLLMClient
 
 _llm = FakeLLMClient()
@@ -19,6 +20,72 @@ class _TestAgent(Agent, llm=_llm):
 
 def _ctx() -> ContextApi:
     return _TestAgent().context
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("protected", [False, True])
+def test_replace_declaration_updates_metadata_and_invalidates_resolved_value(prefix, protected):
+    cm = ContextManager()
+    cm["status"] = Context(expr="'old'", prefix=not prefix)
+    cm._update_resolved({"status": "old"})
+    cm.disable("later")
+
+    cm.replace_declaration(
+        "status",
+        ContextDeclaration(
+            DynamicContext("'new'"), prefix=prefix, optional=True, protected=protected
+        ),
+    )
+
+    assert cm.declaration("status").expr == "'new'"
+    assert cm.is_static("status") is prefix
+    assert cm.is_optional("status")
+    assert cm.is_protected("status") is protected
+    assert cm.disabled() == {"later"}
+    with pytest.raises(DynamicNotResolvedError):
+        cm["status"]
+
+    cm._update_resolved({"status": "new"})
+    literal = [1, {"nested": 2}]
+    cm.replace_declaration("status", ContextDeclaration(literal, prefix=not prefix))
+    assert cm["status"] is literal
+    assert not cm.is_optional("status")
+    assert cm.is_static("status") is not prefix
+    assert cm.is_protected("status") is protected
+    if protected:
+        with pytest.raises(ProtectedBlockError):
+            cm["status"] = "user replacement"
+
+
+def test_declaration_reads_do_not_resolve_or_reenable_blocks():
+    cm = ContextManager()
+    cm["status"] = Context(expr="'live'", prefix=True, optional=True)
+    cm.disable("status", "future")
+    declaration = cm.declaration("status")
+
+    assert list(cm.declarations()) == [("status", declaration)]
+    assert declaration.expr == "'live'"
+    assert declaration.prefix and declaration.optional
+    assert cm.disabled() == {"status", "future"}
+    with pytest.raises(DynamicNotResolvedError):
+        cm["status"]
+    with pytest.raises(KeyError):
+        cm.declaration("future")
+
+
+def test_protected_literal_none_and_suppression_remain_distinct():
+    cm = ContextManager()
+    cm.replace_declaration("state", ContextDeclaration(None, prefix=True, protected=True))
+    assert cm["state"] is None
+    assert cm.is_enabled("state")
+
+    cm["state"] = None
+    assert "state" in cm
+    assert cm.declaration("state").protected
+    assert cm.is_disabled("state")
+    cm["future"] = None
+    assert "future" not in cm
+    assert cm.is_disabled("future")
 
 
 # ── setitem ────────────────────────────────────────────────────────────────────

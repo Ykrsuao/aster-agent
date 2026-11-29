@@ -571,7 +571,7 @@ class SessionStore:
 
     def open(self, session_id: str, *, check_same_thread: bool = True) -> SessionHandle:
         path = self.path_for(session_id)
-        info = self._read_info(path)
+        info = self._read_info(path, raise_io_errors=True)
         if info is None:
             raise SessionNotFoundError(f"Session {session_id!r} was not found or is invalid")
         storage = SQLiteStorageManager(path, check_same_thread=check_same_thread)
@@ -660,7 +660,7 @@ class SessionStore:
         """Delete an inactive session database and its SQLite sidecars."""
         return delete_sqlite_database(self.path_for(session_id))
 
-    def _read_info(self, path: Path) -> SessionInfo | None:
+    def _read_info(self, path: Path, *, raise_io_errors: bool = False) -> SessionInfo | None:
         try:
             fallback = path.stat().st_mtime
         except OSError:
@@ -701,7 +701,18 @@ class SessionStore:
                 ).fetchone()
             finally:
                 connection.close()
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error) as error:
+            # An unavailable database is not a missing session; retain extended I/O details.
+            if (
+                raise_io_errors
+                and getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_IOERR
+            ):
+                error.add_note(
+                    f"Session database {path}: SQLite "
+                    f"{getattr(error, 'sqlite_errorname', 'SQLITE_IOERR')} "
+                    f"(code {error.sqlite_errorcode})"
+                )
+                raise
             logger.debug("Could not summarize session database %s", path, exc_info=True)
             return None
 

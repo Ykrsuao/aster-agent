@@ -3,7 +3,7 @@
 """Run as a guest script so kernel kills retain their final resource usage.
 
 The SDK reports signal exits as -1. This small parent stays outside the worker's
-limits and sends its wait4 result before the exec stream closes. It runs only
+limits and samples the kernel CPU clock before reaping it. It runs only
 inside the microVM and imports no framework code before starting the worker.
 """
 
@@ -13,6 +13,7 @@ import os
 import struct
 import subprocess
 import sys
+import time
 
 import msgpack
 
@@ -27,14 +28,23 @@ def main() -> None:
             "from aster.runtime.sandbox.guest import main; main(protocol_fd=fd)",
         ]
     ) as worker:
-        _, status, usage = os.wait4(worker.pid, 0)
-        worker.returncode = os.waitstatus_to_exitcode(status)
+        os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT)
+        cpu_seconds = None
+        try:
+            # Linux CPUCLOCK_PROF matches RLIMIT_CPU; wait4 reports adjusted CPU time.
+            cpu_seconds = time.clock_gettime_ns((~worker.pid) << 3) / 1_000_000_000
+        except OSError:
+            # Unknown usage must not turn an unrelated signal into a CPU timeout.
+            pass
+        finally:
+            _, status, _ = os.wait4(worker.pid, 0)
+            worker.returncode = os.waitstatus_to_exitcode(status)
         if os.WIFSIGNALED(status):
             payload = msgpack.packb(
                 {
                     "type": "worker_exit",
                     "signal": os.WTERMSIG(status),
-                    "cpu_seconds": usage.ru_utime + usage.ru_stime,
+                    "cpu_seconds": cpu_seconds,
                 }
             )
             assert isinstance(payload, bytes)

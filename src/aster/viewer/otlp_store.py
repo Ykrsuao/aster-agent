@@ -1268,22 +1268,38 @@ def _flatten_msg_to_attrs(msg: dict[str, Any], prefix: str) -> list[dict[str, An
     def _str(key: str, val: str) -> dict[str, Any]:
         return {"key": key, "value": {"stringValue": val}}
 
-    attrs: list[dict[str, Any]] = [_str(f"{prefix}.role", msg.get("role", ""))]
+    attrs = [
+        _str(f"{prefix}.{field}", str(msg[field]))
+        for field in ("role", "content", "reasoning_content", "tool_call_id")
+        if msg.get(field) is not None
+    ]
 
+    images = msg.get("images") or []
     content = msg.get("content")
-    if content is not None:
-        attrs.append(_str(f"{prefix}.content", str(content)))
-
-    tool_call_id = msg.get("tool_call_id")
-    if tool_call_id:
-        attrs.append(_str(f"{prefix}.tool_call_id", tool_call_id))
+    if images:
+        # The provider formatter reserves the first part for text, even when empty.
+        attrs.append(_str(f"{prefix}.contents.0.message_content.type", "text"))
+        if content is not None:
+            attrs.append(_str(f"{prefix}.contents.0.message_content.text", str(content)))
+    for j, image in enumerate(images, start=1):
+        image_url = image.get("image_url", image) if isinstance(image, dict) else image
+        if isinstance(image_url, dict):
+            image_url = image_url.get("url")
+        if isinstance(image_url, str):
+            image_prefix = f"{prefix}.contents.{j}.message_content"
+            attrs.append(_str(f"{image_prefix}.type", "image"))
+            attrs.append(_str(f"{image_prefix}.image.image.url", image_url))
 
     for j, tc in enumerate(msg.get("tool_calls") or []):
         tcp = f"{prefix}.tool_calls.{j}.tool_call"
-        attrs.append(_str(f"{tcp}.id", tc.get("id", "")))
         fn = tc.get("function") or {}
-        attrs.append(_str(f"{tcp}.function.name", fn.get("name", "")))
-        attrs.append(_str(f"{tcp}.function.arguments", fn.get("arguments", "")))
+        for field, value in (
+            ("id", tc.get("id")),
+            ("function.name", fn.get("name")),
+            ("function.arguments", fn.get("arguments")),
+        ):
+            if value is not None:
+                attrs.append(_str(f"{tcp}.{field}", str(value)))
 
     return attrs
 
@@ -1300,19 +1316,16 @@ def _augment_span_attrs(
     ``{hash: content}`` map used to resolve those references back to
     in-line content before flattening to OTLP attributes.
 
-    "Soft" augmentation: only the indices the journal call actually
-    supplies are replaced.  If the call record is missing some
-    messages (hash miss, partial delivery, downgraded skeleton from
-    the no-sideband fallback path) the original ``llm.input_messages.N.*``
-    attrs at indices the journal didn't cover are preserved -- a
-    truncated journal must not erase content the span already had.
+    Only attributes reconstructed from the journal are replaced. Fields
+    absent from a partial journal remain available from the original span.
     """
     blocks = blocks or {}
     call_id = call.get("call_id", "<unknown>")
+    tool_call_counts: dict[str, int] = {}
+    replaced_image_messages: set[str] = set()
 
-    def _augmented(prefix: str, raw_messages: list) -> tuple[list[dict], set[int]]:
+    def _augmented(prefix: str, raw_messages: list) -> list[dict]:
         out: list[dict] = []
-        covered: set[int] = set()
         idx = 0
         for raw_i, msg in enumerate(raw_messages):
             if not msg:
@@ -1324,38 +1337,47 @@ def _augment_span_attrs(
                 )
                 continue
             resolved = _resolve_message(msg, blocks)
-            out.extend(_flatten_msg_to_attrs(resolved, f"{prefix}.{idx}.message"))
-            covered.add(idx)
+            message_prefix = f"{prefix}.{idx}.message"
+            if resolved.get("tool_calls") is not None:
+                tool_call_counts[message_prefix] = len(resolved["tool_calls"])
+            if resolved.get("images") is not None:
+                replaced_image_messages.add(message_prefix)
+            out.extend(_flatten_msg_to_attrs(resolved, message_prefix))
             idx += 1
-        return out, covered
+        return out
 
-    in_attrs, in_covered = _augmented("llm.input_messages", list(call.get("input_skeleton") or []))
-    out_attrs, out_covered = _augmented(
-        "llm.output_messages", list(call.get("output_messages") or [])
-    )
+    in_attrs = _augmented("llm.input_messages", list(call.get("input_skeleton") or []))
+    out_attrs = _augmented("llm.output_messages", list(call.get("output_messages") or []))
+    replacement_keys = {attr["key"] for attr in in_attrs + out_attrs}
+    replaced_image_parts = set()
+    for attr in attrs:
+        message_prefix, _, content_key = attr["key"].partition(".contents.")
+        if message_prefix in replaced_image_messages and (
+            ".message_content.image." in content_key
+            or (
+                content_key.endswith(".message_content.type")
+                and attr.get("value", {}).get("stringValue") == "image"
+            )
+        ):
+            replaced_image_parts.add((message_prefix, content_key.partition(".")[0]))
 
-    def _index_of(key: str, prefix: str) -> int | None:
-        # ``llm.input_messages.7.message.foo`` -> 7
-        rest = key[len(prefix) + 1 :]  # drop "{prefix}."
-        head, _, _ = rest.partition(".")
-        try:
-            return int(head)
-        except ValueError:
-            return None
-
-    kept: list[dict[str, Any]] = []
-    for a in attrs:
-        k = a["key"]
-        if k.startswith("llm.input_messages."):
-            i = _index_of(k, "llm.input_messages")
-            if i is not None and i in in_covered:
-                continue  # journal supplies this index; drop the stored attr
-        elif k.startswith("llm.output_messages."):
-            i = _index_of(k, "llm.output_messages")
-            if i is not None and i in out_covered:
-                continue
-        kept.append(a)
-
+    kept = []
+    for attr in attrs:
+        key = attr["key"]
+        if key in replacement_keys:
+            continue
+        message_prefix, _, tool_key = key.partition(".tool_calls.")
+        tool_index = tool_key.partition(".")[0]
+        if (
+            message_prefix in tool_call_counts
+            and tool_index.isdigit()
+            and int(tool_index) >= tool_call_counts[message_prefix]
+        ):
+            continue
+        message_prefix, _, content_key = key.partition(".contents.")
+        if (message_prefix, content_key.partition(".")[0]) in replaced_image_parts:
+            continue
+        kept.append(attr)
     return kept + in_attrs + out_attrs
 
 
@@ -1381,30 +1403,68 @@ def reconstruct_full_spans(session_id: str) -> list[dict[str, Any]]:
         "SELECT * FROM spans WHERE session_id = ? ORDER BY start_time_ns",
         (session_id,),
     ).fetchall()
+    return _reconstruct_span_rows(session_id, rows)
 
+
+def _reconstruct_span_rows(session_id: str, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    """Restore selected rows without loading another subtree's journal payloads."""
     spans: list[dict[str, Any]] = []
-    for r in rows:
-        span = _row_to_span(r)
-        span["_resource"] = json.loads(r["resource"]) if r["resource"] else {}
+    llm_spans: list[dict[str, Any]] = []
+    for row in rows:
+        span = _row_to_span(row)
+        span["_resource"] = json.loads(row["resource"]) if row["resource"] else {}
         spans.append(span)
+        if span.get("spanId") and any(
+            attr["key"] == "openinference.span.kind"
+            and attr.get("value", {}).get("stringValue") == "LLM"
+            for attr in span.get("attributes", [])
+        ):
+            llm_spans.append(span)
 
-    journal_by_span = _get_journal_calls_by_span(session_id)
+    journal_by_span = _get_journal_calls_by_span(session_id, [span["spanId"] for span in llm_spans])
     if not journal_by_span:
         return spans
 
-    blocks = get_session_blocks(session_id)
-    for span in spans:
-        span_id = span.get("spanId")
-        if not span_id or span_id not in journal_by_span:
-            continue
-        attrs = span.get("attributes", [])
-        is_llm = any(
-            a["key"] == "openinference.span.kind" and a.get("value", {}).get("stringValue") == "LLM"
-            for a in attrs
-        )
-        if is_llm:
-            span["attributes"] = _augment_span_attrs(attrs, journal_by_span[span_id], blocks)
+    hashes: set[str] = set()
+    for call in journal_by_span.values():
+        for message in [*(call.get("input_skeleton") or []), *(call.get("output_messages") or [])]:
+            if not message:
+                continue
+            hashes.update(
+                part["block_hash"]
+                for part in message.get("parts") or []
+                if isinstance(part, dict) and "block_hash" in part
+            )
+            for tool_call in message.get("tool_calls") or []:
+                function = tool_call.get("function") or {}
+                if "arguments_hash" in function:
+                    hashes.add(function["arguments_hash"])
+            if message.get("reasoning_content_hash") is not None:
+                hashes.add(message["reasoning_content_hash"])
+            hashes.update(message.get("image_hashes") or [])
 
+    blocks: dict[str, str] = {}
+    db = _get_db()
+    block_hashes = list(hashes)
+    try:
+        for start in range(0, len(block_hashes), 500):
+            batch = block_hashes[start : start + 500]
+            placeholders = ",".join("?" * len(batch))
+            block_rows = db.execute(
+                f"SELECT hash, content FROM msg_blocks "
+                f"WHERE session_id = ? AND hash IN ({placeholders})",
+                [session_id, *batch],
+            ).fetchall()
+            blocks.update((row["hash"], row["content"]) for row in block_rows)
+    except sqlite3.OperationalError as exc:
+        # Older databases may predate the block table.
+        if "no such table" not in str(exc).lower():
+            raise
+
+    for span in llm_spans:
+        call = journal_by_span.get(span["spanId"])
+        if call is not None:
+            span["attributes"] = _augment_span_attrs(span.get("attributes", []), call, blocks)
     return spans
 
 
@@ -1417,12 +1477,34 @@ def session_exists(session_id: str) -> bool:
     )
 
 
-def _get_journal_calls_by_span(session_id: str) -> dict[str, dict[str, Any]]:
-    """Return {span_id: call_record} for all journal calls in a session that
-    have a span_id.  call_record includes reconstructed input/output messages.
-    """
-    calls = get_session_calls(session_id)
-    return {c["span_id"]: c for c in calls if c.get("span_id")}
+def _get_journal_calls_by_span(
+    session_id: str, span_ids: list[str] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Return the latest journal call for each selected span, or the whole session."""
+    if span_ids is None:
+        calls = get_session_calls(session_id)
+        return {call["span_id"]: call for call in calls if call.get("span_id")}
+
+    db = _get_db()
+    selected_ids = list(dict.fromkeys(span_ids))
+    result: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(selected_ids), 500):
+        batch = selected_ids[start : start + 500]
+        placeholders = ",".join("?" * len(batch))
+        # SQLite otherwise prefers the session index and scans unrelated calls.
+        rows = db.execute(
+            f"SELECT span_id, call_id, input_skeleton, output_messages "
+            f"FROM llm_calls INDEXED BY idx_llm_calls_span "
+            f"WHERE session_id = ? AND span_id IN ({placeholders}) ORDER BY ts_start, rowid",
+            [session_id, *batch],
+        ).fetchall()
+        for row in rows:
+            result[row["span_id"]] = {
+                "call_id": row["call_id"],
+                "input_skeleton": json.loads(row["input_skeleton"]),
+                "output_messages": json.loads(row["output_messages"]),
+            }
+    return result
 
 
 def _row_to_span(r: sqlite3.Row) -> dict[str, Any]:
@@ -2062,7 +2144,7 @@ def get_descendant_spans(session_id: str, root_span_id: str) -> list[dict[str, A
 
     Walks the parent_span_id tree starting from root_span_id,
     loading only the relevant subtree rather than all session spans.
-    Returns OTLP-format span dicts (via _row_to_span).
+    Returns OTLP-format spans with resources and journal-reconstructed messages.
 
     Returns empty list if root_span_id is not found in the session.
     """
@@ -2090,7 +2172,7 @@ def get_descendant_spans(session_id: str, root_span_id: str) -> list[dict[str, A
             collected_rows.append(row)
             queue.append(row["span_id"])
 
-    return [_row_to_span(r) for r in collected_rows]
+    return _reconstruct_span_rows(session_id, collected_rows)
 
 
 def search_spans_fts(session_id: str, query: str, limit: int = 100) -> list[dict[str, Any]]:

@@ -34,7 +34,8 @@ import json
 import math
 import re
 import shlex
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -575,15 +576,9 @@ class ShellTools(Skill):
         """
         timeout = self.default_timeout if timeout is None else timeout
         session = await self._get_session()
-        if is_native_windows():
-            stdout, stderr, code, timed_out = await session.run_with_timeout_flag(
-                command, timeout=timeout, stdin=stdin, cwd=cwd
-            )
-        else:
-            run_cmd = self._with_stdin(self._in_directory(command, cwd), stdin)
-            stdout, stderr, code, timed_out = await session.run_with_timeout_flag(
-                run_cmd, timeout=timeout
-            )
+        stdout, stderr, code, timed_out = await session.run_with_timeout_flag(
+            command, timeout=timeout, stdin=stdin, cwd=cwd
+        )
         # Track cwd changes for read/replace/write_file path resolution
         pwd_command = "(Get-Location).Path" if is_native_windows() else "pwd"
         pwd_out, _, _, _ = await session.run_with_timeout_flag(pwd_command, timeout=5.0)
@@ -633,7 +628,7 @@ class ShellTools(Skill):
                 )
             ),
         ] = None,
-    ) -> AsyncIterator[StreamEvent | StreamDone]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
         """Stream command output line-by-line as it arrives, ending with a done event.
 
         Yields ``StreamEvent`` chunks (``.kind`` is "stdout"/"stderr", ``.text``
@@ -657,65 +652,11 @@ class ShellTools(Skill):
         """
         timeout = self.default_timeout if timeout is None else timeout
         session = await self._get_session()
-        run_cmd = (
-            command
-            if is_native_windows()
-            else self._with_stdin(self._in_directory(command, cwd), stdin)
-        )
-        native_options = {"stdin": stdin, "cwd": cwd} if is_native_windows() else {}
-        timed_out = False
-        exit_code = 0
-        async for stream_name, chunk in session.run_stream(
-            run_cmd, timeout=timeout, **native_options
-        ):
-            if stream_name == "__done__":
-                parts = chunk.split(",")
-                exit_code = int(parts[0])
-                timed_out = bool(int(parts[1])) if len(parts) > 1 else False
-                break
-            yield StreamEvent(kind=stream_name, text=chunk)
-        yield StreamDone(kind="done", returncode=exit_code, timed_out=timed_out)
-
-    @staticmethod
-    def _in_directory(command: str, cwd: str | Path | None) -> str:
-        """Run ``command`` in ``cwd`` in the session's own shell, then return.
-
-        Not a subshell, so exported variables and other shell state persist as
-        for any command; only the directory goes back to where it was. ``CDPATH``
-        is cleared for the ``cd`` so a relative ``cwd`` is the shell directory's
-        child. If the ``cd`` fails, its error text and status are the result and
-        the command does not run. The newline before ``}`` keeps a trailing
-        comment in ``command`` from swallowing the closing brace.
-        """
-        if cwd is None:
-            return command
-        return (
-            "__aster_back=$PWD; "
-            f"if CDPATH= cd -- {shlex.quote(str(cwd))}; then {{ {command}\n}}; "
-            '__aster_rc=$?; cd -- "$__aster_back"; else __aster_rc=$?; fi; '
-            "( exit $__aster_rc )"
-        )
-
-    @staticmethod
-    def _with_stdin(command: str, stdin: str | None) -> str:
-        """Wrap a command so ``stdin`` is fed via a base64'd tempfile (no quoting).
-
-        The command runs in a ``{ ...; }`` group, not a subshell, so ``cd``,
-        exports and other shell state persist as for any command. The
-        redirection lasts for the group only; the session then reads its own
-        commands again. The newline before ``}`` keeps a trailing comment in
-        ``command`` from swallowing the closing brace.
-        """
-        if stdin is None:
-            return command
-        import base64
-
-        b64 = base64.b64encode(stdin.encode()).decode()
-        return (
-            f"__aster_in=$(mktemp); base64 -d <<<'{b64}' > $__aster_in; "
-            f"{{ {command}\n}} < $__aster_in; __aster_rc=$?; rm -f $__aster_in; "
-            f"( exit $__aster_rc )"
-        )
+        async with aclosing(
+            session.stream(command, timeout=timeout, stdin=stdin, cwd=cwd)
+        ) as events:
+            async for event in events:
+                yield event
 
     async def _harvest_matches(self, command: str, displayed_stdout: str) -> list[Match] | None:
         """Run the rg --json equivalent and parse anchors — fail-closed.

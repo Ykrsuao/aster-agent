@@ -197,16 +197,14 @@ class CodingAgent(InteractiveAgent):
     @no_trace
     def refresh_host_context(self) -> None:
         """Rebuild current host information after construction or snapshot restoration."""
-        from aster.context_blocks import DynamicContext
-
         self._verification.configure(load_required_checks(self.cwd), state=self._verification_state)
 
         cm = self.context_manager
         disabled_skills = cm.disabled() & {"skills", "text_skill_catalog"}
-        previous_skills = dict(cm._raw_items()).get("skills")
+        previous_skills = cm.declaration("skills") if "skills" in cm else None
         if (
             "skills" in disabled_skills
-            and isinstance(previous_skills, DynamicContext)
+            and previous_skills is not None
             and previous_skills.expr == "self.skills.status()"
         ):
             disabled_skills.add("text_skill_catalog")

@@ -364,6 +364,42 @@ fn cleared_fresh_drafts_leave_capacity_for_new_input() {
 }
 
 #[test]
+fn completed_sessions_leave_capacity_to_save_and_send_new_input() {
+    let root = tempfile::tempdir().unwrap();
+    let store = DraftStore::for_workspace(root.path()).unwrap();
+    for index in 0..128 {
+        store
+            .save(
+                Some(&format!("completed-session-{index}")),
+                None,
+                &DraftSnapshot::default(),
+            )
+            .unwrap();
+    }
+    assert!(store.list_pending().unwrap().is_empty());
+    let mut current = controller(root.path(), None, false);
+    start_plain(&mut current);
+    current.paste("new input after completed sessions".into());
+    assert!(
+        current.persist_draft(),
+        "completed sessions must not prevent saving new input: {:?}",
+        current.state.entries
+    );
+    let prompt = only_request(
+        current.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        "session/prompt",
+    );
+    let Action::Request { params, .. } = &prompt else {
+        unreachable!();
+    };
+    assert_eq!(
+        params["prompt"][0]["text"],
+        "new input after completed sessions"
+    );
+    assert!(reply(&mut current, prompt, json!({"stopReason":"end_turn"})).is_empty());
+}
+
+#[test]
 fn cleared_draft_owner_can_save_after_another_window_reclaims_its_scope() {
     let root = tempfile::tempdir().unwrap();
     let store = DraftStore::for_workspace(root.path()).unwrap();
@@ -420,6 +456,76 @@ fn cleared_draft_owner_can_save_after_another_window_reclaims_its_scope() {
         assert_eq!(saved.revision, revision);
         assert_eq!(saved.snapshot, snapshot);
     }
+    assert_eq!(store.list_pending().unwrap().len(), 128);
+}
+
+#[test]
+fn completed_session_owner_can_save_after_reclamation_without_overwriting_concurrent_input() {
+    let root = tempfile::tempdir().unwrap();
+    let store = DraftStore::for_workspace(root.path()).unwrap();
+    let mut owner = controller(root.path(), None, false);
+    start_plain(&mut owner);
+    owner.paste("completed request".into());
+    let prompt = only_request(
+        owner.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        "session/prompt",
+    );
+    assert!(reply(&mut owner, prompt, json!({"stopReason":"end_turn"})).is_empty());
+    assert!(owner.persist_draft());
+    let original = store.load(Some("new-conversation")).unwrap().unwrap();
+    assert!(original.snapshot.is_empty());
+    for index in 0..127 {
+        store
+            .save(
+                Some(&format!("saved-{index}")),
+                None,
+                &DraftSnapshot {
+                    composer: format!("preserved input {index}").into(),
+                    ..DraftSnapshot::default()
+                },
+            )
+            .unwrap();
+    }
+    let mut other = controller(root.path(), None, false);
+    other.paste("input in another window".into());
+    assert!(other.persist_draft());
+    assert!(store.load(Some("new-conversation")).unwrap().is_none());
+    other.state.editor = Default::default();
+    assert!(other.persist_draft());
+
+    owner.paste("owner continues typing".into());
+    assert!(
+        owner.persist_draft(),
+        "reclaiming a completed session must not strand its open window: {:?}",
+        owner.state.entries
+    );
+    let continued = store.load_latest().unwrap().unwrap();
+    assert_eq!(continued.snapshot.composer.text, "owner continues typing");
+    let concurrent = DraftSnapshot {
+        composer: "newer input in another window".into(),
+        ..DraftSnapshot::default()
+    };
+    let revision = store
+        .save(
+            continued.session_id.as_deref(),
+            Some(continued.revision),
+            &concurrent,
+        )
+        .unwrap();
+    let concurrent = store
+        .load(continued.session_id.as_deref())
+        .unwrap()
+        .unwrap();
+    owner.state.editor = Default::default();
+    owner.paste("owner's next edit".into());
+    assert!(!owner.persist_draft());
+    assert_eq!(owner.state.editor.lines(), &["owner's next edit"]);
+    let saved = store
+        .load(continued.session_id.as_deref())
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.revision, revision);
+    assert_eq!(saved.snapshot, concurrent.snapshot);
     assert_eq!(store.list_pending().unwrap().len(), 128);
 }
 
