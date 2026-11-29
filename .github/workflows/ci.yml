@@ -183,8 +183,9 @@ jobs:
     env:
       ASTER_MODEL_METADATA_REFRESH: "False"
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
-      MSB_HOME: ${{ runner.temp }}/aster-msb-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Isolate microsandbox runtime
+        run: '"MSB_HOME=$env:RUNNER_TEMP/aster-msb-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
