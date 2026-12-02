@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Missing billing metadata must remain distinct from an explicitly free call."""
 
+import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from aster.llm_types import LLMUsage
-from aster.unifiedllm.unifiedllm import _extract_usage
+from aster.unifiedllm import CompletionClient, RetryConfig
+from aster.unifiedllm.unifiedllm import _ClientHttp, _extract_usage
 
 
 @pytest.mark.parametrize("cost", [0, 0.0, 0.25, "0", "0.25"])
@@ -185,3 +188,87 @@ def test_explicit_cache_zero_is_not_replaced_by_another_alias_or_nested_estimate
     assert usage.cached_input_tokens == 0
     assert usage.cache_write_input_tokens == 0
     assert usage.reasoning_tokens == 0
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "usage_fields",
+    [
+        {},
+        {"usage": None},
+        {"usage": {}},
+        {"usage": {"cost": 0}},
+        {"usage": {"cost": 0.25}},
+        {"usage": {"cost_usd": 0.25}},
+        {
+            "usage": {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": 0},
+            }
+        },
+    ],
+    ids=["omitted", "null", "empty", "free", "priced", "priced-usd", "reported-zero"],
+)
+async def test_nonstreaming_http_usage_preserves_missing_vs_reported_zero(
+    monkeypatch, asynchronous, usage_fields
+):
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "usage-provenance-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "OK"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                **usage_fields,
+            },
+        )
+
+    monkeypatch.setattr(
+        _ClientHttp,
+        "_httpx_hardening",
+        staticmethod(lambda: {"transport": httpx.MockTransport(respond)}),
+    )
+    log_events = []
+    async with CompletionClient(
+        "openai/gpt-4o-mini",
+        api_key="synthetic",
+        api_base="https://usage.example/v1",
+        retry_config=RetryConfig(max_retries=0, rate_limit_extra_retries=0),
+        logger_fn=lambda details: log_events.append(details.get("log_event_type")),
+    ) as client:
+        messages = [{"role": "user", "content": "Reply OK"}]
+        response = await client.acall(messages) if asynchronous else client.call(messages)
+
+    assert len(requests) == 1
+    assert "post_api_call" in log_events
+    assert response.usage is not None
+    expected = LLMUsage.from_provider(usage_fields.get("usage") or {})
+    for counter in (
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "reasoning_tokens",
+    ):
+        assert getattr(response.usage, counter) == 0
+        flag = f"{counter}_reported"
+        assert getattr(response.usage, flag) is getattr(expected, flag)
+    assert response.usage.cost_known is (
+        expected.cost_known or (expected.input_tokens_reported and expected.output_tokens_reported)
+    )
+    if expected.cost_known:
+        assert response.usage.cost_usd == expected.cost_usd

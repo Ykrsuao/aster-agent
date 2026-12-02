@@ -37,6 +37,7 @@ from aster_cli.tools.workspace_files import WorkspaceFiles
 
 with hidden:
     import json
+    import os
 
     from aster._platform import is_native_windows
 
@@ -44,6 +45,8 @@ with hidden:
     # with postponed annotations so the channel's nosnapshot marker is honored.
     from aster.runtime.channels import Channel
     from aster.task_budget import TaskBudget, restore_task_budget
+
+    _CONTEXT_USAGE_EXPR = "self.context_stats.format_usage() if self.context_stats else ''"
 
 if TYPE_CHECKING:
     from aster.unifiedllm import UnifiedLLM
@@ -123,6 +126,10 @@ class CodingAgent(InteractiveAgent):
         **kwargs: Any,
     ) -> None:
         super().__init__(llm=llm, **kwargs)
+        if diagnostic_path := os.environ.get("ASTER_CACHE_DIAGNOSTICS"):
+            from aster.unifiedllm.cache_diagnostics import CacheDiagnostics
+
+            self.event_manager.intercept("llm_call", CacheDiagnostics(diagnostic_path).middleware)
         self._execution_control = None
         self._action_journal = None
         self._project_memory = None
@@ -182,9 +189,7 @@ class CodingAgent(InteractiveAgent):
         self.context["execution_policy"] = Context(
             expr="self._execution_control.instructions() if self._execution_control else ''"
         )
-        self.context["context_usage"] = Context(
-            expr="self.context_stats.format() if self.context_stats else ''"
-        )
+        self.context["context_usage"] = Context(expr=_CONTEXT_USAGE_EXPR)
         instructions = render_agent_instructions(self.cwd)
         if instructions:
             self.context["repository_instructions"] = Context(instructions, prefix=True)
@@ -200,26 +205,33 @@ class CodingAgent(InteractiveAgent):
         self._verification.configure(load_required_checks(self.cwd), state=self._verification_state)
 
         cm = self.context_manager
-        disabled_skills = cm.disabled() & {"skills", "text_skill_catalog"}
+        disabled = cm.disabled() & {"skills", "text_skill_catalog", "context_usage"}
         previous_skills = cm.declaration("skills") if "skills" in cm else None
         if (
-            "skills" in disabled_skills
+            "skills" in disabled
             and previous_skills is not None
             and previous_skills.expr == "self.skills.status()"
         ):
-            disabled_skills.add("text_skill_catalog")
+            disabled.add("text_skill_catalog")
         # Restore older sessions without putting the catalog back after changing history.
         self.context["skills"] = Context(expr="self.skills._tool_status()")
         self.context["text_skill_catalog"] = Context(
             expr="self.skills._text_skill_catalog()", prefix=True, optional=True
         )
-        cm.disable(*disabled_skills)
+        usage = cm.declaration("context_usage") if "context_usage" in cm else None
+        if (
+            usage is not None
+            and usage.expr == "self.context_stats.format() if self.context_stats else ''"
+        ):
+            self.context["context_usage"] = Context(
+                expr=_CONTEXT_USAGE_EXPR, prefix=usage.prefix, optional=usage.optional
+            )
+        cm.disable(*disabled)
         # Keep paths as literal data, separate from fixed behavioral instructions.
         # They must never become a context expression or a prompt template.
         self.context["workspace_paths"] = Context(
             json.dumps({"workspace_root": str(self.cwd)}), prefix=True
         )
-        self.context.pop("required_checks", None)
         if self._verification.checks:
             self.context["required_checks"] = Context(
                 "Host-configured checks (data): "
@@ -234,6 +246,8 @@ class CodingAgent(InteractiveAgent):
                 "complete_task=false; the pending coding task is retained and shown to the user.",
                 prefix=True,
             )
+        else:
+            self.context.pop("required_checks", None)
         self.context["verification_status"] = Context(expr="self.verification_status()")
         shell = "PowerShell" if is_native_windows() else "bash"
         self.context["host_shell"] = Context(

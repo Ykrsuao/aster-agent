@@ -43,8 +43,11 @@ def test_multiple_aliases_can_be_chosen_inside_aster(workspace):
     assert resolve_tui_model(workspace, allow_unselected=True) == ""
 
 
-def test_project_default_overrides_user_and_does_not_need_model_registry(workspace, tmp_path):
-    write_config(tmp_path / "user/settings.yaml", "tui:\n  default_model: user-model\n")
+@pytest.mark.parametrize("user_settings", ["tui:\n  default_model: user-model\n", "tui: ["])
+def test_project_default_overrides_user_and_does_not_need_model_registry(
+    workspace, tmp_path, user_settings
+):
+    write_config(tmp_path / "user/settings.yaml", user_settings)
     write_config(workspace / ".aster/settings.yaml", "tui:\n  default_model: project-model\n")
     write_config(workspace / ".aster/llm_config.yaml", "models: [invalid YAML")
 

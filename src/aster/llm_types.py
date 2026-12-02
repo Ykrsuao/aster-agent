@@ -18,6 +18,15 @@ from aster.context_blocks.events import EventBase
 from aster.context_blocks.roles import Role
 
 
+class ContextUpdate(BaseModel):
+    """Named context replacements sent with a turn; None removes a block."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reset: bool = False
+    blocks: dict[str, str | None]
+
+
 class CacheBoundary(BaseModel):
     """End the stable prefix in a UnifiedLLM message list.
 
@@ -343,6 +352,15 @@ class LLMResponse(EventBase):
             "produced this response, retained for session export and debugging"
         ),
     )
+    replay_dynamic_context: bool = Field(
+        default=False,
+        repr=False,
+        description=(
+            "The dynamic context was captured at dispatch after middleware and may be "
+            "replayed before this response; legacy telemetry alone is not replayable"
+        ),
+    )
+    context_update: ContextUpdate | None = Field(default=None, repr=False)
 
     @field_validator("usage", mode="before")
     @classmethod

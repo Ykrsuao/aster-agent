@@ -14,6 +14,7 @@ import copy
 import json
 from typing import TYPE_CHECKING, Any
 
+from aster.context_blocks.models import CONTEXT_MANAGEMENT_GUIDANCE
 from aster.events import ExecutionResult
 from aster.strategies.codeact import CodeActStrategy
 from aster.task_budget import current_task_budget, task_budget_activity
@@ -292,6 +293,7 @@ class CodingReplyStrategy(CodeActStrategy):
             "and bounded subagents when appropriate. For language tasks use model reasoning or "
             "a PredictStrategy helper, not keyword matching. Delegated tasks must be simpler "
             "than the current request.\n\n"
+            f"{CONTEXT_MANAGEMENT_GUIDANCE}\n\n"
             f"## Restrictions\n\n{self._restrictions_text()}"
         )
 

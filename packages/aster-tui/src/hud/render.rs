@@ -587,7 +587,18 @@ fn element(
             metric_row(
                 "cache",
                 "/hud info",
-                theme.label("Cache", "缓存"),
+                theme.label(
+                    if hud.config.token_scope == "request" {
+                        "Cache (last)"
+                    } else {
+                        "Cache (session)"
+                    },
+                    if hud.config.token_scope == "request" {
+                        "缓存（本次）"
+                    } else {
+                        "缓存（会话）"
+                    },
+                ),
                 details,
                 theme,
             )

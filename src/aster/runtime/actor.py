@@ -218,6 +218,28 @@ def _snapshot_llm_request(
     return _extract_trailing_context_envelope(messages)
 
 
+def _replayable_dynamic_context(
+    messages: "Sequence[dict[str, Any] | LLMResponse | CacheBoundary]",
+) -> str:
+    """Capture only the formatter's standalone suffix, after middleware edits."""
+    from aster.llm_types import CacheBoundary
+
+    if len(messages) < 2 or not isinstance(messages[-2], CacheBoundary):
+        return ""
+    last = messages[-1]
+    if not isinstance(last, dict) or set(last) != {"role", "content"}:
+        return ""
+    content = last["content"]
+    if (
+        last["role"] == "user"
+        and isinstance(content, str)
+        and content.startswith("<context>\n")
+        and content.endswith("\n</context>")
+    ):
+        return content
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Shared collapse/archival helpers (L4 boundary + error-driven archival)
 # ---------------------------------------------------------------------------
@@ -1071,6 +1093,8 @@ class ActorRuntime:
         # Capture this render before middleware can await nested generations.
         # Observers match its block boundaries against the final request bytes.
         rendered_messages = self._last_rendered_messages
+        rendered_stats = self._last_context_stats
+        request_stats = rendered_stats
         _gen_hm = get_harness_metrics()
 
         # Get LLM client from context var (set by _execute_with_generation)
@@ -1113,6 +1137,25 @@ class ActorRuntime:
                 record=False,
             )
 
+        def _prepare_dispatch(request, rendered):
+            nonlocal request_stats
+            from aster.context_blocks.renderers.cached import compact_dynamic_context
+            from aster.tracing._journal_builder import set_journal_payload_from_messages
+
+            update, rendered, chars_delta = compact_dynamic_context(request, rendered)
+            if chars_delta and self._last_context_stats is not None:
+                self._last_context_stats = self._last_context_stats.model_copy(
+                    update={
+                        "context_blocks_chars": self._last_context_stats.context_blocks_chars
+                        + chars_delta
+                    }
+                )
+            self._last_rendered_messages = tuple(rendered)
+            request_stats = self._last_context_stats
+            set_journal_payload_from_messages(rendered)
+            return update, rendered, _replayable_dynamic_context(request)
+
+        response_from_client = False
         has_mw = bool(em._middleware.get("llm_call"))
         with _gen_hm.timer("time_llm_call"):
             if has_mw:
@@ -1139,7 +1182,13 @@ class ActorRuntime:
                 )
 
                 async def _core_llm(ctx: LLMCallContext) -> LLMCallContext:
+                    nonlocal response_from_client
+                    # Nested middleware generations must not replace this request's sizes.
+                    self._last_context_stats = rendered_stats
                     self._update_context_limits(ctx.client, ctx.params)
+                    context_update, dispatched_render, expected_context = _prepare_dispatch(
+                        ctx.messages, rendered_messages
+                    )
                     # Tracing hook fires AFTER middleware pre-processing,
                     # so it sees the final (possibly modified) messages.
                     call_before_hook(
@@ -1149,7 +1198,7 @@ class ActorRuntime:
                         messages=ctx.messages,
                         generation_id=current_generation_id or "",
                         context_stats=self._last_context_stats,
-                        rendered_messages=rendered_messages,
+                        rendered_messages=dispatched_render,
                         tools=ctx.params.get("tools"),
                         output_model=ctx.params.get("output_model"),
                     )
@@ -1161,13 +1210,26 @@ class ActorRuntime:
                     )
                     ctx.params.setdefault(
                         "prompt_cache_key",
-                        _derive_prompt_cache_key(self.agent._agent_id, _mw_strategy_tag),
+                        llm_client.config.get(
+                            "prompt_cache_key",
+                            _derive_prompt_cache_key(
+                                getattr(self.agent, "_prompt_cache_id", self.agent._agent_id),
+                                _mw_strategy_tag,
+                            ),
+                        ),
                     )
                     call_params["prompt_cache_key"] = ctx.params["prompt_cache_key"]
+                    sent_context = _replayable_dynamic_context(ctx.messages)
                     ctx.response = await llm_client.acall(
                         ctx.messages,
                         output_model=om,
                         **call_params,
+                    )
+                    response_from_client = True
+                    ctx.response.dynamic_context = sent_context
+                    ctx.response.replay_dynamic_context = bool(sent_context)
+                    ctx.response.context_update = (
+                        context_update if sent_context == expected_context else None
                     )
                     return ctx
 
@@ -1178,6 +1240,7 @@ class ActorRuntime:
                     except Exception as _cw_exc:
                         if not _is_context_window_error(_cw_exc):
                             raise
+                        self._last_context_stats = request_stats
                         # Always archive first — even if we can't reduce max_tokens,
                         # shedding events lets the retry (or caller's next attempt) succeed.
                         _ctx_window = _context_window_for_error(ctx.client, _cw_exc, ctx.params)
@@ -1209,6 +1272,7 @@ class ActorRuntime:
                             llm_client=ctx.client,
                         )
                         rendered_messages = self._last_rendered_messages
+                        rendered_stats = self._last_context_stats
                         _dynamic_context = _snapshot_llm_request(
                             self.event_manager, ctx.messages, current_generation_id or ""
                         )
@@ -1225,6 +1289,9 @@ class ActorRuntime:
                     )
             else:
                 # Fast path — no middleware registered
+                context_update, dispatched_render, expected_context = _prepare_dispatch(
+                    messages, rendered_messages
+                )
                 call_before_hook(
                     "on_messages_built",
                     agent=self.agent,
@@ -1232,13 +1299,13 @@ class ActorRuntime:
                     messages=messages,
                     generation_id=current_generation_id or "",
                     context_stats=self._last_context_stats,
-                    rendered_messages=rendered_messages,
+                    rendered_messages=dispatched_render,
                     tools=tools,
                     output_model=output_model,
                 )
-                # Default prompt_cache_key to per-(agent, strategy) so:
-                #   - Parallel agents (same prefix) get distinct shards by
-                #     agent_id, avoiding the cybergym multi-trial collision
+                # Default prompt_cache_key to per-(conversation, strategy) so:
+                #   - Independently created agents get distinct shards by
+                #     saved identity, avoiding the cybergym multi-trial collision
                 #     above the ~15 req/min per-shard ceiling.
                 #   - Within one agent, calls that use different strategies
                 #     (e.g. CodeAct vs Predict) get separate shards because
@@ -1254,17 +1321,25 @@ class ActorRuntime:
                 )
                 _kwargs.setdefault(
                     "prompt_cache_key",
-                    _derive_prompt_cache_key(self.agent._agent_id, _strategy_tag),
+                    llm_client.config.get(
+                        "prompt_cache_key",
+                        _derive_prompt_cache_key(
+                            getattr(self.agent, "_prompt_cache_id", self.agent._agent_id),
+                            _strategy_tag,
+                        ),
+                    ),
                 )
                 _emit_llm_start()
                 try:
                     try:
+                        sent_context = _replayable_dynamic_context(messages)
                         response = await llm_client.acall(
                             messages,
                             tools=tools,
                             output_model=output_model,
                             **_kwargs,
                         )
+                        response_from_client = True
                     except Exception as _cw_exc:
                         if not _is_context_window_error(_cw_exc):
                             raise
@@ -1306,6 +1381,9 @@ class ActorRuntime:
                         _dynamic_context = _snapshot_llm_request(
                             self.event_manager, messages, current_generation_id or ""
                         )
+                        context_update, dispatched_render, expected_context = _prepare_dispatch(
+                            messages, self._last_rendered_messages
+                        )
                         call_before_hook(
                             "on_messages_built",
                             agent=self.agent,
@@ -1313,22 +1391,29 @@ class ActorRuntime:
                             messages=messages,
                             generation_id=current_generation_id or "",
                             context_stats=self._last_context_stats,
-                            rendered_messages=self._last_rendered_messages,
+                            rendered_messages=dispatched_render,
                             tools=tools,
                             output_model=output_model,
                         )
                         # Reuse _kwargs (already has the per-(agent, strategy) key set)
                         # so recovery lands on the same shard as the original attempt.
+                        sent_context = _replayable_dynamic_context(messages)
                         response = await llm_client.acall(
                             messages,
                             tools=tools,
                             output_model=output_model,
                             **_recovery_kw,
                         )
+                        response_from_client = True
                 except BaseException as _exc:
                     _emit_llm_end(success=False, exception_type=type(_exc).__name__)
                     raise
                 _emit_llm_end(success=True)
+                response.dynamic_context = sent_context
+                response.replay_dynamic_context = bool(sent_context)
+                response.context_update = (
+                    context_update if sent_context == expected_context else None
+                )
 
         # UnifiedLLM creates the canonical response. Enrich that same object
         # with runtime correlation data and persist it once as the assistant
@@ -1340,7 +1425,9 @@ class ActorRuntime:
             )
         response.model_name = getattr(llm_client, "model", "") or response.model_name
         response.generation_id = current_generation_id or ""
-        response.dynamic_context = _dynamic_context
+        self._last_context_stats = request_stats
+        if not response_from_client:
+            response.dynamic_context = _dynamic_context
         usage = response.usage
         if usage is not None and usage.input_tokens > 0:
             self._last_prompt_tokens_actual = usage.input_tokens

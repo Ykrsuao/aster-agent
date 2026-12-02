@@ -330,6 +330,13 @@ class RenderedMessage(BaseModel):
     )
 
 
+CONTEXT_MANAGEMENT_GUIDANCE = (
+    "Compact history: self.events.collapse(start_tag, end_tag, summary_text=...); "
+    "see doc(self.events).\n"
+    "Add, remove, or edit context blocks: doc(self.context)."
+)
+
+
 class ContextWindowStats(BaseModel):
     """Context window utilization snapshot.
 
@@ -458,7 +465,11 @@ class ContextWindowStats(BaseModel):
         return self.prompt_tokens / window
 
     def format(self) -> str:
-        """Human-readable context window summary, suitable for a context block.
+        """Format current usage with instructions for managing context."""
+        return f"{self.format_usage()}\n{CONTEXT_MANAGEMENT_GUIDANCE}"
+
+    def format_usage(self) -> str:
+        """Format current context window usage and any eviction or capacity warning.
 
         Before the first provider response there is no token count yet::
 
@@ -473,14 +484,8 @@ class ContextWindowStats(BaseModel):
         The header total is the exact provider count; the per-category lines
         are attributed from it by character share (prefixed ``~``).
         """
-        guidance = (
-            "Compact history: "
-            "self.events.collapse(start_tag, end_tag, summary_text=...); "
-            "see doc(self.events).\n"
-            "Add, remove, or edit context blocks: doc(self.context)."
-        )
         if self.prompt_tokens is None:
-            return "Context: awaiting first model response\n" + guidance
+            return "Context: awaiting first model response"
 
         lines: list[str] = []
 
@@ -520,8 +525,5 @@ class ContextWindowStats(BaseModel):
         hot = util is not None and util > 0.8
         if self.context_blocks_dropped or self.events_dropped or hot:
             lines.append("Context is nearly full. Context blocks over budget are labeled EVICTED.")
-
-        # --- Cleanup guidance ---
-        lines.append(guidance)
 
         return "\n".join(lines)

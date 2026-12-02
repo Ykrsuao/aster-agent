@@ -588,6 +588,7 @@ def client_from_config(
         "store",
         "include",
         "cache_breakpoint",
+        "prompt_cache_key",
         "structured_output_mode",
         "output_config",
         "media_inputs",

@@ -531,7 +531,7 @@ async def test_cache_helpers_and_calibration_receive_projected_dicts(monkeypatch
         "aster.unifiedllm.unifiedllm._update_token_calibration",
         lambda model, messages, usage, **kwargs: calibrated.append(messages),
     )
-    client = ResponsesClient("anthropic/claude-sonnet-4-5", api_key="test")
+    client = ResponsesClient("openai/gpt-5.6", api_key="test")
     try:
         messages = [
             LLMResponse(content="previous"),

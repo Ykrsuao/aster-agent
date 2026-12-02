@@ -106,6 +106,41 @@ class TestSnapshotRoundTripWithUnserializableAttr:
 
 
 class TestDynamicContextPlacement:
+    @pytest.mark.parametrize("backend", ["json", "sqlite"])
+    @pytest.mark.parametrize("prefix", [False, True])
+    def test_literal_placement_round_trip(self, backend, prefix, tmp_path):
+        agent = _SimpleAgent()
+        agent.context["reference"] = Context("Stable reference", prefix=prefix)
+        restored = _SimpleAgent()
+        if backend == "json":
+            AgentSnapshot.model_validate_json(
+                AgentSnapshot.from_agent(agent).model_dump_json()
+            ).restore(restored)
+        else:
+            with SQLiteStorageManager(tmp_path / "literal-prefix.db") as storage:
+                snapshot_id = storage.save_snapshot(agent)
+                storage.restore_snapshot(snapshot_id, restored)
+        assert restored.context["reference"] == "Stable reference"
+        assert restored.context_manager.is_static("reference") is prefix
+
+    @pytest.mark.parametrize("prefix", [False, True])
+    @pytest.mark.parametrize("value", [None, Context(expr="self.value")])
+    def test_explicit_literal_declaration_preserves_value(self, prefix, value):
+        agent = _SimpleAgent()
+        if prefix:
+            agent.context_manager.set_static("reference", value=value)
+        else:
+            agent.context_manager.set_dynamic("reference", value=value)
+        restored = _SimpleAgent()
+        AgentSnapshot.model_validate_json(
+            AgentSnapshot.from_agent(agent).model_dump_json()
+        ).restore(restored)
+        declaration = restored.context_manager.declaration("reference")
+        assert declaration.value == value
+        assert declaration.expr is None
+        assert declaration.prefix is prefix
+        assert not restored.context_manager.is_disabled("reference")
+
     @pytest.mark.parametrize("prefix", [False, True])
     @pytest.mark.parametrize("disabled", [False, True])
     def test_expression_placement_round_trip(self, prefix, disabled):
@@ -193,8 +228,7 @@ class TestOptionalContextSnapshot:
             assert restored.context_manager.is_static("catalog") is prefix
         else:
             assert raw == "catalog"
-            # Literal placement remains unchanged by this snapshot-format addition.
-            assert not restored.context_manager.is_static("catalog")
+            assert restored.context_manager.is_static("catalog") is prefix
 
     @pytest.mark.parametrize("expression", [False, True])
     def test_legacy_block_is_required(self, expression):
@@ -256,7 +290,7 @@ class TestOptionalContextSnapshot:
     @pytest.mark.parametrize("expression", [False, True])
     @pytest.mark.parametrize("prefix", [False, True])
     @pytest.mark.parametrize("optional", [False, True])
-    def test_literal_context_object_restores_as_user_declaration(
+    def test_legacy_literal_context_object_restores_as_user_declaration(
         self, backend, expression, prefix, optional, tmp_path
     ):
         agent = _SimpleAgent()
@@ -268,15 +302,17 @@ class TestOptionalContextSnapshot:
         # This older API allows Context itself to be stored as a literal.
         agent.context_manager.set_static("catalog", value=value)
         agent.context_manager.set_optional("catalog", optional)
+        payload = AgentSnapshot.from_agent(agent).model_dump()
+        for block in payload["context"]:
+            block.pop("prefix", None)
+        legacy = AgentSnapshot.model_validate(payload)
 
         restored = _SimpleAgent()
         if backend == "json":
-            AgentSnapshot.model_validate_json(
-                AgentSnapshot.from_agent(agent).model_dump_json()
-            ).restore(restored)
+            AgentSnapshot.model_validate_json(legacy.model_dump_json()).restore(restored)
         else:
             with SQLiteStorageManager(tmp_path / "literal-context.db") as storage:
-                snapshot_id = storage.save_snapshot(agent)
+                snapshot_id = storage.save_snapshot_json(legacy.model_dump_json())
                 storage.restore_snapshot(snapshot_id, restored)
 
         declaration = restored.context_manager.declaration("catalog")

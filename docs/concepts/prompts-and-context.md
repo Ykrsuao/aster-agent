@@ -98,6 +98,99 @@ in the cacheable prefix while it fits. When the context budget is exceeded,
 optional blocks are replaced by an `EVICTED` notice before other blocks.
 Ordinary prefix blocks remain protected from budget eviction.
 
+### Provider prompt caching
+
+The default renderer puts stable instructions and reusable history before a
+`CacheBoundary()`, with live context after it. After a request, its actual dynamic
+context is retained before the corresponding response, so the next request can
+reuse the whole preceding input. Dynamic blocks are compared after middleware:
+the first request sends a full snapshot, later requests send only changed blocks,
+and unchanged state adds no message. A `<removed_context name="..." />` entry
+withdraws a deleted block. The newest update takes precedence over older state.
+
+This applies across models and survives session restore. Filtering or archiving
+a response removes its attached context too; if a complete baseline is no longer
+visible, Aster sends a fresh full snapshot. Middleware-edited envelopes pass
+through unchanged and are not treated as proof that the original blocks reached
+the model. Older diagnostic snapshots are not promoted to trusted update metadata.
+
+`cache_breakpoint="auto"` maps the boundary to Anthropic markers or supported
+GPT Chat/Responses checkpoints, retaining OpenAI's implicit cache mode alongside
+the checkpoints. Unsupported routes keep their provider-default behavior.
+`cache_breakpoint="openai"` forces that dialect and defaults to explicit mode;
+an explicitly configured `prompt_cache_options.mode` takes precedence. Recent
+checkpoints remain available as history grows; the current live suffix is not
+explicitly marked. This is prompt caching, not saved answers.
+
+Keep changing state in the suffix. Moving an expression into `prefix=True`
+does not make its value stable: changing it can invalidate the history after
+it. A stable prefix alone is also insufficient on providers that require a
+checkpoint at the reusable boundary.
+
+`prompt_cache_key` can be configured on the client or registry alias. Runtime
+defaults use a saved conversation identity and strategy; new agents start with
+distinct identities, and new snapshots retain that identity on resume. Explicit
+call parameters and
+middleware overrides take precedence over the configured key. A routing key
+does not make different prompt contents interchangeable. Branches copied from
+the same snapshot share this cache identity; independently created agents do not.
+
+Retained state also consumes context space and is included in history size
+statistics. Keep live blocks bounded and use summarization for long sessions;
+a higher cache percentage alone does not demonstrate lower cost.
+Compare total input, uncached input, cost, and provider-reported
+`cached_input_tokens / input_tokens` on later turns,
+after the initial cache write. A missing cache counter is unknown, not a proven
+miss. Cache thresholds, expiration and gateway routing still affect the result.
+For gateways that reject explicit fields, `cache_breakpoint=None` disables
+Aster's markers while retaining the provider's implicit behavior.
+
+### Diagnose a terminal coding session
+
+Enable content-free request diagnostics before starting the terminal. On native
+Windows, use PowerShell:
+
+```powershell
+$env:ASTER_CACHE_DIAGNOSTICS = "$PWD/cache-diagnostics.jsonl"
+uv run aster --model magpie-casa
+```
+
+Use one of your configured aliases. On Linux, set the same environment variable
+before `uv run aster`. Unset it to disable collection. The observer adds no model
+requests and does not change streaming or retries. It compares the serialized
+HTTP requests in memory and appends only counters, flags and change positions.
+Prompt text, credentials, model names, URLs and provider identifiers are not
+written. Each observer has a random `series` identifier for grouping its rows.
+
+- `comparison="changed"` identifies the first differing section, message index
+  and character offset. `stable` means the previous observed stable prefix was
+  preserved, not that the provider necessarily returned a cache hit.
+- `stable_prefix_chars`, `matched_prefix_chars` and `dynamic_suffix_chars` count
+  canonical JSON characters, not tokens or byte-for-byte HTTP prefixes. Compare
+  them within the same route; they are not provider cache-capacity estimates.
+- `input_tokens`, `cached_input_tokens`, `uncached_input_tokens` and
+  `cache_hit_ratio` use reported provider usage. Missing counters and unknown
+  costs are `null`. `elapsed_ms` includes queueing and retries, not just model time.
+- Route/key changes, overlapping calls, retries, missing transports, requests
+  above 8 MiB and unrecognized live suffixes are labeled separately instead of
+  being called cache misses. Summary forks and filtered histories are excluded
+  from this foreground comparison. A new observer starts a new series on resume.
+
+For a custom agent, install the same opt-in middleware:
+
+```python
+from aster.unifiedllm.cache_diagnostics import CacheDiagnostics
+
+diagnostics = CacheDiagnostics("cache-diagnostics.jsonl")
+agent.event_manager.intercept("llm_call", diagnostics.middleware)
+```
+
+An [offline coding workflow](../../experiments/prompt_cache/README.md) exercises
+edits, verification, follow-up and SQLite resume without model requests. New
+snapshots preserve literal context's `prefix` setting. Older snapshots without
+that field retain their legacy restore behavior because their placement cannot
+be recovered reliably.
+
 ## Events are history, not configuration
 
 Each call records task, model, code-execution, error, and result events. The

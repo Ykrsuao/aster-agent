@@ -890,6 +890,7 @@ fn full_details_use_real_values_cancelled_jobs_and_unknown_fields() {
         "48.5 tok/s",
         "in 12.0k",
         "write 0",
+        "Cache (session)",
         "hit 66.7%",
         "today $1.5000",
         "week $4.0000",
@@ -969,12 +970,16 @@ fn color_overrides_respect_monochrome_and_untrusted_text_cannot_inject_controls(
 #[test]
 fn request_scope_and_compact_layout_use_the_same_live_metrics() {
     let mut state = state();
+    state.hud.telemetry.latest.tokens.cache_read = Some(3000);
+    state.hud.telemetry.latest.tokens.cache_write = Some(500);
     state.hud.configure("set token_scope request").unwrap();
     state.hud.configure("show tokens").unwrap();
     state.hud.configure("show cache").unwrap();
     let rendered = lines(&state, 120, 8).join("\n");
+    assert!(rendered.contains("Cache (last)"));
     assert!(rendered.contains("Tokens (last) │ in 6000 · out 200"));
-    assert!(rendered.contains("read n/a"));
+    assert!(rendered.contains("hit 50.0%"));
+    assert!(rendered.contains("read 3000") && rendered.contains("write 500"));
     state.hud.configure("compact").unwrap();
     let first = &hud::rows(&state, 120, 8)[0];
     assert!(first.line.to_string().contains("project"));

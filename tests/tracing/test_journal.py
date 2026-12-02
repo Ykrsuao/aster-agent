@@ -167,6 +167,39 @@ class TestJournalCallbackPreApiCall:
 
 
 class TestJournalCallbackSuccessEvent:
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            SimpleNamespace(
+                prompt_tokens=14000,
+                completion_tokens=40,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=12000),
+            ),
+            SimpleNamespace(
+                input_tokens=14000,
+                output_tokens=40,
+                input_tokens_details=SimpleNamespace(cached_tokens=12000),
+            ),
+            {
+                "input_tokens": 14000,
+                "output_tokens": 40,
+                "input_tokens_details": {"cached_tokens": 12000},
+            },
+        ],
+        ids=["chat", "responses-object", "responses-dict"],
+    )
+    def test_success_preserves_provider_cache_usage(self, session_ctx, usage):
+        cb = MessageJournalCallback("http://localhost:5001")
+        calls, fake_post = _posts()
+        response = SimpleNamespace(output=[], usage=usage)
+
+        with patch("aster.tracing._litellm_journal._post_json", side_effect=fake_post):
+            cb.log_pre_api_call("m", [], {"litellm_call_id": "cid"})
+            cb.log_success_event({"litellm_call_id": "cid", "model": "m"}, response, 1.0, 2.0)
+
+        record = next(payload for url, payload in calls if url.endswith("/v1/journal/calls"))
+        assert record["tokens"] == {"prompt": 14000, "completion": 40, "cached": 12000}
+
     def test_success_posts_call_record(self, session_ctx):
         cb = MessageJournalCallback("http://localhost:5001")
         calls, fake_post = _posts()

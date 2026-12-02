@@ -5,7 +5,7 @@
 Structure produced:
 
     (SYSTEM)    static blocks, stable across turns — cacheable prefix
-    (events)    the full event history, append-only
+    (events)    the full event history, including each response's sent context
     (METADATA)  standalone cache boundary, translated by the provider formatter
     (USER)      trailing message wrapping dynamic blocks in a ``<context>``
                 envelope (always emitted as its own message — never merged
@@ -22,6 +22,10 @@ description mirrors XMLBlockFormatter since the wire format is the same XML
 envelope.
 """
 
+from collections.abc import Sequence
+from typing import Any
+from xml.sax.saxutils import quoteattr
+
 from aster.context_blocks.formatter import (
     FORMAT_XML,
     BlockFormatter,
@@ -37,6 +41,109 @@ from aster.context_blocks.models import (
     Role,
     TextPart,
 )
+from aster.llm_types import CacheBoundary, ContextUpdate, LLMResponse
+
+
+def _context_update_message(update: ContextUpdate) -> RenderedMessage:
+    instruction = (
+        "Current dynamic context: replace all previous dynamic blocks."
+        if update.reset
+        else "Dynamic context update: replace only listed blocks; retain the others."
+    )
+    parts: list[MessagePart] = [TextPart(text=f"<context>\n{instruction}\n")]
+    for key, content in update.blocks.items():
+        if content is None:
+            content = f"<removed_context name={quoteattr(key)} />"
+        parts.extend([BlockPart(key=key, content=content), TextPart(text="\n")])
+    parts.append(TextPart(text="</context>"))
+    content = "".join(part.content if isinstance(part, BlockPart) else part.text for part in parts)
+    return RenderedMessage(role=Role.USER, content=content, parts=parts)
+
+
+def compact_dynamic_context(
+    messages: list[dict[str, Any] | LLMResponse | CacheBoundary],
+    rendered_messages: Sequence[RenderedMessage],
+) -> tuple[ContextUpdate | None, Sequence[RenderedMessage], int]:
+    """Diff the full suffix against context still visible after middleware.
+
+    Mutate only the terminal suffix. Unrecognized or edited envelopes pass
+    through unchanged; their original block metadata must not become a baseline.
+    """
+    if (
+        len(messages) < 2
+        or not isinstance(messages[-2], CacheBoundary)
+        or len(rendered_messages) < 2
+        or not isinstance(rendered_messages[-2].replay_message, CacheBoundary)
+    ):
+        return None, rendered_messages, 0
+    source = rendered_messages[-1]
+    if (
+        source.role != Role.USER
+        or source.parts is None
+        or not isinstance(source.content, str)
+        or messages[-1] != {"role": "user", "content": source.content}
+        or not source.content.startswith("<context>\n")
+        or "".join(p.content if isinstance(p, BlockPart) else p.text for p in source.parts)
+        != source.content
+    ):
+        return None, rendered_messages, 0
+
+    known: dict[str, str] = {}
+    complete = False
+    for index, response in enumerate(messages[:-2]):
+        if isinstance(response, dict) and response.get("role") == "user":
+            text = response.get("content")
+            following = messages[index + 1]
+            if (
+                isinstance(text, str)
+                and text.startswith("<context>")
+                and not (
+                    isinstance(following, LLMResponse)
+                    and following.replay_dynamic_context
+                    and following.context_update is not None
+                    and following.dynamic_context == text
+                )
+            ):
+                known.clear()
+                complete = False
+        if not isinstance(response, LLMResponse) or not response.replay_dynamic_context:
+            continue
+        update = response.context_update
+        if (
+            update is None
+            or index == 0
+            or messages[index - 1] != {"role": "user", "content": response.dynamic_context}
+            or _context_update_message(update).content != response.dynamic_context
+        ):
+            known.clear()
+            complete = False
+            continue
+        if update.reset:
+            known.clear()
+            complete = True
+        for key, value in update.blocks.items():
+            if value is None:
+                known.pop(key, None)
+            else:
+                known[key] = value
+
+    current = {p.key: p.content for p in source.parts if isinstance(p, BlockPart)}
+    changed: dict[str, str | None] = {
+        key: value for key, value in current.items() if known.get(key) != value
+    }
+    if complete:
+        changed.update({key: None for key in known if key not in current})
+    else:
+        changed = dict(current)
+    if complete and not changed:
+        messages.pop()
+        return None, rendered_messages[:-1], -len(source.content)
+
+    update = ContextUpdate(reset=not complete, blocks=changed)
+    replacement = _context_update_message(update)
+    messages[-1] = {"role": "user", "content": replacement.content}
+    rendered = (*rendered_messages[:-1], replacement)
+    return update, rendered, len(replacement.content) - len(source.content)
 
 
 def _partition(
@@ -81,6 +188,9 @@ class CachedBlockFormatter(BlockFormatter):
     ``parts`` with per-block references so the journal publisher can
     content-address each block individually.
 
+    Sent suffixes are retained before their responses so the next request can
+    reuse the complete prior input. Removing a response also removes its suffix.
+
     A standalone CacheBoundary separates history from live context. Its position
     is decided here; the provider formatter passes the object through unchanged.
     Only UnifiedLLM interprets it when preparing the provider request.
@@ -96,6 +206,8 @@ class CachedBlockFormatter(BlockFormatter):
             "Blocks produced by `self.context.set_dynamic()` carry an "
             '`expr="..."` attribute whose value is the Python expression '
             "re-evaluated each turn.\n"
+            "Dynamic context updates replace listed blocks; "
+            '`<removed_context name="..." />` removes that block.\n'
             'Event history: system entries in `<sys tag="N">`; '
             'reference via `self.events["N"]`.'
         )
@@ -118,14 +230,19 @@ class CachedBlockFormatter(BlockFormatter):
             content, parts = _concat_parts(static_blocks)
             messages.append(RenderedMessage(role=Role.SYSTEM, content=content, parts=parts))
 
-        messages.extend(
-            _event_blocks_to_messages(
-                message_blocks,
-                wrap_content=_xml_message_content_shim,
-            )
-        )
+        for message in _event_blocks_to_messages(
+            message_blocks, wrap_content=_xml_message_content_shim
+        ):
+            response = message.replay_message
+            if isinstance(response, LLMResponse) and response.replay_dynamic_context:
+                # Retain what the model saw, not a fresh evaluation of old state.
+                messages.append(RenderedMessage(role=Role.USER, content=response.dynamic_context))
+            messages.append(message)
 
-        if dynamic_blocks:
+        if dynamic_blocks or any(
+            isinstance(m.replay_message, LLMResponse) and m.replay_message.replay_dynamic_context
+            for m in messages
+        ):
             dynamic_rendered = [_xml_system_block(b) for b in dynamic_blocks]
             suffix_inner = "\n".join(dynamic_rendered)
             suffix = f"<context>\n{suffix_inner}\n</context>"
@@ -143,8 +260,6 @@ class CachedBlockFormatter(BlockFormatter):
             # mutate the bytes of a historical event message whenever a later
             # turn becomes the new trailing event, breaking provider prompt
             # caching for the entire event tail (issue #208).
-            from aster.llm_types import CacheBoundary
-
             messages.append(RenderedMessage(role=Role.METADATA, replay_message=CacheBoundary()))
             messages.append(
                 RenderedMessage(

@@ -122,6 +122,52 @@ async def test_done_rejects_fake_evidence_until_real_check_passes(tmp_path):
         await agent.close()
 
 
+async def test_verification_refresh_preserves_existing_prompt_prefix(tmp_path):
+    (tmp_path / "code.txt").write_text("fixed", encoding="utf-8")
+    agent, llm = configured_agent(
+        tmp_path,
+        [
+            response(
+                "execute_python",
+                {
+                    "code": "self.context['cache_reference'] = Context('Stable reference', prefix=True)\n"
+                    "await self.verify('tests')"
+                },
+            ),
+            response("return_result", {"result": {"message": "verified", "explanation": "done"}}),
+        ],
+    )
+    try:
+        assert (
+            await agent.handle({"user_messages": ["Add a reference and verify"]})
+        ).message == "verified"
+        assert len(llm.calls) == 2
+        before, after = [
+            next(message["content"] for message in call.messages if message["role"] == "system")
+            for call in llm.calls
+        ]
+        assert "<required_checks>" in before
+        assert "<cache_reference>" not in before
+        assert after.startswith(before)
+        assert "<cache_reference>\nStable reference\n</cache_reference>" in after
+
+        settings = tmp_path / ".aster/settings.yaml"
+        config = yaml.safe_load(settings.read_text(encoding="utf-8"))
+        config["coding"]["required_checks"]["tests"]["timeout"] = 120
+        settings.write_text(yaml.safe_dump(config), encoding="utf-8")
+        previous_checks = agent.context["required_checks"]
+        agent.refresh_host_context()
+        assert agent._verification.checks["tests"].timeout == 120
+        assert agent.context["required_checks"] != previous_checks
+
+        settings.write_text("coding:\n  required_checks: {}\n", encoding="utf-8")
+        agent.refresh_host_context()
+        assert not agent._verification.checks
+        assert "required_checks" not in agent.context
+    finally:
+        await agent.close()
+
+
 @pytest.mark.parametrize(
     "code,timeout", [("raise SystemExit(7)", 10), ("import time; time.sleep(5)", 0.05)]
 )

@@ -1,0 +1,20 @@
+{
+  "status": "budget_exhausted",
+  "phase": "resume",
+  "reason": "calls",
+  "completed_stages": ["edit", "followup"],
+  "limits": {"calls": 8, "tokens": 120000, "time_seconds": 300.0},
+  "max_output_tokens_per_request": 2048,
+  "calls": 8,
+  "input_tokens": 65543,
+  "output_tokens": 472,
+  "unknown_usage": 0,
+  "active_seconds": 157.9817624999996,
+  "known_cost_usd": 0.0,
+  "cost_known": true,
+  "cached_input_tokens": 25600,
+  "cache_hit_ratio": 0.3905832812047053,
+  "cache_hit_ratio_excluding_initial": 0.43057050592034446,
+  "stable_transitions": 7,
+  "measurement": "Single post-fix live run; no paired pre-fix provider measurement. SDK cost is not independent billing evidence."
+}

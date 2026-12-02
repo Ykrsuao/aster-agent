@@ -28,6 +28,7 @@ class StaticContextBlock(BaseModel):
     key: str
     type: Literal["static"] = "static"
     value: Any = None
+    prefix: bool | None = None
     optional: bool = False
 
 
@@ -107,7 +108,12 @@ class AgentSnapshot(BaseModel):
                         f"Context block {key!r} is not serializable: {exc}"
                     ) from exc
                 context_blocks.append(
-                    StaticContextBlock(key=key, value=serialized, optional=declaration.optional)
+                    StaticContextBlock(
+                        key=key,
+                        value=serialized,
+                        prefix=declaration.prefix,
+                        optional=declaration.optional,
+                    )
                 )
 
         attributes: dict[str, Any] = {}
@@ -187,8 +193,10 @@ class AgentSnapshot(BaseModel):
                 # The legacy literal format has no placement field. User
                 # literals restore to the suffix; external snapshots containing
                 # framework keys retain the protected literal prefix behavior.
-                prefix = manager.is_protected(block.key)
-                if not prefix:
+                prefix = (
+                    block.prefix if block.prefix is not None else manager.is_protected(block.key)
+                )
+                if block.prefix is None and not prefix:
                     if value is None:
                         manager[block.key] = None
                         continue

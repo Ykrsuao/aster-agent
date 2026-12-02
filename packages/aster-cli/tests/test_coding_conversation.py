@@ -12,6 +12,7 @@ from aster_cli.coding import agent as agent_module
 
 from aster.events import PythonOutput, Task
 from aster.interactive import Done
+from aster.llm_types import LLMUsage
 from aster.skill import Skill, TextSkill
 from aster.storage.snapshot import AgentSnapshot, DynamicContextBlock
 from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
@@ -122,6 +123,69 @@ async def test_turn_rules_are_cached_without_repeating_in_tasks_or_losing_notifi
             assert len(prefill) == index
             assert prompt in prefill[-1].stdout
             assert "notification" in prefill[-1].stdout
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_usage_guidance_stays_in_prefix_while_counts_change(tmp_path, legacy):
+    responses = []
+    for index, tokens in enumerate((6789, 7123, 8017)):
+        reply = _response(
+            "return_result",
+            {"result": {"message": "OK", "explanation": "Replied"}},
+            f"reply-{index}",
+        )
+        reply.usage = LLMUsage(input_tokens=tokens)
+        responses.append(reply)
+    llm = FakeLLMClient(responses, strict_exhaustion=True)
+    agent = CodingAgent(llm=llm, cwd=tmp_path, libs_dir=tmp_path / "libs")
+    try:
+        if legacy:
+            AgentSnapshot(
+                context=[
+                    DynamicContextBlock(
+                        key="context_usage",
+                        expr="self.context_stats.format() if self.context_stats else ''",
+                    )
+                ]
+            ).restore(agent)
+            agent.refresh_host_context()
+        for index, prior_tokens in enumerate((None, "6,789", "7,123")):
+            assert isinstance(await agent.handle({"user_messages": [f"Hello {index}"]}), Done)
+            assert "self.events.collapse(start_tag, end_tag, summary_text=...)" in _system_text(llm)
+            messages = str(llm.last_messages)
+            assert messages.count("Compact history: self.events.collapse") == 1
+            if prior_tokens:
+                assert f"Context: {prior_tokens}" in messages
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        (
+            "self.context_stats.format() if self.context_stats else ''",
+            "self.context_stats.format_usage() if self.context_stats else ''",
+        ),
+        ("'custom usage'", "'custom usage'"),
+    ],
+)
+async def test_restored_usage_preserves_customization(tmp_path, expr, expected):
+    agent = CodingAgent(llm=FakeLLMClient(), cwd=tmp_path, libs_dir=tmp_path / "libs")
+    try:
+        AgentSnapshot(
+            context=[
+                DynamicContextBlock(key="context_usage", expr=expr, prefix=True, optional=True)
+            ],
+            disabled_context=["context_usage"],
+        ).restore(agent)
+        agent.refresh_host_context()
+        usage = agent.context_manager.declaration("context_usage")
+        assert usage.expr == expected
+        assert usage.prefix and usage.optional
+        assert "context_usage" in agent.context_manager.disabled()
     finally:
         await agent.close()
 

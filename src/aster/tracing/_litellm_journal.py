@@ -35,6 +35,7 @@ from typing import Any
 from litellm.integrations.custom_logger import CustomLogger
 from opentelemetry import trace as otel_trace
 
+from aster.tracing._journal_api import _tokens
 from aster.tracing._journal_builder import _encode_image
 from aster.tracing._secret_scrubber import scrub_value
 from aster.tracing._session import get_session
@@ -597,19 +598,6 @@ class MessageJournalCallback(CustomLogger):
         if output_blocks:
             self._send_new_blocks(session_id, output_blocks)
 
-        usage = getattr(response_obj, "usage", None)
-        tokens: dict[str, int] | None = None
-        if usage:
-            tokens = {
-                "prompt": getattr(usage, "prompt_tokens", 0) or 0,
-                "completion": getattr(usage, "completion_tokens", 0) or 0,
-            }
-            details = getattr(usage, "prompt_tokens_details", None)
-            if details:
-                cached = getattr(details, "cached_tokens", 0) or 0
-                if cached:
-                    tokens["cached"] = cached
-
         record: dict = {
             "call_id": call_id,
             "session_id": session_id,
@@ -618,7 +606,7 @@ class MessageJournalCallback(CustomLogger):
             "ts_end": _to_ts(end_time),
             "input_skeleton": input_skeleton,
             "output_messages": output_messages,
-            "tokens": tokens,
+            "tokens": _tokens(response_obj),
         }
         if span_id:
             record["span_id"] = span_id

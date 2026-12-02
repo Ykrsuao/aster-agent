@@ -237,6 +237,9 @@ to inspect or switch among the current route's declared levels.
 Tokens and cache counts come from reported model usage. A field missing from any
 participating response makes that session total `n/a`; an explicit zero remains
 zero. Cache hit percentage is reported cache-read tokens divided by input tokens.
+The cache row is labeled `session` or `last` to show the selected `token_scope`;
+the default is the session-wide weighted ratio, while `request` shows the latest
+foreground response.
 The latest foreground response supplies context, request token counts, output rate
 and provider limits; helper/summary responses contribute to session accounting
 without replacing those foreground values. Output rate divides reported output

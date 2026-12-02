@@ -292,6 +292,28 @@ def render_context(
     # covers the remaining fields (tool calls, images, parts). Both the request
     # and the tracing journal encode these messages.
     messages = _utf8_safe(block_formatter.format([*system_blocks, *message_blocks]))
+    from aster.context_blocks.renderers.cached import CachedBlockFormatter
+    from aster.llm_types import LLMResponse
+
+    if isinstance(block_formatter, CachedBlockFormatter):
+        replayed_chars = sum(
+            len(m.replay_message.dynamic_context)
+            for m in messages
+            if isinstance(m.replay_message, LLMResponse) and m.replay_message.replay_dynamic_context
+        )
+        stats = stats.model_copy(
+            update={
+                "events_chars": stats.events_chars + replayed_chars,
+                "context_blocks_chars": sum(
+                    len(m.content or "") for m in messages if m.role == Role.SYSTEM
+                )
+                + (
+                    len(messages[-1].content or "")
+                    if len(messages) > 1 and messages[-2].role == Role.METADATA
+                    else 0
+                ),
+            }
+        )
     output = provider_formatter.format(messages)
     return RenderResult(
         output=output,

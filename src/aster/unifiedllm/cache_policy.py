@@ -18,7 +18,7 @@ def reject_legacy_cache_config(config: Mapping[str, Any]) -> None:
     ):
         raise ValueError(
             "cache_control_injection_points was removed. Use cache_breakpoint="
-            "'auto', 'anthropic', 'openai' (Responses only), or None; place "
+            "'auto', 'anthropic', 'openai', or None; place "
             "CacheBoundary() before dynamic context."
         )
 
@@ -37,26 +37,30 @@ def wrap_responses_text(text: str, kind: str = "input_text") -> dict[str, Any]:
     return {"type": kind, "text": text}
 
 
-def _mark_responses_content(content: Any) -> tuple[Any, bool]:
+def _mark_openai_content(content: Any, *, responses: bool = True) -> tuple[Any, bool]:
     """Mark the last cacheable input block, including stable images and files."""
     marker = {"mode": "explicit"}
+    kinds = (
+        {"input_text", "input_image", "input_file"}
+        if responses
+        else {"text", "image_url", "file", "input_audio"}
+    )
     if isinstance(content, str):
-        return [{**wrap_responses_text(content), "prompt_cache_breakpoint": marker}], True
+        kind = "input_text" if responses else "text"
+        return [{**wrap_responses_text(content, kind), "prompt_cache_breakpoint": marker}], True
     if isinstance(content, list):
         for index in range(len(content) - 1, -1, -1):
             block = content[index]
-            if isinstance(block, dict) and block.get("type") in {
-                "input_text",
-                "input_image",
-                "input_file",
-            }:
+            if isinstance(block, dict) and block.get("type") in kinds:
                 updated = list(content)
                 updated[index] = {**block, "prompt_cache_breakpoint": marker}
                 return updated, True
     return content, False
 
 
-def _mark_responses_cache_breakpoint(messages: list[dict[str, Any]], boundary: int) -> bool:
+def _mark_openai_cache_breakpoints(
+    messages: list[dict[str, Any]], boundary: int, *, responses: bool = True
+) -> bool:
     """Reconstruct the latest 80 eligible message endpoints before ``boundary``.
 
     Explicit lookup considers the latest 80 breakpoints (writes use the latest
@@ -67,14 +71,16 @@ def _mark_responses_cache_breakpoint(messages: list[dict[str, Any]], boundary: i
     count = 0
     for index in range(boundary - 1, -1, -1):
         item = messages[index]
-        if item.get("type") == "function_call_output":
-            output, marked = _mark_responses_content(item.get("output"))
+        if responses and item.get("type") == "function_call_output":
+            output, marked = _mark_openai_content(item.get("output"))
             if marked:
                 messages[index] = {**item, "output": output}
                 count += 1
-        # Assistant output uses output_text, which is not an eligible input block.
-        elif item.get("role") in {"system", "developer", "user"}:
-            content, marked = _mark_responses_content(item.get("content"))
+        # Assistant output cannot host input cache checkpoints.
+        elif item.get("role") in {"system", "developer", "user"} or (
+            not responses and item.get("role") == "tool"
+        ):
+            content, marked = _mark_openai_content(item.get("content"), responses=responses)
             if marked:
                 messages[index] = {**item, "content": content}
                 count += 1
@@ -118,7 +124,10 @@ def add_session_affinity_header(api_params: dict[str, Any]) -> None:
     api_params["extra_headers"] = merged
 
 
-def enable_openai_explicit_cache(api_params: dict[str, Any]) -> None:
+def enable_openai_cache_breakpoints(
+    api_params: dict[str, Any], *, default_mode: Literal["implicit", "explicit"] = "implicit"
+) -> None:
+    """Enable checkpoints without overriding the caller's implicit/explicit mode."""
     options = api_params.get("prompt_cache_options")
     if options is not None and not isinstance(options, Mapping):
         raise ValueError("prompt_cache_options must be a mapping")
@@ -129,7 +138,7 @@ def enable_openai_explicit_cache(api_params: dict[str, Any]) -> None:
     extra_options = extra.get("prompt_cache_options")
     if extra_options is not None and not isinstance(extra_options, Mapping):
         raise ValueError("extra_body.prompt_cache_options must be a mapping")
-    options = {**(options or {}), **(extra_options or {}), "mode": "explicit"}
+    options = {"mode": default_mode, **(options or {}), **(extra_options or {})}
     # LiteLLM reads cache options before merging extra_body into the wire payload.
     api_params["prompt_cache_options"] = options
     extra["prompt_cache_options"] = dict(options)
@@ -221,10 +230,17 @@ def apply_cache_policy(
                 break
         return clean, instructions, False
     if not responses:
-        raise ValueError("The OpenAI explicit cache mapping requires ResponsesClient")
-    marked = _mark_responses_cache_breakpoint(clean, boundary)
-    if not marked and instructions:
-        content, marked = _mark_responses_content(instructions)
+        # Keep content shapes stable when old checkpoints leave the lookup window.
+        clean = [
+            {**item, "content": [wrap_responses_text(item["content"], "text")]}
+            if item.get("role") in {"system", "developer", "user", "tool"}
+            and isinstance(item.get("content"), str)
+            else item
+            for item in clean
+        ]
+    marked = _mark_openai_cache_breakpoints(clean, boundary, responses=responses)
+    if responses and not marked and instructions:
+        content, marked = _mark_openai_content(instructions)
         clean.insert(0, {"role": "system", "content": content})
         instructions = None
     if not marked and not automatic:

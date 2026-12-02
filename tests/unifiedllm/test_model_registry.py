@@ -139,6 +139,37 @@ class TestGetRegistryConfig:
 class TestGetLlmClient:
     """Tests for get_llm_client() function."""
 
+    @pytest.mark.parametrize("client_type", ["completion", "responses"])
+    @pytest.mark.parametrize(
+        ("yaml_key", "cache_key"), [("shared-prefix", "shared-prefix"), ("''", ""), ("null", None)]
+    )
+    def test_prompt_cache_key_survives_yaml_reload_and_overrides(
+        self, tmp_path, client_type, yaml_key, cache_key
+    ):
+        path = _write_project_config(
+            _project_dir(tmp_path),
+            f"""
+            models:
+              cached:
+                model_name: openai/gpt-4o-mini
+                client_type: {client_type}
+                api_base: https://gateway.test/v1
+                prompt_cache_key: {yaml_key}
+            """,
+        )
+        reload_registry(path)
+
+        assert get_registry_config("cached")["prompt_cache_key"] == cache_key
+        with get_llm_client("cached", api_key="fake") as client:
+            assert client.config["prompt_cache_key"] == cache_key
+            assert client._prepare_call_config({})["prompt_cache_key"] == cache_key
+            assert (
+                client._prepare_call_config({"prompt_cache_key": "per-call"})["prompt_cache_key"]
+                == "per-call"
+            )
+        with get_llm_client("cached", api_key="fake", prompt_cache_key="caller") as client:
+            assert client.config["prompt_cache_key"] == "caller"
+
     def test_returns_completion_client(self):
         llm = get_llm_client("gpt-4o-mini")
         assert isinstance(llm, CompletionClient)

@@ -275,11 +275,11 @@ def test_openai_million_token_scale_history_bounds_marking_and_shares_content():
             ]
         )
     live = {"role": "user", "content": "live"}
-    from aster.unifiedllm.cache_policy import _mark_responses_content
+    from aster.unifiedllm.cache_policy import _mark_openai_content
 
     with patch(
-        "aster.unifiedllm.cache_policy._mark_responses_content",
-        wraps=_mark_responses_content,
+        "aster.unifiedllm.cache_policy._mark_openai_content",
+        wraps=_mark_openai_content,
     ) as mark:
         first, _, _ = apply_cache_policy(
             [*history, CacheBoundary(), live], "openai", responses=True

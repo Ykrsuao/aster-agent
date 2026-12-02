@@ -6,8 +6,8 @@ ASTER_RUN_AGENT_CACHE_LIVE=1 NVIDIA_INFERENCE_API_KEY=... uv run pytest \
     -m integration -s tests/integration/test_agent_cache_live.py
 
 Live tests use a pytest-scoped, forwarding HTTP observer: only model/tools/static
-system/instructions and history are compared in memory, ignoring cache markers
-and removing the prior live suffix. No request body/header logging, raw payload
+system/instructions and full history are compared in memory, ignoring cache markers.
+The prior live suffix must survive as history. No request body/header logging, raw payload
 artifacts, or native hashes. Prefix diagnostics print only stability and POST
 count; existing output is allowlisted route configuration and normalized usage. SQLite archives are temporary,
 may contain provider-native state, and must not be published as test artifacts.
@@ -445,7 +445,8 @@ def _assert_history_prefix_stable(case, previous, later, phase):
         equal = previous.get(key) == later.get(key)
         assert equal, f"stable {key} changed on wire"
     key = "input" if case.responses else "messages"
-    items = _without_live_suffix(case, previous, phase)
+    _without_live_suffix(case, previous, phase)
+    items = previous[key]
     assert len(later[key]) > len(items), "wire history did not grow"
     equal = later[key][: len(items)] == items
     assert equal, "historical content/shape changed on wire"
@@ -598,7 +599,7 @@ async def _check_mock_http_run(case, tmp_path, monkeypatch):
             assert body["reasoning"] == {"effort": "low"}
             assert body["store"] is False
             assert body["include"] == ["reasoning.encrypted_content"]
-            assert body["prompt_cache_options"] == {"mode": "explicit"}
+            assert body["prompt_cache_options"] == {"mode": "implicit"}
             if index:
                 assert any(
                     item.get("encrypted_content") == "synthetic-encrypted-0"
@@ -667,7 +668,10 @@ def test_wire_prefix_comparison_preserves_content_not_cache_metadata(case):
         previous_items = stable_items + [{"role": "user", "content": live}]
     key = "input" if case.responses else "messages"
     previous = {key: previous_items}
-    later = {key: stable_items + [{"role": "assistant", "content": "next turn"}]}
+    later = {
+        key: json.loads(json.dumps(previous_items))
+        + [{"role": "assistant", "content": "next turn"}]
+    }
     # Marker movement must not count as content drift.
     later[key][0]["cache_control"] = {"type": "ephemeral"}
     _assert_history_prefix_stable(case, previous, later, 0)
@@ -723,6 +727,16 @@ def _observer_body(case, phase):
     else:
         items = [{"role": "user", "content": "fixed task"}]
     for index in range(phase):
+        previous_live = (
+            f'<context>\n<live_state expr="self._live_state">\n{index}\n</live_state>\n</context>'
+        )
+        if case.name == "opus55":
+            items[-1]["content"].append({"type": "text", "text": previous_live})
+        else:
+            content = (
+                [{"type": block_type, "text": previous_live}] if case.responses else previous_live
+            )
+            items.append({"role": "user", "content": content})
         items.append({"role": "assistant", "content": f"synthetic native turn {index}"})
         if case.name == "opus55":
             items.append(

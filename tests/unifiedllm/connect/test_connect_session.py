@@ -74,7 +74,11 @@ async def test_session_checks_observe_wire_and_usage(monkeypatch, style, mode):
     mock_http(monkeypatch, handle)
     proposal = connect.plan(
         "test",
-        "claude-sonnet-4-6" if style == "anthropic" else "gpt-5.1",
+        "claude-sonnet-4-6"
+        if style == "anthropic"
+        else "gpt-5.6"
+        if style == "responses"
+        else "gpt-5.1",
         style,
         "https://api.test/v1",
         "",
@@ -99,12 +103,11 @@ async def test_session_checks_observe_wire_and_usage(monkeypatch, style, mode):
     assert records["cache"]["stable_prefix"]
     assert len(records["cache"]["readings"]) == 2
     if style == "responses":
-        # #341 enables explicit caching from the formatter boundary by default.
-        # A server miss is a warning, not evidence that the runtime lost it.
-        assert records["cache"]["explicit_mode"] is True
+        # Automatic checkpoints preserve the provider's implicit cache as well.
+        assert records["cache"]["explicit_mode"] is False
         # Stable instructions/history/tool output retain their own checkpoints.
         assert records["cache"]["marker_count"] == 3
-        assert all(body["prompt_cache_options"] == {"mode": "explicit"} for body in sent)
+        assert all(body["prompt_cache_options"] == {"mode": "implicit"} for body in sent)
     if mode == "early-hit":
         assert records["cache"]["cached_input_tokens"] == 12
         assert records["cache"]["readings"][1]["cached_input_tokens"] == 0

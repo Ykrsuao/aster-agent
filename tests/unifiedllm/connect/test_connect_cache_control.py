@@ -208,7 +208,7 @@ def test_cache_change_discards_old_session_verdict_and_retains_known_settings():
     assert changed["store"] is True and changed["include"] == [] and changed["max_tokens"] == 1500
 
 
-async def test_default_gpt_predict_wire_policy_is_unchanged(monkeypatch):
+async def test_older_gpt_predict_keeps_provider_cache_defaults(monkeypatch):
     sent = []
     mock_http(
         monkeypatch,
@@ -223,8 +223,7 @@ async def test_default_gpt_predict_wire_policy_is_unchanged(monkeypatch):
     result = await connect.check_stage(proposal, "routing", api_key="fake")
     assert text_baseline_passed(result.entry["provenance"]["probes"]["routing"])
     assert len(sent) == 1
-    # GPT auto retains its existing explicit-mode default, independently of opt-out.
-    assert sent[0]["prompt_cache_options"] == {"mode": "explicit"}
-    assert '"prompt_cache_breakpoint": {"mode": "explicit"}' in json.dumps(sent[0])
+    assert "prompt_cache_options" not in sent[0]
+    assert "prompt_cache_breakpoint" not in json.dumps(sent[0])
     assert_cache_off_schema(sent[0], cache_off=False)
     assert "cache_breakpoint" not in result.entry

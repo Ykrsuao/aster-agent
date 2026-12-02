@@ -29,7 +29,7 @@ from aster.task_budget import TaskBudgetError, current_task_budget, task_budget_
 from aster.unifiedllm.cache_policy import (
     add_session_affinity_header,
     apply_cache_policy,
-    enable_openai_explicit_cache,
+    enable_openai_cache_breakpoints,
     reject_boundary_dict,
     reject_legacy_cache_config,
     wrap_responses_text,
@@ -1496,7 +1496,9 @@ class UnifiedLLM(ABC):
     async def __aexit__(self, *exc_info):
         await self.aclose()
 
-    def _resolve_cache_mapping(self, model: str | None = None, *, responses: bool) -> str | None:
+    def _resolve_cache_mapping(
+        self, model: str | None = None, *, responses: bool, call_config=None
+    ) -> str | None:
         """The single source of truth for which cache_control mapping applies.
 
         Both the marking decision here and the rendering decision in
@@ -1506,12 +1508,43 @@ class UnifiedLLM(ABC):
         between two copies of the same logic.
         """
         mapping = self.cache_breakpoint
-        if mapping == "auto" and not responses:
-            mapping = "anthropic" if _is_anthropic_model(model or self.model) else None
+        if mapping == "auto":
+            model = model or self.model
+            if not responses and _is_anthropic_model(model):
+                return "anthropic"
+            from ._litellm import litellm
+
+            try:
+                from litellm.integrations.anthropic_cache_control_hook import (
+                    AnthropicCacheControlHook,
+                )
+            except ImportError:
+                return None  # Older supported LiteLLM releases only support implicit GPT caching.
+            config = self.config if call_config is None else call_config
+            try:
+                _, provider, _, _ = litellm.get_llm_provider(
+                    model=model,
+                    custom_llm_provider=config.get("custom_llm_provider"),
+                    api_base=config.get("api_base") or config.get("base_url"),
+                )
+            except litellm.BadRequestError:
+                return None
+            supports = getattr(
+                AnthropicCacheControlHook, "targets_openai_prompt_cache_breakpoint", None
+            )
+            if supports is None or not supports(
+                model,
+                provider,
+                config.get("api_base") or config.get("base_url"),
+                {"mode": "implicit"},
+            ):
+                return None
         return mapping
 
-    def _prepare_cache_boundary(self, messages, *, responses, model=None, instructions=None):
-        mapping = self._resolve_cache_mapping(model, responses=responses)
+    def _prepare_cache_boundary(
+        self, messages, *, responses, model=None, instructions=None, call_config=None
+    ):
+        mapping = self._resolve_cache_mapping(model, responses=responses, call_config=call_config)
         return apply_cache_policy(messages, mapping, responses=responses, instructions=instructions)
 
     def count_tokens(self, text: str) -> int:
@@ -1742,7 +1775,8 @@ class _ResponseUsageObservation:
                 if isinstance(raw, str):
                     raw = json.loads(raw)
                 if isinstance(raw, Mapping):
-                    self.usage = LLMUsage.from_provider(raw.get("usage"))
+                    # Observed missing usage differs from never observing the response.
+                    self.usage = LLMUsage.from_provider(raw.get("usage") or {})
             except (TypeError, ValueError, OverflowError):
                 # Telemetry must not interfere with the response or the caller's logger.
                 pass
@@ -1759,6 +1793,11 @@ class _ResponseUsageObservation:
             # Stream collectors already record provenance at their own SDK boundary.
             for name in _USAGE_COUNTERS:
                 hidden[f"aster_{name}_reported"] = getattr(self.usage, f"{name}_reported")
+            if not (
+                self.usage.cost_known
+                or (self.usage.input_tokens_reported and self.usage.output_tokens_reported)
+            ):
+                hidden["aster_cost_unavailable"] = True
 
 
 @contextmanager
@@ -2789,7 +2828,7 @@ class CompletionClient(UnifiedLLM):
         model: str,
         retry_config: RetryConfig | None = None,
         http_config: HttpConfig | None = None,
-        cache_breakpoint: Literal["auto", "anthropic"] | None = "auto",
+        cache_breakpoint: Literal["auto", "anthropic", "openai"] | None = "auto",
         *,
         structured_output_mode: StructuredOutputMode = None,
         media_inputs: list[MediaInput] | tuple[MediaInput, ...] | None = None,
@@ -2816,12 +2855,14 @@ class CompletionClient(UnifiedLLM):
                          passes it to litellm per call. No global state and no
                          monkey-patching of httpx — two clients with different
                          http_configs are fully independent.
-            cache_breakpoint: Set to ``"anthropic"`` to map the cached
-                renderer's stable-prefix boundary to native ``cache_control``.
-                Default ``"auto"`` enables this for recognized Anthropic routes;
-                other routes use provider-default caching. ``None`` disables
-                ASTER markers. Without a boundary, only leading instructions
-                are marked.
+            cache_breakpoint: Default ``"auto"`` maps the renderer's stable
+                boundary to native markers for Anthropic and supported OpenAI
+                routes, preserving OpenAI implicit caching. Caller cache options
+                win. ``"anthropic"`` or ``"openai"`` selects that dialect
+                explicitly; ``None`` disables ASTER markers. Without a boundary,
+                automatic GPT caching stays implicit; Anthropic and explicit
+                mappings mark only leading instructions. ``"openai"`` defaults
+                to explicit-only mode unless the caller specifies a mode.
             structured_output_mode: Request field that carries the output
                 schema of ``output_model`` calls. ``'anthropic'`` sends
                 ``output_config.format``; ``None`` and ``'auto'`` send the
@@ -2833,9 +2874,9 @@ class CompletionClient(UnifiedLLM):
                 context budgeting. It is never sent to the inference API.
             **config: Additional configuration passed to litellm (api_key, api_base, etc.)
         """
-        if cache_breakpoint not in {None, "auto", "anthropic"}:
+        if cache_breakpoint not in {None, "auto", "anthropic", "openai"}:
             raise ValueError(
-                "CompletionClient cache_breakpoint must be 'auto', 'anthropic', or None"
+                "CompletionClient cache_breakpoint must be 'auto', 'anthropic', 'openai', or None"
             )
         super().__init__(
             model,
@@ -2913,7 +2954,9 @@ class CompletionClient(UnifiedLLM):
         # Scope's resolved provider (from litellm) and _resolve_cache_mapping
         # can disagree for gateway-routed models; the latter -- not scope --
         # decides whether Anthropic-style cache_control marking is applied.
-        cache_mapping = self._resolve_cache_mapping(effective_model, responses=False)
+        cache_mapping = self._resolve_cache_mapping(
+            effective_model, responses=False, call_config=call_config
+        )
         prepared_messages = replay_state.prepare_chat_messages(
             self._prepare_media_messages(messages, call_config),
             state_scope,
@@ -2924,8 +2967,8 @@ class CompletionClient(UnifiedLLM):
         self._validate_implemented_media(prepared_messages, call_config)
 
         # Choose the stable-prefix breakpoint on projected provider messages.
-        prepared_messages, _, _ = self._prepare_cache_boundary(
-            prepared_messages, responses=False, model=effective_model
+        prepared_messages, _, openai_checkpoints = self._prepare_cache_boundary(
+            prepared_messages, responses=False, model=effective_model, call_config=call_config
         )
 
         api_params = {
@@ -2933,6 +2976,11 @@ class CompletionClient(UnifiedLLM):
             **call_config,
             "messages": prepared_messages,
         }
+        if openai_checkpoints:
+            enable_openai_cache_breakpoints(
+                api_params,
+                default_mode="explicit" if self.cache_breakpoint == "openai" else "implicit",
+            )
 
         if tools:
             api_params["tools"] = [self._convert_tool_to_schema(tool) for tool in tools]
@@ -3046,7 +3094,9 @@ class CompletionClient(UnifiedLLM):
         # Scope's resolved provider (from litellm) and _resolve_cache_mapping
         # can disagree for gateway-routed models; the latter -- not scope --
         # decides whether Anthropic-style cache_control marking is applied.
-        cache_mapping = self._resolve_cache_mapping(effective_model, responses=False)
+        cache_mapping = self._resolve_cache_mapping(
+            effective_model, responses=False, call_config=call_config
+        )
         prepared_messages = replay_state.prepare_chat_messages(
             self._prepare_media_messages(messages, call_config),
             state_scope,
@@ -3057,8 +3107,8 @@ class CompletionClient(UnifiedLLM):
         self._validate_implemented_media(prepared_messages, call_config)
 
         # Choose the stable-prefix breakpoint on projected provider messages.
-        prepared_messages, _, _ = self._prepare_cache_boundary(
-            prepared_messages, responses=False, model=effective_model
+        prepared_messages, _, openai_checkpoints = self._prepare_cache_boundary(
+            prepared_messages, responses=False, model=effective_model, call_config=call_config
         )
 
         api_params = {
@@ -3066,6 +3116,11 @@ class CompletionClient(UnifiedLLM):
             **call_config,
             "messages": prepared_messages,
         }
+        if openai_checkpoints:
+            enable_openai_cache_breakpoints(
+                api_params,
+                default_mode="explicit" if self.cache_breakpoint == "openai" else "implicit",
+            )
 
         if tools:
             api_params["tools"] = [self._convert_tool_to_schema(tool) for tool in tools]
@@ -3303,12 +3358,13 @@ class ResponsesClient(UnifiedLLM):
                          own httpx client is passed to litellm per call). No
                          global state and no monkey-patching of httpx.
             cache_breakpoint: Default ``"auto"`` maps a rendered boundary with
-                eligible stable input to a Responses explicit breakpoint.
+                eligible stable input to checkpoints on supported model routes,
+                retaining provider implicit caching. Caller cache options win.
                 Without a usable boundary, leaves provider-default caching unchanged.
                 ``None`` disables ASTER markers, not the provider's implicit cache.
                 Anthropic cache mapping is supported by CompletionClient only.
-                With ``"openai"`` and no eligible stable block, warns and keeps
-                explicit mode without a breakpoint, avoiding all cache writes.
+                ``"openai"`` defaults to explicit-only mode; without eligible
+                stable input it warns and sends no checkpoint. Caller mode wins.
             media_inputs: Explicit allowed inputs: image, audio, video, pdf.
                 Absent/empty is text-only. PDF means application/pdf only.
             context_window: Optional model context-window metadata used for local
@@ -3382,12 +3438,13 @@ class ResponsesClient(UnifiedLLM):
         native_encrypted_reasoning = replay_state.native_encrypted_reasoning_expected(
             call_config, state_scope
         )
-        input_messages, instructions, openai_explicit = self._prepare_input(
+        input_messages, instructions, openai_checkpoints = self._prepare_input(
             self._prepare_media_messages(messages, call_config),
             state_scope,
             effective_model,
             native_encrypted_reasoning,
             media_inputs=self._request_media_inputs(call_config),
+            call_config=call_config,
         )
 
         self._validate_implemented_media(input_messages, call_config)
@@ -3398,8 +3455,11 @@ class ResponsesClient(UnifiedLLM):
             **call_config,
             "input": input_messages,
         }
-        if openai_explicit:
-            enable_openai_explicit_cache(api_params)
+        if openai_checkpoints:
+            enable_openai_cache_breakpoints(
+                api_params,
+                default_mode="explicit" if self.cache_breakpoint == "openai" else "implicit",
+            )
 
         if instructions:
             api_params["instructions"] = instructions
@@ -3476,12 +3536,13 @@ class ResponsesClient(UnifiedLLM):
         native_encrypted_reasoning = replay_state.native_encrypted_reasoning_expected(
             call_config, state_scope
         )
-        input_messages, instructions, openai_explicit = self._prepare_input(
+        input_messages, instructions, openai_checkpoints = self._prepare_input(
             self._prepare_media_messages(messages, call_config),
             state_scope,
             effective_model,
             native_encrypted_reasoning,
             media_inputs=self._request_media_inputs(call_config),
+            call_config=call_config,
         )
 
         self._validate_implemented_media(input_messages, call_config)
@@ -3492,8 +3553,11 @@ class ResponsesClient(UnifiedLLM):
             **call_config,
             "input": input_messages,
         }
-        if openai_explicit:
-            enable_openai_explicit_cache(api_params)
+        if openai_checkpoints:
+            enable_openai_cache_breakpoints(
+                api_params,
+                default_mode="explicit" if self.cache_breakpoint == "openai" else "implicit",
+            )
 
         if instructions:
             api_params["instructions"] = instructions
@@ -3555,14 +3619,25 @@ class ResponsesClient(UnifiedLLM):
         )
 
     def _prepare_input(
-        self, messages, state_scope, model, native_encrypted_reasoning=False, *, media_inputs=None
+        self,
+        messages,
+        state_scope,
+        model,
+        native_encrypted_reasoning=False,
+        *,
+        media_inputs=None,
+        call_config=None,
     ):
         """Choose cache markers only after canonical turn projection."""
         input_messages, instructions = self._transform_messages(
             messages, state_scope, native_encrypted_reasoning, media_inputs=media_inputs
         )
         return self._prepare_cache_boundary(
-            input_messages, responses=True, model=model, instructions=instructions
+            input_messages,
+            responses=True,
+            model=model,
+            instructions=instructions,
+            call_config=call_config,
         )
 
     def _response_from_output(

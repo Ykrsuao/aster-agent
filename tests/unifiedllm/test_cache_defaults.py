@@ -22,7 +22,11 @@ from aster.unifiedllm import CacheBoundary, ResponsesClient, RetryConfig, regist
 async def test_registry_default_cache_on_wire(monkeypatch, style, mode, asynchronous):
     """Exercise renderer -> registry client -> SDK -> HTTP, with no cache opt-in."""
     entry = {
-        "model_name": "anthropic/claude-sonnet-4-5" if style == "anthropic" else "openai/gpt-4o",
+        "model_name": "anthropic/claude-sonnet-4-5"
+        if style == "anthropic"
+        else "openai/gpt-5.6"
+        if style == "responses"
+        else "openai/gpt-4o",
         "client_type": "responses" if style == "responses" else "completion",
         "api_base": "https://models.example"
         if style == "anthropic"
@@ -124,7 +128,7 @@ async def test_registry_default_cache_on_wire(monkeypatch, style, mode, asynchro
     assert ("prompt_cache_options" in body) is explicit
     assert encoded.count('"prompt_cache_breakpoint"') == int(explicit)
     if explicit:
-        assert body["prompt_cache_options"]["mode"] == "explicit"
+        assert body["prompt_cache_options"]["mode"] == "implicit"
         marked = body["input"][0]["content"][-1]
         assert "Stable instructions" in marked["text"]
         assert marked["prompt_cache_breakpoint"] == {"mode": "explicit"}
@@ -246,11 +250,11 @@ def test_responses_cache_opt_in_is_scoped_to_custom_openai_endpoints(
     [
         (
             {"prompt_cache_options": {"root_option": 1, "mode": "implicit"}},
-            {"root_option": 1, "mode": "explicit"},
+            {"root_option": 1, "mode": "implicit"},
         ),
         (
             {"extra_body": {"prompt_cache_options": {"extra_option": 2, "mode": "implicit"}}},
-            {"extra_option": 2, "mode": "explicit"},
+            {"extra_option": 2, "mode": "implicit"},
         ),
         (
             {
@@ -260,14 +264,14 @@ def test_responses_cache_opt_in_is_scoped_to_custom_openai_endpoints(
                     "custom": 123,
                 },
             },
-            {"root_option": 1, "extra_option": 2, "shared": "extra", "mode": "explicit"},
+            {"root_option": 1, "extra_option": 2, "shared": "extra", "mode": "implicit"},
         ),
     ],
 )
-def test_explicit_cache_preserves_caller_options_on_wire(responses_requests, options, expected):
+def test_cache_markers_preserve_caller_options_on_wire(responses_requests, options, expected):
     before = copy.deepcopy(options)
     with ResponsesClient(
-        "openai/gpt-4o",
+        "openai/gpt-5.6",
         api_key="test",
         api_base="https://models.example/v1",
         drop_params=True,
@@ -324,6 +328,7 @@ def test_explicit_cache_follows_the_effective_openai_endpoint(
         monkeypatch.setattr(litellm, "api_base", f"https://{global_base}/v1")
     with ResponsesClient(
         "openai/gpt-4o",
+        cache_breakpoint="openai",
         api_key="test",
         api_base=f"https://{api_base}/v1" if api_base else None,
         drop_params=True,

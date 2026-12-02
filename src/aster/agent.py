@@ -106,6 +106,8 @@ class Agent(metaclass=AgentMeta):
     event_query: Annotated["EventQuery | None", hidden, nosnapshot]
     render_config: Annotated["RenderConfig", hidden, nosnapshot]
     _agent_id: Annotated[str, hidden, nosnapshot]
+    # Cache affinity follows saved conversations; trace identity follows live instances.
+    _prompt_cache_id: Annotated[str, hidden]
     _llm: Annotated["UnifiedLLM | None", hidden, nosnapshot]
     _decision_model: Annotated["UnifiedDecisionModel | None", hidden, nosnapshot]
     _truncation: Annotated["TruncationConfig", hidden, nosnapshot]
@@ -236,6 +238,7 @@ class Agent(metaclass=AgentMeta):
 
         # Generate agent ID
         self._agent_id = str(uuid4())
+        self._prompt_cache_id = self._agent_id
 
         # Storage owns the EventBackend; the agent owns the EventManager.
         # Storage swaps repoint the manager via event_manager.set_backend().

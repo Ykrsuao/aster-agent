@@ -184,7 +184,7 @@ async def test_unobserved_unauthenticated_request_is_not_called_dropped_settings
 
 
 async def test_routing_retries_once_without_rejected_prompt_cache_options(monkeypatch):
-    """Azure o-series models refuse prompt_cache_options; caching is turned off, not fatal."""
+    """An explicitly forced, unsupported mapping is disabled after rejection."""
     sent = []
 
     def handle(request):
@@ -207,6 +207,7 @@ async def test_routing_retries_once_without_rejected_prompt_cache_options(monkey
 
     mock_http(monkeypatch, handle)
     plan = connect.plan("model", "azure/openai/o4-mini", "responses", "https://hub.test/v1", "")
+    plan.entry["cache_breakpoint"] = "openai"
     result = await connect.check_stage(plan, "routing", api_key="test-key")
     assert result.entry["provenance"]["probes"]["routing"]["outcome"] == "accepted"
     assert result.entry["cache_breakpoint"] is None

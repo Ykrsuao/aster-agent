@@ -1,0 +1,32 @@
+{
+  "status": "budget_exhausted",
+  "phase": "resume",
+  "reason": "calls",
+  "completed_stages": [
+    "edit",
+    "followup"
+  ],
+  "limits": {
+    "calls": 8,
+    "tokens": 120000,
+    "time_seconds": 300.0
+  },
+  "max_output_tokens_per_request": 2048,
+  "calls": 8,
+  "input_tokens": 58570,
+  "output_tokens": 467,
+  "unknown_usage": 0,
+  "active_seconds": 232.93542200000047,
+  "known_cost_usd": 0.0,
+  "cost_known": true,
+  "cached_input_tokens": 41728,
+  "uncached_input_tokens": 16842,
+  "cache_hit_ratio": 0.7124466450401229,
+  "cache_hit_ratio_excluding_initial": 0.7952431773136149,
+  "stable_transitions": 7,
+  "provider_elapsed_ms": 223077.882,
+  "median_elapsed_ms": 19535.929,
+  "suffix_chars": 6822,
+  "last_two_hit_ratio": 0.9610296746514122,
+  "measurement": "One bounded incremental-context live run compared with the earlier same-workflow run; no repeated randomized control. Both runs stopped at eight calls during resume. SDK zero cost is not independent billing evidence."
+}

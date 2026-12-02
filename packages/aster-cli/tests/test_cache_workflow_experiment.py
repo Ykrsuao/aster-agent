@@ -1,0 +1,147 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The opt-in live cache experiment is bounded and exercises real request plumbing."""
+
+import json
+
+import httpx
+import pytest
+
+from aster.task_budget import TaskBudgetLimits
+from aster.unifiedllm.unifiedllm import _ClientHttp
+from experiments.prompt_cache import live_workflow
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call_limit", [1, 8])
+async def test_live_workflow_with_mock_http(tmp_path, monkeypatch, call_limit):
+    monkeypatch.setattr(
+        live_workflow,
+        "LIMITS",
+        TaskBudgetLimits(calls=call_limit, tokens=120_000, time_seconds=300),
+    )
+    monkeypatch.setattr(live_workflow, "load_secrets_into_env", lambda: None)
+    monkeypatch.setattr(live_workflow.registry, "ensure_loaded", lambda: None)
+    monkeypatch.setattr(
+        live_workflow.registry,
+        "MODELS",
+        {
+            "cache-probe": {
+                "model_name": "openai/cache-probe/gpt-6.1-sol",
+                "api_base": "https://models.example/v1",
+                "api_key_env": "OPENAI_API_KEY",
+                "client_type": "completion",
+                "max_tokens": 4096,
+            }
+        },
+    )
+    steps = [
+        (
+            "execute_python",
+            {
+                "code": "print(await self.shell.read('arithmetic.py')); print(await self.shell.read('test_arithmetic.py'))"
+            },
+        ),
+        (
+            "execute_python",
+            {"code": "await self.shell.replace('arithmetic.py', 'return a - b', 'return a + b')"},
+        ),
+        ("execute_python", {"code": "await self.verify('unit')"}),
+        ("return_result", {"result": {"message": "Fixed", "explanation": "Verified"}}),
+        ("execute_python", {"code": "print(await self.shell.read('arithmetic.py'))"}),
+        ("return_result", {"result": {"message": "Explained", "explanation": "Reviewed"}}),
+        ("execute_python", {"code": "await self.verify('unit')"}),
+        ("return_result", {"result": {"message": "Resumed", "explanation": "Verified"}}),
+    ]
+    requests = []
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("offline experiment test escaped MockTransport")
+
+    def respond(request):
+        assert request.url.host == "models.example"
+        assert request.url.path == "/v1/chat/completions"
+        index = len(requests)
+        assert index < call_limit
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body.get("max_tokens", body.get("max_completion_tokens")) == 2048
+        name, arguments = steps[index]
+        return httpx.Response(
+            200,
+            json={
+                "id": f"chat-{index}",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": f"tool-{index}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": json.dumps(arguments),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 10_000,
+                    "completion_tokens": 40,
+                    "total_tokens": 10_040,
+                    "prompt_tokens_details": {"cached_tokens": 5000 if index else 0},
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_network)
+    monkeypatch.setattr(
+        _ClientHttp,
+        "_httpx_hardening",
+        staticmethod(lambda: {"transport": httpx.MockTransport(respond)}),
+    )
+    output = tmp_path / "diagnostics.jsonl"
+    report = await live_workflow.run_workflow("cache-probe", output)
+    assert report["status"] == ("completed" if call_limit == 8 else "budget_exhausted"), report
+    assert report["calls"] == len(requests) == call_limit
+    assert report["completed_stages"] == (["edit", "followup", "resume"] if call_limit == 8 else [])
+    assert report["input_tokens"] == 10_000 * call_limit
+    assert report["output_tokens"] == 40 * call_limit
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    successful = [row for row in rows if row["success"]]
+    assert len(successful) == call_limit
+    assert all(row["wire_observed"] for row in successful)
+    assert all(row["marker_count"] > 0 for row in successful)
+    assert successful[0]["comparison"] == "initial"
+    assert all(row["comparison"] == "stable" for row in successful[1:]), json.dumps(
+        [
+            {
+                key: row[key]
+                for key in (
+                    "call",
+                    "comparison",
+                    "first_difference_section",
+                    "first_difference_message",
+                    "first_difference_char",
+                )
+            }
+            for row in successful
+        ]
+    ) + json.dumps(
+        {
+            "same_key_after_resume": len(requests) < 7
+            or requests[5].get("prompt_cache_key") == requests[6].get("prompt_cache_key")
+        }
+    )
+    encoded = output.read_text(encoding="utf-8")
+    assert "return a" not in encoded and "offline-test-only" not in encoded

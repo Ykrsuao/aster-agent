@@ -5,6 +5,7 @@
 import pytest
 
 from aster import Agent, strategy
+from aster.storage.sqlite import SQLiteStorageManager
 from aster.strategies import PredictStrategy
 from aster.strategies.base import GenerationStrategy
 from aster.unifiedllm import FakeLLMClient, LLMResponse
@@ -81,6 +82,37 @@ async def test_agent_default_key_is_stable_and_distinct_per_instance(middleware)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("middleware", [False, True])
+async def test_default_key_survives_sqlite_resume_without_reusing_agent_id(tmp_path, middleware):
+    llm = FakeLLMClient(scripted_responses=[_response(), _response()], strict_exhaustion=True)
+
+    class Summarizer(Agent, llm=llm):
+        @strategy(PredictStrategy())
+        async def summarize(self, text: str) -> str:
+            """Summarize the document."""
+            ...
+
+    database = tmp_path / "resume.db"
+    with SQLiteStorageManager(database) as storage:
+        first = Summarizer(storage=storage)
+        if middleware:
+            first.event_manager.intercept("llm_call", _passthrough)
+        assert await first.summarize("first") == "ok"
+        first_id = first.agent_id
+        snapshot_id = storage.save_snapshot(first)
+        await first.aclose()
+    with SQLiteStorageManager(database) as storage:
+        restored = Summarizer(storage=storage)
+        storage.restore_snapshot(snapshot_id, restored)
+        if middleware:
+            restored.event_manager.intercept("llm_call", _passthrough)
+        assert restored.agent_id != first_id
+        assert await restored.summarize("continued") == "ok"
+        await restored.aclose()
+    assert llm.calls[0].kwargs["prompt_cache_key"] == llm.calls[1].kwargs["prompt_cache_key"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("middleware", [False, True])
 @pytest.mark.parametrize("strategy_name", ["DocumentStrategy" * 12, "文档处理策略" * 12])
 async def test_agent_default_key_separates_strategies(middleware, strategy_name):
     llm = FakeLLMClient(scripted_responses=[_response() for _ in range(3)], strict_exhaustion=True)
@@ -136,9 +168,31 @@ async def test_default_key_is_shared_between_request_paths():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("middleware", [False, True])
+@pytest.mark.parametrize("cache_key", ["configured-shard", "", None])
+async def test_configured_client_key_is_preserved(middleware, cache_key):
+    llm = FakeLLMClient(scripted_responses=[_response()], strict_exhaustion=True)
+    llm.config["prompt_cache_key"] = cache_key
+
+    class Summarizer(Agent, llm=llm):
+        @strategy(PredictStrategy())
+        async def summarize(self, text: str) -> str:
+            """Summarize the document."""
+            ...
+
+    agent = Summarizer()
+    if middleware:
+        agent.event_manager.intercept("llm_call", _passthrough)
+
+    assert await agent.summarize("input") == "ok"
+    assert llm.calls[0].kwargs["prompt_cache_key"] == cache_key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("middleware", [False, True])
 @pytest.mark.parametrize("cache_key", ["custom-shard", "custom_" * 20, "自定义分片" * 20, "", None])
 async def test_explicit_key_is_preserved(middleware, cache_key):
     llm = FakeLLMClient(scripted_responses=[_response()], strict_exhaustion=True)
+    llm.config["prompt_cache_key"] = "configured-shard"
 
     class Summarizer(Agent, llm=llm):
         @strategy(_ExplicitCacheKeyStrategy())
@@ -157,6 +211,7 @@ async def test_explicit_key_is_preserved(middleware, cache_key):
 @pytest.mark.asyncio
 async def test_middleware_cache_key_override_is_preserved():
     llm = FakeLLMClient(scripted_responses=[_response()], strict_exhaustion=True)
+    llm.config["prompt_cache_key"] = "configured-shard"
 
     class Summarizer(Agent, llm=llm):
         @strategy(_ExplicitCacheKeyStrategy())

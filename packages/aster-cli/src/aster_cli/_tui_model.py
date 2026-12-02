@@ -223,17 +223,18 @@ def resolve_tui_model(workspace: Path, *, allow_unselected: bool = False) -> str
     Bundled providers are not user preferences and are never loaded here.
     """
     workspace = workspace.resolve()
-    default: object = None
-    for path in _config_paths(workspace, "settings.yaml", "ASTER_SETTINGS"):
+    for path in reversed(_config_paths(workspace, "settings.yaml", "ASTER_SETTINGS")):
         settings = _read_config(path)
         if "tui" not in settings:
             continue
         tui = settings["tui"]
         if not isinstance(tui, dict):
-            default = None
-        elif "default_model" in tui:
-            default = tui["default_model"]
-    if default is not None:
+            break
+        if "default_model" not in tui:
+            continue
+        default = tui["default_model"]
+        if default is None:
+            break
         if not isinstance(default, str) or not default.strip():
             raise ValueError("tui.default_model must be a nonblank model name, or pass --model.")
         return default.strip()

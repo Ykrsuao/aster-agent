@@ -140,7 +140,9 @@ class TestSnapshotRoundtrip:
         snapshot_from_json(snap, agent2)
 
         assert snap["version"] == SNAPSHOT_VERSION
-        assert snap["attributes"] == {}
+        assert snap["attributes"] == {"_prompt_cache_id": agent._prompt_cache_id}
+        assert agent2._prompt_cache_id == agent._prompt_cache_id
+        assert agent2.agent_id != agent.agent_id
 
 
 class TestAgentSnapshot:
@@ -170,7 +172,7 @@ class TestAgentSnapshot:
 
         assert restored.version == original.version
         assert len(restored.context) == len(original.context)
-        assert restored.attributes == {"score": 42}
+        assert restored.attributes == {"score": 42, "_prompt_cache_id": agent._prompt_cache_id}
 
     def test_restore_via_model(self, agent):
         """AgentSnapshot.restore mutates agent correctly."""
@@ -219,11 +221,11 @@ class TestAgentSnapshot:
         snap2 = snapshot_to_json(agent)
 
         # snap1 should reflect original state
-        assert snap1["attributes"] == {"score": 1}
+        assert snap1["attributes"] == {"score": 1, "_prompt_cache_id": agent._prompt_cache_id}
         assert len(snap1["context"]) == 0
 
         # snap2 should reflect modified state
-        assert snap2["attributes"] == {"score": 2}
+        assert snap2["attributes"] == {"score": 2, "_prompt_cache_id": agent._prompt_cache_id}
         assert len(snap2["context"]) == 1
 
         # Restoring snap1 gives original state

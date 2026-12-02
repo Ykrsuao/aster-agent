@@ -390,11 +390,12 @@ class TestContextWindowStatsFormat:
         assert stats.format() == expected
         assert "self.events.collapse" in stats.format()
         pending = stats.model_copy(update={"prompt_tokens": None})
+        assert pending.format_usage() == "Context: awaiting first model response"
         assert pending.format().startswith("Context: awaiting first model response\n")
         assert "self.events.collapse" in pending.format()
 
         full = stats.model_copy(update={"prompt_tokens": 110000})
-        assert "Context is nearly full" in full.format()
+        assert "Context is nearly full" in full.format_usage()
         assert "self.events.collapse" in full.format()
 
     def test_format_awaiting_first_response(self):
