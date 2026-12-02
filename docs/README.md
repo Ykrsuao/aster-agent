@@ -119,5 +119,9 @@ advanced controls, and framework internals remain in the
   notebook-oriented learning.
 - [Examples catalog](../examples/README.md) — standalone quickstarts, advanced
   mechanics, and complete systems.
+- [Shell service lifecycle](shell-service-lifecycle.md) — preserve background
+  services while an external harness verifies them.
+- [Cache-sharing summaries](cache-sharing-summaries.md) — summarize older
+  conversation messages while reusing the model's cached input.
 - [Repository conventions](../AGENTS.md) — precise authoring rules used by
   contributors and coding agents.

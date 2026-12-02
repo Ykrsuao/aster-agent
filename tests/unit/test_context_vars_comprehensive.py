@@ -18,7 +18,7 @@ Test strategy:
 
 Existing coverage (not duplicated here):
   - stdout/stderr buffer isolation: tests/runtime/test_async_output_capture.py
-  - agent call stack / generation ID stack: src/aster/runtime/tests/test_stack_isolation.py
+  - agent call stack / generation ID stack: tests/runtime/test_stack_isolation.py
   - _in_agent_context set/reset: tests/unit/test_remaining_gaps.py::TestAsyncSafety
   - basic _parent_agent_var lifecycle: tests/capability/test_class_method_replacement_bug.py
 """
