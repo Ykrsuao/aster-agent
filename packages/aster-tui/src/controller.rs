@@ -14,7 +14,7 @@ use tui_textarea::{CursorMove, TextArea};
 use crate::drafts::{
     is_provisional_scope, DraftPersistence, DraftSnapshot, DraftStore, LoadedDraft, MessageDraft,
 };
-use crate::input_history::InputHistory;
+use crate::input_history::{unrecorded_inputs, InputHistory};
 use crate::state::{
     clean, default_commands, ApprovalOption, ApprovalPreview, ApprovalRequest, Command, Entry,
     Overlay, Phase, RemovedAttachment, RewindPoint, Session, State, SteeringMessage, SteeringState,
@@ -30,10 +30,16 @@ const DRAFT_CLEARED_STATUS: &str = "Draft cleared · Ctrl+Z to undo";
 
 #[derive(Clone, Debug)]
 pub enum ListPurpose {
-    StartNew,
     Browse,
     Resume(String),
     Continue,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionListing {
+    Recent,
+    RecentFailed,
+    All,
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +65,8 @@ pub enum Pending {
         operation: ModelSelectionRequest,
     },
     List(ListPurpose),
+    LegacyInputHistory,
+    RecentSessions,
     Checkpoints {
         source: String,
         generation: u64,
@@ -227,12 +235,13 @@ pub struct Controller {
     exiting: bool,
     deadline: Option<Instant>,
     cursors: HashSet<String>,
+    session_listing: Option<SessionListing>,
     history: Vec<String>,
     history_index: Option<usize>,
     history_draft: Option<TextArea<'static>>,
     history_end: usize,
     history_store: Option<InputHistory>,
-    history_import_requested: bool,
+    history_import_needed: bool,
     message_streams: HashMap<(bool, String), MessageStream>,
     rewind_supported: bool,
     /// Committed to the editor only after the fork's replay succeeds.
@@ -308,12 +317,13 @@ impl Controller {
             exiting: false,
             deadline: Some(Instant::now() + Duration::from_secs(60)),
             cursors: HashSet::new(),
+            session_listing: None,
             history: Vec::new(),
             history_index: None,
             history_draft: None,
             history_end: 0,
             history_store: None,
-            history_import_requested: false,
+            history_import_needed: false,
             message_streams: HashMap::new(),
             rewind_supported: false,
             rewind_prompt: None,
@@ -343,9 +353,9 @@ impl Controller {
 
     /// Input recall is workspace-local and does not resume an agent conversation.
     pub fn attach_history(&mut self, store: InputHistory) {
-        match store.load() {
-            Ok(history) => {
-                self.history_import_requested = history.is_empty();
+        match store.load_with_import_status() {
+            Ok((history, import_needed)) => {
+                self.history_import_needed = import_needed;
                 self.history = history;
             }
             Err(error) => self
@@ -843,6 +853,7 @@ impl Controller {
         self.state.skills.supported = false;
         self.state.mcp.supported = false;
         self.pending.clear();
+        self.session_listing = None;
         self.starting = true;
         self.exiting = false;
         self.cancelled = false;
@@ -1288,6 +1299,15 @@ impl Controller {
             self.state.copy_confirmation = None;
         }
         if self.deadline.is_some_and(|time| now >= time) {
+            if !self.exiting && self.importing_legacy_history() {
+                self.pending
+                    .retain(|_, pending| !matches!(pending, Pending::LegacyInputHistory));
+                self.state
+                    .notice("Could not restore input history: request timed out.", true);
+                if self.operation == "input_history" {
+                    return self.prepared();
+                }
+            }
             let message = if self.exiting {
                 "Closing timed out; stopping the backend.".to_owned()
             } else if self.state.preparing() {
@@ -1307,6 +1327,21 @@ impl Controller {
                 "The backend operation timed out. Restart Aster to reconnect.".to_owned()
             };
             return self.failure(message);
+        }
+        if self.state.phase == Phase::Ready && self.state.session_id.is_some() {
+            if self.state.overlay == Some(Overlay::Sessions)
+                && self.session_listing != Some(SessionListing::All)
+            {
+                return self.list(ListPurpose::Browse);
+            }
+            if self.state.show_sidebar && self.session_listing.is_none() {
+                self.session_listing = Some(SessionListing::Recent);
+                return vec![request(
+                    "session/list",
+                    self.session_list_params(),
+                    Pending::RecentSessions,
+                )];
+            }
         }
         self.search_tree(now)
     }
@@ -1411,14 +1446,96 @@ impl Controller {
     }
 
     fn list(&mut self, purpose: ListPurpose) -> Vec<Action> {
+        self.session_listing = Some(SessionListing::All);
         self.begin("sessions", "Loading conversations…");
         self.state.sessions.clear();
         self.cursors.clear();
+        vec![request(
+            "session/list",
+            self.session_list_params(),
+            Pending::List(purpose),
+        )]
+    }
+
+    fn session_list_params(&self) -> Value {
         let mut params = json!({"cwd":self.state.workspace});
-        if self.history_import_requested {
+        if self.history_import_needed {
             params["_meta"] = json!({"aster":{"includeInputHistory":true}});
         }
-        vec![request("session/list", params, Pending::List(purpose))]
+        params
+    }
+
+    fn listed_sessions(result: &Value) -> impl Iterator<Item = Session> + '_ {
+        result["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|session| {
+                Some(Session {
+                    id: session["sessionId"].as_str()?.into(),
+                    title: clean(session["title"].as_str().unwrap_or("")),
+                    updated: clean(session["updatedAt"].as_str().unwrap_or("")),
+                })
+            })
+    }
+
+    fn start_session(&mut self) -> Vec<Action> {
+        match self.startup.take() {
+            Some(purpose) => self.list(purpose),
+            None => {
+                let mut actions = self.prepare_session();
+                if self.history_import_needed {
+                    actions.push(request(
+                        "session/list",
+                        self.session_list_params(),
+                        Pending::LegacyInputHistory,
+                    ));
+                }
+                actions
+            }
+        }
+    }
+
+    fn importing_legacy_history(&self) -> bool {
+        self.pending
+            .values()
+            .any(|pending| matches!(pending, Pending::LegacyInputHistory))
+    }
+
+    fn import_history(&mut self, result: &Value) {
+        if !self.history_import_needed {
+            return;
+        }
+        let Some(entries) = result["_meta"]["aster"]["inputHistory"].as_array() else {
+            return;
+        };
+        let imported: Vec<String> = entries
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        if let Some(store) = &self.history_store {
+            let imported = match store.import_legacy(&imported) {
+                Ok(saved) => {
+                    self.history_import_needed = false;
+                    saved
+                }
+                Err(error) => {
+                    self.state.notice(
+                        format!("Could not save restored input history: {error}"),
+                        true,
+                    );
+                    imported
+                }
+            };
+            let added = unrecorded_inputs(imported, &self.history);
+            if let Some(index) = &mut self.history_index {
+                *index += added.len();
+                self.history_end += added.len();
+            }
+            self.history.splice(..0, added);
+        }
     }
 
     pub fn resume(&mut self, id: String) -> Vec<Action> {
@@ -2256,6 +2373,13 @@ impl Controller {
     }
 
     fn prepared(&mut self) -> Vec<Action> {
+        // Seed the workspace history before submitting the first queued input.
+        if !self.exiting && self.importing_legacy_history() {
+            self.operation = "input_history";
+            self.state.phase = Phase::Preparing;
+            self.state.status = "Restoring input history…".into();
+            return vec![];
+        }
         self.recovering_session = false;
         let mut actions = self.ready("Ready");
         if actions.is_empty() {
@@ -2396,8 +2520,7 @@ impl Controller {
                 };
                 self.state.model = clean(model);
                 self.state.overlay = None;
-                let purpose = self.startup.take().unwrap_or(ListPurpose::StartNew);
-                return self.list(purpose);
+                return self.start_session();
             }
         }
         vec![]
@@ -3722,7 +3845,35 @@ impl Controller {
                 return vec![];
             }
         }
+        if matches!(pending, Pending::LegacyInputHistory) {
+            if let Some(error) = value.get("error") {
+                let text = error["data"]["reason"]
+                    .as_str()
+                    .or_else(|| error["message"].as_str())
+                    .unwrap_or("The backend request failed.");
+                self.state
+                    .notice(format!("Could not restore input history: {text}"), true);
+            } else {
+                let result = &value["result"];
+                self.import_history(result);
+                if self.session_listing.is_none() {
+                    self.session_listing = Some(SessionListing::Recent);
+                    self.state.sessions.extend(Self::listed_sessions(result));
+                }
+            }
+            return if self.operation == "input_history" {
+                self.prepared()
+            } else {
+                vec![]
+            };
+        }
         if let Some(error) = value.get("error") {
+            if matches!(pending, Pending::RecentSessions) {
+                if self.session_listing == Some(SessionListing::Recent) {
+                    self.session_listing = Some(SessionListing::RecentFailed);
+                }
+                return vec![];
+            }
             if matches!(pending, Pending::Checkpoints { .. }) {
                 self.state.rewind_loading = false;
                 self.state.overlay = None;
@@ -3731,12 +3882,12 @@ impl Controller {
                 self.state.tree_loading = false;
                 self.state.overlay = None;
             }
-            self.state.queue_paused = true;
             let text = error["data"]["reason"]
                 .as_str()
                 .filter(|reason| !reason.trim().is_empty())
                 .or_else(|| error["message"].as_str())
                 .unwrap_or("The backend request failed.");
+            self.state.queue_paused = true;
             if matches!(pending, Pending::Initialize) {
                 return self.failure(text);
             }
@@ -3812,11 +3963,7 @@ impl Controller {
                     self.state.open(Overlay::Models);
                     return self.model_selection_request(ModelSelectionRequest::List, json!({}));
                 }
-                if let Some(purpose) = self.startup.take() {
-                    self.list(purpose)
-                } else {
-                    self.list(ListPurpose::StartNew)
-                }
+                self.start_session()
             }
             Pending::Prepare => {
                 let Some(id) = result["sessionId"].as_str() else {
@@ -3857,43 +4004,9 @@ impl Controller {
                 actions
             }
             Pending::List(purpose) => {
-                if self.history_import_requested {
-                    self.history_import_requested = false;
-                    if let Some(entries) = result["_meta"]["aster"]["inputHistory"].as_array() {
-                        let imported: Vec<String> = entries
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .filter(|text| !text.trim().is_empty())
-                            .map(str::to_owned)
-                            .collect();
-                        if let Some(store) = &self.history_store {
-                            match store.seed_if_empty(&imported) {
-                                Ok(saved) if self.history.is_empty() => self.history = saved,
-                                Ok(_) => {}
-                                Err(error) => {
-                                    if self.history.is_empty() {
-                                        self.history = imported;
-                                    }
-                                    self.state.notice(
-                                        format!("Could not save restored input history: {error}"),
-                                        true,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(sessions) = result["sessions"].as_array() {
-                    for session in sessions {
-                        if let Some(id) = session["sessionId"].as_str() {
-                            self.state.sessions.push(Session {
-                                id: id.into(),
-                                title: clean(session["title"].as_str().unwrap_or("")),
-                                updated: clean(session["updatedAt"].as_str().unwrap_or("")),
-                            });
-                        }
-                    }
-                }
+                self.import_history(result);
+                self.state.sessions.extend(Self::listed_sessions(result));
+                // The backend returns legacy input history only on page one.
                 if let Some(cursor) = result["nextCursor"].as_str() {
                     if !self.cursors.insert(cursor.into()) {
                         self.state.queue_paused = true;
@@ -3912,7 +4025,6 @@ impl Controller {
                 }
                 let continue_last = matches!(purpose, ListPurpose::Continue);
                 let target = match purpose {
-                    ListPurpose::StartNew => return self.prepare_session(),
                     ListPurpose::Browse => return self.ready("Ready"),
                     ListPurpose::Continue => self.state.sessions.first().map(|s| s.id.clone()),
                     ListPurpose::Resume(prefix) => {
@@ -4103,6 +4215,22 @@ impl Controller {
                 self.state.phase = Phase::Ready;
                 self.resume(new_id.to_owned())
             }
+            Pending::RecentSessions => {
+                self.import_history(result);
+                if self.session_listing == Some(SessionListing::Recent) {
+                    for session in Self::listed_sessions(result) {
+                        if self
+                            .state
+                            .sessions
+                            .iter()
+                            .all(|known| known.id != session.id)
+                        {
+                            self.state.sessions.push(session);
+                        }
+                    }
+                }
+                vec![]
+            }
             Pending::Load { id, previous } => {
                 if self
                     .tree_prompt
@@ -4232,6 +4360,9 @@ impl Controller {
             Pending::OldClose(_) => self.prepared(),
             Pending::ExitClose => vec![Action::Exit],
             Pending::Steer { .. } => unreachable!("steering responses are handled independently"),
+            Pending::LegacyInputHistory => {
+                unreachable!("legacy history responses are handled independently")
+            }
             Pending::Runtime { .. } => unreachable!("runtime responses are handled independently"),
             Pending::ModelSelection { .. } => {
                 unreachable!("model selection responses are handled independently")
@@ -4946,7 +5077,14 @@ impl Controller {
             }
             KeyCode::Char('t') if ctrl => self.state.open(Overlay::Tools),
             KeyCode::Char('g') if ctrl => return self.open_changes(),
-            KeyCode::Char('b') if alt => self.state.show_sidebar = !self.state.show_sidebar,
+            KeyCode::Char('b') if alt => {
+                self.state.show_sidebar = !self.state.show_sidebar;
+                if self.state.show_sidebar
+                    && self.session_listing == Some(SessionListing::RecentFailed)
+                {
+                    self.session_listing = None;
+                }
+            }
             KeyCode::Char('o') if ctrl => {
                 let expand = self.state.expanded_entries.is_empty()
                     && !self
@@ -5783,7 +5921,7 @@ mod tests {
         assert!(matches!(
             actions.as_slice(),
             [Action::Request {
-                method: "session/list",
+                method: "session/new",
                 ..
             }]
         ));
@@ -6164,11 +6302,6 @@ mod tests {
         c.add_attachment(0, Ok(polish_attachment("removed.png")));
         c.remove_attachment(0);
         initialize_reply(&mut c);
-        reply(
-            &mut c,
-            Pending::List(ListPurpose::StartNew),
-            json!({"sessions":[]}),
-        );
         assert!(c.state.can_undo_attachment());
         let actions = reply(
             &mut c,
@@ -6412,18 +6545,7 @@ mod tests {
         c.paste("draft 中文".into());
         c.state.editor.move_cursor(CursorMove::Back);
         let cursor = c.state.editor.cursor();
-        assert!(matches!(
-            initialize_reply(&mut c).as_slice(),
-            [Action::Request {
-                pending: Pending::List(ListPurpose::StartNew),
-                ..
-            }]
-        ));
-        let actions = reply(
-            &mut c,
-            Pending::List(ListPurpose::StartNew),
-            json!({"sessions":[]}),
-        );
+        let actions = initialize_reply(&mut c);
         assert!(
             matches!(actions.as_slice(), [Action::Request { method:"session/new", pending:Pending::Prepare, params }]
             if params["_meta"]["aster"]["prepare"] == true)
@@ -6443,7 +6565,7 @@ mod tests {
 
     #[test]
     fn warmup_early_enter_and_escape_work_in_every_startup_stage() {
-        for stage in 0..3 {
+        for stage in 0..2 {
             for recall in [false, true] {
                 let mut c = Controller::new(
                     State::new("C:/work".into(), "test".into(), false),
@@ -6452,13 +6574,6 @@ mod tests {
                 );
                 if stage >= 1 {
                     initialize_reply(&mut c);
-                }
-                if stage >= 2 {
-                    reply(
-                        &mut c,
-                        Pending::List(ListPurpose::StartNew),
-                        json!({"sessions":[]}),
-                    );
                 }
                 c.paste("  early 中文\nnext\n".into());
                 assert!(c
@@ -6479,13 +6594,6 @@ mod tests {
                 }
                 if stage < 1 {
                     initialize_reply(&mut c);
-                }
-                if stage < 2 {
-                    reply(
-                        &mut c,
-                        Pending::List(ListPurpose::StartNew),
-                        json!({"sessions":[]}),
-                    );
                 }
                 let actions = reply(&mut c, Pending::Prepare, json!({"sessionId":"s"}));
                 if recall {
@@ -8138,6 +8246,52 @@ mod tests {
         );
         next.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         assert_eq!(next.state.editor.lines(), &["  latest", "input  "]);
+    }
+
+    #[test]
+    fn timed_out_history_import_retries_after_sending_and_preserves_recall() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = InputHistory::for_workspace(workspace.path());
+        let mut c = Controller::new(
+            State::new("C:/work".into(), "test".into(), false),
+            None,
+            false,
+        );
+        c.attach_history(store.clone());
+        assert!(c.input("first question".into()).is_empty());
+        let actions = initialize_reply(&mut c);
+        let [Action::Request {
+            pending: prepare, ..
+        }, Action::Request {
+            pending: import, ..
+        }] = actions.as_slice()
+        else {
+            panic!("expected concurrent preparation and import: {actions:?}");
+        };
+        c.registered(2, import.clone());
+        assert!(reply(&mut c, prepare.clone(), json!({"sessionId":"s"})).is_empty());
+        c.deadline = Some(Instant::now());
+        assert_eq!(prompt_text(&c.tick()), "first question");
+        reply(&mut c, Pending::Prompt, json!({"stopReason":"end_turn"}));
+
+        c.paste("unsent input".into());
+        c.history_move(true);
+        assert_eq!(c.state.editor.lines(), &["first question"]);
+        let listing = c.list(ListPurpose::Browse);
+        assert!(matches!(&listing[0], Action::Request { params, .. }
+            if params["_meta"]["aster"]["includeInputHistory"] == true));
+        reply(
+            &mut c,
+            Pending::List(ListPurpose::Browse),
+            json!({"sessions":[], "_meta":{"aster":{"inputHistory":["old question","first question"]}}}),
+        );
+        assert_eq!(store.load().unwrap(), ["old question", "first question"]);
+        c.history_move(true);
+        assert_eq!(c.state.editor.lines(), &["old question"]);
+        c.history_move(false);
+        assert_eq!(c.state.editor.lines(), &["first question"]);
+        c.history_move(false);
+        assert_eq!(c.state.editor.lines(), &["unsent input"]);
     }
 
     #[test]

@@ -22,7 +22,7 @@ from aster.errors.storage import DeserializationError, SerializationError, Snaps
 from aster.events import EventBase
 from aster.paths import get_project_dir
 from aster.runtime.event_manager import EventManager
-from aster.storage.sqlite import SQLiteStorageManager, delete_sqlite_database
+from aster.storage.sqlite import SQLiteStorageManager, delete_sqlite_database, sqlite_file_uri
 from aster_cli.sessions.actions import SessionActions, inherit_actions
 from aster_cli.sessions.events import (
     SESSION_EVENT_TYPES,
@@ -214,7 +214,9 @@ class SessionHandle:
             return key
 
     def _checkpoint_digest(self, key: str) -> str:
-        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(
+            sqlite3.connect(sqlite_file_uri(self.path.resolve(), mode="ro"), uri=True)
+        ) as conn:
             row = conn.execute(
                 "SELECT snapshot, event_refs, active_tags FROM checkpoints WHERE checkpoint_id = ?",
                 (key,),
@@ -250,7 +252,7 @@ class SessionHandle:
                     return True
                 # Read the binding strictly; event iteration skips damaged rows.
                 with closing(
-                    sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+                    sqlite3.connect(sqlite_file_uri(self.path.resolve(), mode="ro"), uri=True)
                 ) as conn:
                     row = conn.execute(
                         "SELECT event_id, data FROM events WHERE event_type = ? "
@@ -574,7 +576,21 @@ class SessionStore:
         info = self._read_info(path, raise_io_errors=True)
         if info is None:
             raise SessionNotFoundError(f"Session {session_id!r} was not found or is invalid")
-        storage = SQLiteStorageManager(path, check_same_thread=check_same_thread)
+        try:
+            storage = SQLiteStorageManager(
+                path, check_same_thread=check_same_thread, must_exist=True
+            )
+        except (FileNotFoundError, sqlite3.OperationalError) as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if code in (0, sqlite3.SQLITE_CANTOPEN):
+                # The storage manager's existence check has no SQLite error code.
+                try:
+                    path.stat()
+                except FileNotFoundError:
+                    raise SessionNotFoundError(f"Session {session_id!r} was not found") from error
+                except OSError:
+                    pass
+            raise
         return SessionHandle(self, storage, info)
 
     def get(self, session_id: str) -> SessionInfo:
@@ -667,7 +683,8 @@ class SessionStore:
             return None
 
         try:
-            connection = sqlite3.connect(str(path))
+            # A provisional session can disappear between stat and connect.
+            connection = sqlite3.connect(sqlite_file_uri(path.absolute(), mode="rw"), uri=True)
             try:
                 start_row = connection.execute(
                     "SELECT event_type, data FROM events "
@@ -778,7 +795,7 @@ class SessionStore:
         if not path.exists():
             return []
         try:
-            connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+            connection = sqlite3.connect(sqlite_file_uri(path.resolve(), mode="ro"), uri=True)
             try:
                 if event_types:
                     placeholders = ", ".join("?" for _ in event_types)

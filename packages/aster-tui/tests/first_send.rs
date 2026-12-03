@@ -5,6 +5,7 @@
 use aster_tui::{
     attachments::Attachment,
     controller::{Action, Controller},
+    input_history::InputHistory,
     state::{Entry, Phase, State},
     ui,
 };
@@ -35,36 +36,37 @@ fn only_request(actions: Vec<Action>, expected_method: &str) -> Action {
     action
 }
 
-fn reply(controller: &mut Controller, action: Action, result: Value) -> Vec<Action> {
+fn register(controller: &mut Controller, id: u64, action: Action) {
     let Action::Request { pending, .. } = action else {
         panic!("expected RPC, got {action:?}");
     };
-    controller.registered(1, pending);
+    controller.registered(id, pending);
+}
+
+fn reply(controller: &mut Controller, action: Action, result: Value) -> Vec<Action> {
+    register(controller, 1, action);
     controller.message(json!({"id": 1, "result": result}))
 }
 
-fn begin_preparing(controller: &mut Controller) -> Action {
+fn initialized(controller: &mut Controller) -> Vec<Action> {
     let initialize = controller.initialize();
-    let listing = only_request(
-        reply(
-            controller,
-            initialize,
-            json!({
-                "protocolVersion": 1,
-                "agentCapabilities": {
-                    "loadSession": true,
-                    "sessionCapabilities": {"list": {}, "close": {}},
-                    "promptCapabilities": {"image": true}
-                },
-                "_meta": {"aster": {"attachments": true}}
-            }),
-        ),
-        "session/list",
-    );
-    let preparing = only_request(
-        reply(controller, listing, json!({"sessions": []})),
-        "session/new",
-    );
+    reply(
+        controller,
+        initialize,
+        json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "loadSession": true,
+                "sessionCapabilities": {"list": {}, "close": {}},
+                "promptCapabilities": {"image": true}
+            },
+            "_meta": {"aster": {"attachments": true}}
+        }),
+    )
+}
+
+fn begin_preparing(controller: &mut Controller) -> Action {
+    let preparing = only_request(initialized(controller), "session/new");
     assert_eq!(controller.state.phase, Phase::Preparing);
     preparing
 }
@@ -116,10 +118,16 @@ fn assert_pending_visible(controller: &mut Controller, message: &str, width: u16
 }
 
 fn assert_sent_once(controller: &mut Controller, preparing: Action, message: &str) -> Value {
-    let prompt = only_request(
-        reply(controller, preparing, json!({"sessionId": "first-session"})),
-        "session/prompt",
-    );
+    let actions = reply(controller, preparing, json!({"sessionId": "first-session"}));
+    assert_prompt_sent_once(controller, actions, message)
+}
+
+fn assert_prompt_sent_once(
+    controller: &mut Controller,
+    actions: Vec<Action>,
+    message: &str,
+) -> Value {
+    let prompt = only_request(actions, "session/prompt");
     let Action::Request { params, .. } = &prompt else {
         unreachable!();
     };
@@ -150,8 +158,18 @@ fn assert_sent_once(controller: &mut Controller, preparing: Action, message: &st
 
 #[test]
 fn first_enter_while_connecting_keeps_message_visible_until_sent_once() {
+    let workspace = tempfile::tempdir().unwrap();
+    let history = InputHistory::for_workspace(workspace.path());
+    let directory = workspace.path().join(".aster");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("tui-input-history.jsonl"),
+        b"\"previous question\"\n",
+    )
+    .unwrap();
     for (width, height) in [(80, 24), (40, 12)] {
         let mut controller = controller();
+        controller.attach_history(history.clone());
         assert_eq!(controller.state.phase, Phase::Connecting);
         controller.paste("first question".into());
         assert!(key(&mut controller, KeyCode::Enter).is_empty());
@@ -161,6 +179,89 @@ fn first_enter_while_connecting_keeps_message_visible_until_sent_once() {
         let preparing = begin_preparing(&mut controller);
         assert_pending_visible(&mut controller, "first question", width, height);
         assert_sent_once(&mut controller, preparing, "first question");
+    }
+}
+
+#[test]
+fn legacy_history_import_overlaps_preparation_and_first_send_waits_for_both() {
+    for (preparation_first, history_fails) in [(true, false), (false, false), (true, true)] {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = InputHistory::for_workspace(workspace.path());
+        let new_controller = || {
+            Controller::new(
+                State::new(
+                    workspace.path().to_string_lossy().into_owned(),
+                    "test-model".into(),
+                    false,
+                ),
+                None,
+                false,
+            )
+        };
+        let mut controller = new_controller();
+        controller.attach_history(store.clone());
+        let message = "first question";
+        controller.paste(message.into());
+        assert!(key(&mut controller, KeyCode::Enter).is_empty());
+        let actions = initialized(&mut controller);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [
+                    Action::Request { method: "session/new", .. },
+                    Action::Request { method: "session/list", params, .. },
+                ] if params["_meta"]["aster"]["includeInputHistory"] == true
+            ),
+            "{actions:?}"
+        );
+        for (id, action) in (2..).zip(actions) {
+            register(&mut controller, id, action);
+        }
+        let prepared = json!({"id": 2, "result": {"sessionId": "first-session"}});
+        let history = if history_fails {
+            json!({"id": 3, "error": {"message": "History unavailable"}})
+        } else {
+            json!({"id": 3, "result": {
+                "sessions": [{"sessionId": "old-session"}],
+                "nextCursor": "another-page",
+                "_meta": {"aster": {"inputHistory": ["old question"]}}
+            }})
+        };
+        let (first, second) = if preparation_first {
+            (prepared, history)
+        } else {
+            (history, prepared)
+        };
+        assert!(controller.message(first).is_empty());
+        assert_eq!(controller.state.phase, Phase::Preparing);
+        assert_pending_visible(&mut controller, message, 80, 24);
+        let actions = controller.message(second);
+        assert_prompt_sent_once(&mut controller, actions, message);
+        if history_fails {
+            assert_eq!(store.load().unwrap(), [message]);
+            drop(controller);
+            let mut restarted = new_controller();
+            restarted.attach_history(store.clone());
+            let actions = initialized(&mut restarted);
+            assert_eq!(actions.len(), 2, "{actions:?}");
+            let listing = actions.into_iter().nth(1).unwrap();
+            assert!(matches!(
+                &listing,
+                Action::Request { method: "session/list", params, .. }
+                    if params["_meta"]["aster"]["includeInputHistory"] == true
+            ));
+            assert!(reply(
+                &mut restarted,
+                listing,
+                json!({"sessions":[], "_meta": {"aster": {
+                    "inputHistory": ["old question", message]
+                }}}),
+            )
+            .is_empty());
+            assert_eq!(store.load().unwrap(), ["old question", message]);
+        } else {
+            assert_eq!(store.load().unwrap(), ["old question", message]);
+        }
     }
 }
 

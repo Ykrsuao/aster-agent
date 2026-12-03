@@ -8,6 +8,7 @@ use aster_tui::{
     attachments::Attachment,
     controller::{Action, Controller},
     drafts::{DraftSnapshot, DraftStore, MessageDraft},
+    input_history::InputHistory,
     state::{Entry, Overlay, Phase, State},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -69,24 +70,25 @@ fn reply(controller: &mut Controller, action: Action, result: Value) -> Vec<Acti
     controller.message(json!({"id": 1, "result": result}))
 }
 
-fn initialize(controller: &mut Controller) -> Action {
+fn initialized(controller: &mut Controller) -> Vec<Action> {
     let action = controller.initialize();
-    only_request(
-        reply(
-            controller,
-            action,
-            json!({
-                "protocolVersion": 1,
-                "agentCapabilities": {
-                    "loadSession": true,
-                    "sessionCapabilities": {"list": {}, "close": {}},
-                    "promptCapabilities": {"image": true}
-                },
-                "_meta": {"aster": {"attachments": true}}
-            }),
-        ),
-        "session/list",
+    reply(
+        controller,
+        action,
+        json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "loadSession": true,
+                "sessionCapabilities": {"list": {}, "close": {}},
+                "promptCapabilities": {"image": true}
+            },
+            "_meta": {"aster": {"attachments": true}}
+        }),
     )
+}
+
+fn initialize(controller: &mut Controller, expected_method: &str) -> Action {
+    only_request(initialized(controller), expected_method)
 }
 
 fn saved_sessions() -> Value {
@@ -179,11 +181,7 @@ fn plain_start_creates_a_new_session_when_saved_input_exists() {
     let store = store_saved_input(root.path());
     let before = store.load(Some(SAVED_SESSION)).unwrap().unwrap();
     let mut controller = controller(root.path(), None, false);
-    let listing = initialize(&mut controller);
-    let preparing = only_request(
-        reply(&mut controller, listing, saved_sessions()),
-        "session/new",
-    );
+    let preparing = initialize(&mut controller, "session/new");
     assert!(reply(
         &mut controller,
         preparing,
@@ -226,7 +224,7 @@ fn explicit_resume_and_continue_restore_saved_input_without_sending_it() {
         let root = tempfile::tempdir().unwrap();
         store_saved_input(root.path());
         let mut controller = controller(root.path(), resume, continue_last);
-        let listing = initialize(&mut controller);
+        let listing = initialize(&mut controller, "session/list");
         let loading = only_request(
             reply(&mut controller, listing, saved_sessions()),
             "session/load",
@@ -240,11 +238,7 @@ fn sessions_picker_can_recover_old_input_after_a_plain_start() {
     let root = tempfile::tempdir().unwrap();
     store_saved_input(root.path());
     let mut controller = controller(root.path(), None, false);
-    let listing = initialize(&mut controller);
-    let preparing = only_request(
-        reply(&mut controller, listing, saved_sessions()),
-        "session/new",
-    );
+    let preparing = initialize(&mut controller, "session/new");
     assert!(reply(
         &mut controller,
         preparing,
@@ -262,9 +256,93 @@ fn sessions_picker_can_recover_old_input_after_a_plain_start() {
     finish_explicit_load(&mut controller, loading);
 }
 
+#[test]
+fn sessions_picker_opened_during_history_import_still_loads_all_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let mut controller = controller(root.path(), None, false);
+    controller.attach_history(InputHistory::for_workspace(root.path()));
+    let actions = initialized(&mut controller);
+    let [Action::Request {
+        method: "session/new",
+        pending: prepare,
+        ..
+    }, Action::Request {
+        method: "session/list",
+        pending: importing,
+        ..
+    }] = actions.as_slice()
+    else {
+        panic!("expected concurrent preparation and history import, got {actions:?}");
+    };
+    controller.registered(2, prepare.clone());
+    controller.registered(3, importing.clone());
+    assert!(controller
+        .key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .is_empty());
+    assert!(controller
+        .message(json!({"id": 2, "result": {"sessionId": "new-conversation"}}))
+        .is_empty());
+    assert!(controller.tick().is_empty());
+    let first_page = json!({
+        "sessions": [{"sessionId": "recent-conversation"}],
+        "nextCursor": "older"
+    });
+    assert!(controller
+        .message(json!({"id": 3, "result": first_page}))
+        .is_empty());
+    assert_eq!(controller.state.overlay, Some(Overlay::Sessions));
+    let listing = only_request(controller.tick(), "session/list");
+    let older = only_request(reply(&mut controller, listing, first_page), "session/list");
+    assert!(reply(&mut controller, older, saved_sessions()).is_empty());
+    assert!(controller
+        .state
+        .sessions
+        .iter()
+        .any(|session| session.id == SAVED_SESSION));
+    assert!(controller.tick().is_empty());
+}
+
+#[test]
+fn sidebar_retries_recent_conversations_when_reopened_after_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let mut controller = controller(root.path(), None, false);
+    start_plain(&mut controller);
+    assert!(controller.tick().is_empty());
+    let prompt = only_request(controller.input("first question".into()), "session/prompt");
+    assert!(controller
+        .key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT))
+        .is_empty());
+    assert!(controller.state.show_sidebar);
+    assert!(controller.tick().is_empty());
+    assert!(reply(&mut controller, prompt, json!({"stopReason": "end_turn"})).is_empty());
+
+    let Action::Request { pending, .. } = only_request(controller.tick(), "session/list") else {
+        unreachable!();
+    };
+    controller.registered(1, pending);
+    assert!(controller
+        .message(json!({"id": 1, "error": {"message": "Session list unavailable"}}))
+        .is_empty());
+    assert!(controller.tick().is_empty());
+
+    for visible in [false, true] {
+        assert!(controller
+            .key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT))
+            .is_empty());
+        assert_eq!(controller.state.show_sidebar, visible);
+    }
+    let listing = only_request(controller.tick(), "session/list");
+    let mut recent = saved_sessions();
+    recent["nextCursor"] = json!("next-page");
+    assert!(reply(&mut controller, listing, recent).is_empty());
+    assert_eq!(controller.state.phase, Phase::Ready);
+    assert_eq!(controller.state.sessions.len(), 2);
+    assert_eq!(controller.state.sessions[1].id, SAVED_SESSION);
+    assert!(controller.tick().is_empty());
+}
+
 fn start_plain(controller: &mut Controller) {
-    let listing = initialize(controller);
-    let preparing = only_request(reply(controller, listing, saved_sessions()), "session/new");
+    let preparing = initialize(controller, "session/new");
     assert!(reply(
         controller,
         preparing,
@@ -656,21 +734,32 @@ fn drafts_picker_recovers_legacy_and_local_input_into_new_sessions_without_sendi
 fn drafts_picker_restores_saved_sessions_only_after_selection() {
     let root = tempfile::tempdir().unwrap();
     store_saved_input(root.path());
+    let directory = root.path().join(".aster");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("tui-input-history.jsonl"),
+        b"\"previous question\"\n",
+    )
+    .unwrap();
     let mut controller = controller(root.path(), None, false);
+    controller.attach_history(InputHistory::for_workspace(root.path()));
     start_plain(&mut controller);
-    let mut actions = select_saved_draft(&mut controller, Some(SAVED_SESSION));
-    if matches!(
-        actions.as_slice(),
-        [Action::Request {
-            method: "session/list",
-            ..
-        }]
-    ) {
-        let listing = only_request(actions, "session/list");
-        actions = reply(&mut controller, listing, saved_sessions());
-    }
-    let loading = only_request(actions, "session/load");
+    let loading = only_request(
+        select_saved_draft(&mut controller, Some(SAVED_SESSION)),
+        "session/load",
+    );
+    let title = "Renamed conversation";
+    assert!(controller
+        .message(json!({
+            "method": "session/update",
+            "params": {
+                "sessionId": SAVED_SESSION,
+                "update": {"sessionUpdate": "session_info_update", "title": title}
+            }
+        }))
+        .is_empty());
     finish_explicit_load(&mut controller, loading);
+    assert_eq!(controller.state.title, title);
     assert!(controller.tick().is_empty());
 }
 

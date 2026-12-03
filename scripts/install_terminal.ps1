@@ -102,7 +102,7 @@ print(json.dumps({"python": python, "requirements": list(dict.fromkeys(requireme
         $preservedRequirements = @($existing.requirements)
     }
     if (-not $Python) { $Python = '3.12' }
-    $arguments = @('tool', 'install', '--no-config', '--python', $Python,
+    $arguments = @('tool', 'install', '--no-config', '--compile-bytecode', '--python', $Python,
         '--constraints', (Join-Path $bundle 'constraints.txt'), '--with-executables-from', 'aster-acp',
         $wheels['aster-cli'])
     foreach ($package in $packages) {

@@ -53,7 +53,13 @@ fn initialize(controller: &mut Controller) -> Action {
 
 fn prepare(controller: &mut Controller, id: &str) {
     let action = initialize(controller);
-    let action = only(rpc(controller, action, json!({"sessions":[]})));
+    assert!(matches!(
+        &action,
+        Action::Request {
+            method: "session/new",
+            ..
+        }
+    ));
     assert!(rpc(controller, action, json!({"sessionId":id})).is_empty());
     assert_eq!(controller.state.phase, Phase::Ready);
 }

@@ -120,8 +120,8 @@ class _Harness:
         self.tasks: list[asyncio.Task] = []
         self.gates: list[_Gate] = []
 
-    def connect(self, llm_factory, client: _RecordingClient) -> CodingACPAdapter:
-        adapter = CodingACPAdapter(llm_factory)
+    def connect(self, llm_factory, client: _RecordingClient, **options) -> CodingACPAdapter:
+        adapter = CodingACPAdapter(llm_factory, **options)
         self.adapters.append(adapter)
         adapter.on_connect(client)  # type: ignore[arg-type]
         return adapter
@@ -187,6 +187,36 @@ def _stages(records: list[dict[str, Any]]) -> list[str]:
 
 async def _wait(event: asyncio.Event) -> None:
     await asyncio.wait_for(event.wait(), timeout=_TIMEOUT)
+
+
+async def test_provider_cache_build_waits_until_first_answer_reaches_client(acp, tmp_path):
+    answer_gate = acp.gate()
+    client = _RecordingClient(answer_gate=answer_gate)
+    warmed = asyncio.Event()
+    published_at_warmup = []
+
+    def warm_cache() -> None:
+        published_at_warmup.append(client.messages(first.session_id))
+        warmed.set()
+
+    async def prepare_model():
+        return warm_cache
+
+    adapter = acp.connect(lambda: _reply_llm(_PRIVATE_ANSWER), client, prepare_model=prepare_model)
+    first = await adapter.new_session(str(tmp_path))
+    assert not warmed.is_set()
+    prompt = acp.prompt(adapter, first.session_id, _PRIVATE_PROMPT)
+    await _wait(answer_gate.entered)
+    assert not warmed.is_set()
+
+    answer_gate.release.set()
+    assert (await asyncio.wait_for(prompt, timeout=_TIMEOUT)).stop_reason == "end_turn"
+    await _wait(warmed)
+
+    second = await adapter.new_session(str(tmp_path))
+    prompt = acp.prompt(adapter, second.session_id, _PRIVATE_PROMPT)
+    assert (await asyncio.wait_for(prompt, timeout=_TIMEOUT)).stop_reason == "end_turn"
+    assert published_at_warmup == [[_PRIVATE_ANSWER]]
 
 
 @pytest.mark.parametrize("timing_env", ["ASTER_PROMPT_TIMING", "ASTER_STARTUP_TIMING"])

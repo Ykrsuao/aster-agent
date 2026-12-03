@@ -23,8 +23,9 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal, Self
+from urllib.parse import quote_from_bytes
 
 from pydantic import ValidationError as PydanticValidationError
 
@@ -814,6 +815,14 @@ def _release_session_lock(fd: int) -> None:
         os.close(fd)
 
 
+def sqlite_file_uri(path: PurePath, *, mode: Literal["ro", "rw"]) -> str:
+    """Encode an absolute path without treating a UNC server as the URI authority."""
+    if not path.is_absolute():
+        raise ValueError("A SQLite file URI requires an absolute path")
+    escaped_path = quote_from_bytes(os.fsencode(path), safe="")
+    return f"file:{escaped_path}?mode={mode}"
+
+
 def delete_sqlite_database(db_path: str | Path) -> bool:
     """Delete an inactive SQLite database and its WAL/SHM sidecars.
 
@@ -934,7 +943,7 @@ class SQLiteStorageManager:
     def _open_connection(self) -> sqlite3.Connection:
         """Create and configure a new SQLite connection."""
         if self._must_exist:
-            uri = f"{Path(self._db_path).resolve().as_uri()}?mode=rw"
+            uri = sqlite_file_uri(Path(self._db_path).resolve(), mode="rw")
             conn = sqlite3.connect(uri, uri=True, check_same_thread=self._check_same_thread)
         else:
             conn = sqlite3.connect(self._db_path, check_same_thread=self._check_same_thread)
@@ -1111,7 +1120,7 @@ class SQLiteStorageManager:
         source_path = Path(source).resolve()
         if target.path is not None and source_path == target.path.resolve():
             raise ValueError("A checkpoint must be forked into a different storage")
-        with closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(sqlite3.connect(sqlite_file_uri(source_path, mode="ro"), uri=True)) as conn:
             conn.execute("BEGIN")
             copied = SQLiteStorageManager._read_checkpoint_copy(conn, checkpoint_id, retain)
         target._install_checkpoint_copy(copied)

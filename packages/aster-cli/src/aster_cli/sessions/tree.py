@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from aster.errors.storage import SnapshotNotFoundError
-from aster.storage.sqlite import SQLiteStorageManager
+from aster.storage.sqlite import SQLiteStorageManager, sqlite_file_uri
 from aster_cli.sessions.actions import inherit_actions
 from aster_cli.sessions.store import (
     _AGENT_EVENT_TYPES,
@@ -155,7 +155,7 @@ def _read_branch(
 ) -> _Branch | None:
     matched = False
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(sqlite3.connect(sqlite_file_uri(path.resolve(), mode="ro"), uri=True)) as conn:
             conn.execute("BEGIN")
             start = conn.execute(
                 "SELECT event_id FROM events WHERE event_type IN (?, ?) "

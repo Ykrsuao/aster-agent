@@ -141,7 +141,7 @@ fn startup_model_choice_selects_a_saved_model_before_opening_a_session() {
     assert!(matches!(
         &actions[0],
         Action::Request {
-            method: "session/list",
+            method: "session/new",
             ..
         }
     ));
@@ -214,7 +214,7 @@ fn explicit_model_before_first_session_preserves_the_draft() {
     assert!(matches!(
         &actions[0],
         Action::Request {
-            method: "session/list",
+            method: "session/new",
             ..
         }
     ));

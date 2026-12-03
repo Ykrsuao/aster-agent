@@ -5,10 +5,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import traceback
 from datetime import UTC, datetime
+from pathlib import PureWindowsPath
+from urllib.parse import unquote_to_bytes, urlsplit
 
 import aster_cli.sessions.store as store_module
 import pytest
@@ -16,6 +19,7 @@ from aster_cli.sessions import InvalidSessionIdError, SessionNotFoundError, Sess
 
 from aster.interactive import AgentMessage
 from aster.storage import SessionAlreadyActiveError
+from aster.storage.sqlite import sqlite_file_uri
 
 
 def test_create_record_title_list_and_resume(tmp_path):
@@ -302,6 +306,29 @@ def test_open_missing_or_invalid_session(tmp_path):
             store.path_for(unsafe)
 
 
+def test_open_does_not_recreate_session_deleted_after_metadata_read(tmp_path, monkeypatch):
+    store = SessionStore(tmp_path)
+    session_id = "disappeared"
+    with store.create(session_id=session_id) as session:
+        path = session.path
+    real_connect = sqlite3.connect
+
+    class DeleteOnClose(sqlite3.Connection):
+        def close(self):
+            super().close()
+            assert store.delete(session_id)
+
+    def connect_for_metadata(*args, **kwargs):
+        monkeypatch.setattr(store_module.sqlite3, "connect", real_connect)
+        return real_connect(*args, **kwargs, factory=DeleteOnClose)
+
+    monkeypatch.setattr(store_module.sqlite3, "connect", connect_for_metadata)
+
+    with pytest.raises(SessionNotFoundError), store.open(session_id):
+        pass
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("stage", ["connect", "query"])
 @pytest.mark.parametrize("error_code", [sqlite3.SQLITE_IOERR_READ, sqlite3.SQLITE_IOERR_SHMMAP])
 def test_open_preserves_sqlite_io_error_while_discovery_stays_best_effort(
@@ -369,7 +396,9 @@ def test_colon_ids_rejected_before_storage_access(tmp_path, monkeypatch, session
     assert not store.root.exists()
 
 
-@pytest.mark.parametrize("session_id", ["550e8400-e29b-41d4-a716-446655440000", "会话-café"])
+@pytest.mark.parametrize(
+    "session_id", ["550e8400-e29b-41d4-a716-446655440000", "会话-café", "session #%"]
+)
 def test_portable_valid_ids_round_trip(tmp_path, session_id):
     store = SessionStore(tmp_path)
     assert store.path_for(session_id) == tmp_path / f"{session_id}.db"
@@ -379,6 +408,31 @@ def test_portable_valid_ids_round_trip(tmp_path, session_id):
     with store.open(session_id) as session:
         assert session.id == session_id
     assert store.delete(session_id) is True
+
+
+def test_database_uri_keeps_unc_host_in_native_path():
+    path = PureWindowsPath(r"\\server\share\history #%\session.db")
+
+    uri = urlsplit(sqlite_file_uri(path, mode="ro"))
+
+    assert uri.scheme == "file"
+    assert not uri.netloc
+    assert os.fsdecode(unquote_to_bytes(uri.path)) == str(path)
+    assert uri.query == "mode=ro"
+    assert not uri.fragment
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows extended path")
+def test_existing_session_can_be_read_via_extended_windows_path(tmp_path):
+    with SessionStore(tmp_path).create(session_id="session #%") as session:
+        session.record_user_message("saved")
+
+    store = SessionStore("\\\\?\\" + str(tmp_path))
+
+    assert [info.id for info in store.list()] == ["session #%"]
+    with store.open(store.get("session #%").id) as session:
+        assert [turn.content for turn in session.turns()] == ["saved"]
+        assert session.actions.pending() == []
 
 
 def test_delete_refuses_live_session_then_removes_database_and_sidecars(tmp_path):
@@ -413,6 +467,22 @@ def test_list_skips_corrupt_and_non_session_databases(tmp_path):
     connection.close()
 
     assert [info.id for info in store.list()] == ["valid"]
+
+
+def test_list_does_not_recreate_session_deleted_during_scan(tmp_path, monkeypatch):
+    store = SessionStore(tmp_path)
+    with store.create(session_id="disappeared") as session:
+        path = session.path
+    real_connect = sqlite3.connect
+
+    def connect_after_delete(*args, **kwargs):
+        path.unlink()
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(store_module.sqlite3, "connect", connect_after_delete)
+
+    assert store.list() == []
+    assert not path.exists()
 
 
 def test_prefix_search_is_literal_and_sorted(tmp_path):

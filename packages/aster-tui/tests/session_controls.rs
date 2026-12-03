@@ -43,8 +43,6 @@ impl Client {
                 }}
             }),
         );
-        let (id, _) = client.register(actions, "session/list");
-        let actions = client.answer(id, json!({"sessions": []}));
         let (id, _) = client.register(actions, "session/new");
         let actions = client.answer(id, json!({"sessionId": "session-a"}));
         let (id, _) = client.register(actions, "_aster/session/runtime");

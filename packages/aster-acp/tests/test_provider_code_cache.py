@@ -83,7 +83,7 @@ print(json.dumps({'prepared_models': len(prepared), 'model_requests': len(reques
 @pytest.mark.skipif(sys.platform != "win32", reason="Automatic bulk code loading is Windows-only")
 # Let the subprocess's own timeout report and clean up a slow cold-cache build.
 @pytest.mark.timeout(150)
-def test_real_startup_and_response_do_not_read_individual_sdk_modules(tmp_path):
+def test_real_warm_startup_and_response_do_not_read_individual_sdk_modules(tmp_path):
     config = tmp_path / "llm_config.yaml"
     config.write_text(
         "models:\n"
@@ -107,6 +107,21 @@ def test_real_startup_and_response_do_not_read_individual_sdk_modules(tmp_path):
     )
     environment.pop("ASTER_SECRETS", None)
     environment.pop("ASTER_PROVIDER_CODE_CACHE", None)
+    primed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from aster_acp._provider_code import activate_provider_code_cache; "
+            "assert activate_provider_code_cache()",
+        ],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=105,
+    )
+    assert primed.returncode == 0, primed.stderr
     result = subprocess.run(
         [sys.executable, "-c", _REAL_STARTUP],
         cwd=tmp_path,
@@ -114,7 +129,7 @@ def test_real_startup_and_response_do_not_read_individual_sdk_modules(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=40,
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.strip().splitlines()[-1]) == {

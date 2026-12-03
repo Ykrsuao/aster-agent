@@ -8,8 +8,12 @@ avoids loading the provider stack in every new guest interpreter. Python's
 module import lock also keeps the one-time SDK configuration atomic.
 """
 
+import hashlib
 import logging
+import os
+import sys
 from collections.abc import Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import litellm
@@ -24,6 +28,48 @@ litellm.modify_params = True
 # ASTER owns its httpx clients; LiteLLM's default aiohttp sessions otherwise
 # remain open at shutdown and emit ResourceWarnings.
 litellm.disable_aiohttp_transport = True
+
+
+def _apply_bundled_tokenizer_patch() -> None:
+    """Avoid refetching bundled tokenizer data with Windows line endings."""
+    if sys.platform != "win32":
+        return
+
+    from tiktoken import load
+
+    original_read = load.read_file_cached
+
+    def read_file_cached(blobpath: str, expected_hash: str | None = None) -> bytes:
+        cache_dir = os.environ.get("TIKTOKEN_CACHE_DIR")
+        if (
+            cache_dir
+            and expected_hash
+            and blobpath.startswith("https://openaipublic.blob.core.windows.net/encodings/")
+            and blobpath.endswith(".tiktoken")
+            and "CUSTOM_TIKTOKEN_CACHE_DIR" not in os.environ
+            and litellm.__file__
+            and Path(cache_dir)
+            == Path(litellm.__file__).parent / "litellm_core_utils" / "tokenizers"
+        ):
+            cache_key = hashlib.sha1(blobpath.encode(), usedforsecurity=False).hexdigest()
+            try:
+                data = (Path(cache_dir) / cache_key).read_bytes()
+            except OSError:
+                pass
+            else:
+                if load.check_hash(data, expected_hash):
+                    return data
+                # Some wheels shipped the CRLF form of these files. Keep tiktoken's
+                # hash check and leave the installed files untouched.
+                normalized = data.replace(b"\r\n", b"\n")
+                if normalized != data and load.check_hash(normalized, expected_hash):
+                    return normalized
+        return original_read(blobpath, expected_hash)
+
+    load.read_file_cached = read_file_cached
+
+
+_apply_bundled_tokenizer_patch()
 
 
 def _apply_cache_control_preserve_patch():

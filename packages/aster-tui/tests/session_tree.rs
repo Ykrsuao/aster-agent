@@ -49,8 +49,6 @@ impl Client {
                 "_meta":{"aster":{"sessionTree":supported,"sessionTreeSearch":search}}
             }),
         );
-        let (id, _) = client.register(actions, "session/list");
-        let actions = client.answer(id, json!({"sessions":[]}));
         let (id, _) = client.register(actions, "session/new");
         assert!(client.answer(id, json!({"sessionId":"current"})).is_empty());
         client.controller.state.entries = vec![

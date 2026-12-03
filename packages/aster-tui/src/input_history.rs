@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Workspace-local submitted input history, independent of ACP conversation state.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ const LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 const HISTORY_NAME: &str = "tui-input-history.jsonl";
 const LOCK_NAME: &str = "tui-input-history.lock";
 const TEMP_NAME: &str = "tui-input-history.jsonl.tmp";
+const IMPORT_PENDING: &[u8] = b"{\"legacyImport\":0}\n";
+const IMPORT_COMPLETE: &[u8] = b"{\"legacyImport\":1}\n";
 
 #[derive(Clone, Debug)]
 pub struct InputHistory {
@@ -32,6 +34,10 @@ impl InputHistory {
     /// Return oldest-to-newest input without creating files or opening a session.
     /// Incomplete or malformed records are skipped; healthy later records survive.
     pub fn load(&self) -> Result<Vec<String>> {
+        self.load_with_import_status().map(|(entries, _)| entries)
+    }
+
+    pub(crate) fn load_with_import_status(&self) -> Result<(Vec<String>, bool)> {
         self.load_with_limits(MAX_ENTRIES, MAX_BYTES)
     }
 
@@ -41,32 +47,33 @@ impl InputHistory {
         self.append_with_limits(text, MAX_ENTRIES, MAX_BYTES)
     }
 
-    /// Bootstrap older sessions once, without overwriting another terminal's input.
-    pub fn seed_if_empty(&self, entries: &[String]) -> Result<Vec<String>> {
-        if entries.is_empty() {
-            return self.load();
-        }
+    /// Commit the legacy import and any intervening submissions together.
+    pub(crate) fn import_legacy(&self, entries: &[String]) -> Result<Vec<String>> {
         fs::create_dir_all(&self.directory).context("Could not create input history directory")?;
         let _lock = HistoryLock::acquire(&self.directory.join(LOCK_NAME))?;
-        let existing = self.load()?;
-        if !existing.is_empty() {
+        let (existing, import_needed) = self.load_with_import_status()?;
+        if !import_needed {
             return Ok(existing);
         }
         let mut selected = VecDeque::new();
         let mut records = VecDeque::new();
         let mut bytes = 0;
-        for text in entries {
+        for text in unrecorded_inputs(entries.to_vec(), &existing)
+            .into_iter()
+            .chain(existing)
+        {
             if text.trim().is_empty() || text.len() > MAX_BYTES {
                 continue;
             }
-            let mut encoded = serde_json::to_vec(text).context("Could not encode input history")?;
+            let mut encoded =
+                serde_json::to_vec(&text).context("Could not encode input history")?;
             encoded.push(b'\n');
             if encoded.len() > MAX_BYTES {
                 continue;
             }
             bytes += encoded.len();
             records.push_back(encoded);
-            selected.push_back(text.clone());
+            selected.push_back(text);
             while records.len() > MAX_ENTRIES || bytes > MAX_BYTES {
                 bytes -= records
                     .pop_front()
@@ -75,22 +82,41 @@ impl InputHistory {
                 selected.pop_front();
             }
         }
-        self.replace(records)?;
+        self.replace(records, false)?;
         Ok(selected.into())
     }
 
-    fn load_with_limits(&self, max_entries: usize, max_bytes: usize) -> Result<Vec<String>> {
+    fn load_with_limits(
+        &self,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> Result<(Vec<String>, bool)> {
         let path = self.directory.join(HISTORY_NAME);
         let mut file = match File::open(&path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), true)),
             Err(error) => return Err(error).context("Could not open saved input history"),
         };
         let length = file
             .metadata()
             .context("Could not inspect saved input history")?
             .len();
-        let offset = length.saturating_sub(max_bytes as u64);
+        let mut header = [0; IMPORT_PENDING.len()];
+        if length >= header.len() as u64 {
+            file.read_exact(&mut header)
+                .context("Could not read input history import status")?;
+        }
+        let import_needed = match header.as_slice() {
+            IMPORT_PENDING => Some(true),
+            IMPORT_COMPLETE => Some(false),
+            _ => None,
+        };
+        let start = if import_needed.is_some() {
+            header.len() as u64
+        } else {
+            0
+        };
+        let offset = length.saturating_sub(max_bytes as u64).max(start);
         file.seek(SeekFrom::Start(offset))
             .context("Could not read saved input history")?;
         let mut bytes = Vec::new();
@@ -98,7 +124,7 @@ impl InputHistory {
             .read_to_end(&mut bytes)
             .context("Could not read saved input history")?;
         let mut lines = bytes.split(|byte| *byte == b'\n');
-        if offset != 0 {
+        if offset != start {
             // The bounded tail may start inside a JSON string, so discard its fragment.
             lines.next();
         }
@@ -113,7 +139,9 @@ impl InputHistory {
                 }
             }
         }
-        Ok(history.into())
+        // Nonempty files written by older versions have already bootstrapped.
+        let import_needed = import_needed.unwrap_or(history.is_empty());
+        Ok((history.into(), import_needed))
     }
 
     fn append_with_limits(&self, text: &str, max_entries: usize, max_bytes: usize) -> Result<()> {
@@ -132,8 +160,8 @@ impl InputHistory {
         let _lock = HistoryLock::acquire(&self.directory.join(LOCK_NAME))?;
         // Reload while holding the stable lock. Saving an instance's startup
         // snapshot would overwrite prompts appended by another TUI process.
-        let mut records: VecDeque<Vec<u8>> = self
-            .load_with_limits(max_entries, max_bytes)?
+        let (existing, import_needed) = self.load_with_limits(max_entries, max_bytes)?;
+        let mut records: VecDeque<Vec<u8>> = existing
             .into_iter()
             .map(|entry| {
                 let mut record = serde_json::to_vec(&entry).expect("strings serialize to JSON");
@@ -149,10 +177,10 @@ impl InputHistory {
                 .expect("newest record fits the bounds")
                 .len();
         }
-        self.replace(records)
+        self.replace(records, import_needed)
     }
 
-    fn replace(&self, records: VecDeque<Vec<u8>>) -> Result<()> {
+    fn replace(&self, records: VecDeque<Vec<u8>>, import_needed: bool) -> Result<()> {
         let temporary = self.directory.join(TEMP_NAME);
         // A previous process may have stopped before its atomic rename. The
         // fixed temporary path is ours and is only touched under the same lock.
@@ -174,6 +202,12 @@ impl InputHistory {
             .open(&temporary)
             .context("Could not write input history")?;
         let cleanup = TemporaryFile(temporary.clone());
+        file.write_all(if import_needed {
+            IMPORT_PENDING
+        } else {
+            IMPORT_COMPLETE
+        })
+        .context("Could not write input history import status")?;
         for record in records {
             file.write_all(&record)
                 .context("Could not write input history")?;
@@ -189,6 +223,25 @@ impl InputHistory {
         }
         Ok(())
     }
+}
+
+/// A retried ACP snapshot can include local submissions that are already recorded.
+pub(crate) fn unrecorded_inputs(mut older: Vec<String>, newer: &[String]) -> Vec<String> {
+    let mut existing = HashMap::new();
+    for text in newer {
+        *existing.entry(text.as_str()).or_insert(0) += 1;
+    }
+    // shortcut: match newest equal text until ACP supplies input identities.
+    older.reverse();
+    older.retain(|text| {
+        if let Some(count) = existing.get_mut(text.as_str()).filter(|count| **count > 0) {
+            *count -= 1;
+            return false;
+        }
+        true
+    });
+    older.reverse();
+    older
 }
 
 struct TemporaryFile(PathBuf);
@@ -278,18 +331,45 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_keeps_exact_inputs_and_preserves_concurrent_newer_writes() {
+    fn legacy_import_merges_local_repeats_and_ignores_stale_retries() {
         let workspace = tempfile::tempdir().unwrap();
         let history = InputHistory::for_workspace(workspace.path());
-        let old = vec!["old".into(), "  中文\ninput  \n".into()];
-        assert_eq!(history.seed_if_empty(&old).unwrap(), old);
+        history.append("newer").unwrap();
+        history.append("not in a saved conversation").unwrap();
         history.append("newer").unwrap();
         let other = InputHistory::for_workspace(workspace.path());
-        assert_eq!(
-            other.seed_if_empty(&["stale".into()]).unwrap(),
-            ["old", "  中文\ninput  \n", "newer"]
-        );
-        assert_eq!(other.load().unwrap(), history.load().unwrap());
+        assert!(other.load_with_import_status().unwrap().1);
+        let old = [
+            "old".into(),
+            "newer".into(),
+            "  中文\ninput  \n".into(),
+            "newer".into(),
+            "newer".into(),
+        ];
+        let expected = [
+            "old",
+            "newer",
+            "  中文\ninput  \n",
+            "newer",
+            "not in a saved conversation",
+            "newer",
+        ];
+        assert_eq!(other.import_legacy(&old).unwrap(), expected);
+        assert_eq!(history.import_legacy(&["stale".into()]).unwrap(), expected);
+        assert_eq!(history.load().unwrap(), expected);
+        assert!(!history.load_with_import_status().unwrap().1);
+    }
+
+    #[test]
+    fn empty_import_is_complete_for_other_terminals_and_future_submissions() {
+        let workspace = tempfile::tempdir().unwrap();
+        let history = InputHistory::for_workspace(workspace.path());
+        assert!(history.import_legacy(&[]).unwrap().is_empty());
+
+        let other = InputHistory::for_workspace(workspace.path());
+        assert!(!other.load_with_import_status().unwrap().1);
+        other.append("new").unwrap();
+        assert_eq!(history.import_legacy(&["stale".into()]).unwrap(), ["new"]);
     }
 
     #[test]
@@ -390,7 +470,7 @@ mod tests {
             fs::metadata(history.directory.join(HISTORY_NAME))
                 .unwrap()
                 .len()
-                <= 40
+                <= 40 + IMPORT_PENDING.len() as u64
         );
         let before = history.load().unwrap();
         assert!(history.append_with_limits(&"\n".repeat(40), 3, 40).is_ok()); // empty inputs are ignored
@@ -443,6 +523,10 @@ mod tests {
         history.append("kept").unwrap();
         fs::create_dir(history.directory.join(TEMP_NAME)).unwrap();
         assert!(history.append("not saved").is_err());
-        assert_eq!(history.load().unwrap(), ["kept"]);
+        assert!(history.import_legacy(&["not saved".into()]).is_err());
+        assert_eq!(
+            history.load_with_import_status().unwrap(),
+            (vec!["kept".into()], true)
+        );
     }
 }

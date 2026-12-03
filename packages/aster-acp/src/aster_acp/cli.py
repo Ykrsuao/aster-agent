@@ -4,6 +4,7 @@
 
 import asyncio
 import os
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import click
@@ -60,11 +61,11 @@ def command(model: str | None, client_type: str | None, sandbox: bool, select_mo
             # Session startup must not wait for the SDK's remote pricing catalogue.
             os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
-    async def prepare_model() -> None:
-        from aster_acp._provider_code import activate_provider_code_cache
+    async def prepare_model() -> Callable[[], None] | None:
+        from aster_acp._provider_code import prepare_provider_code_cache
 
         with phase("provider_code_cache"):
-            await asyncio.to_thread(activate_provider_code_cache)
+            return await asyncio.to_thread(prepare_provider_code_cache)
 
     nvidia_api_key = os.getenv("NVIDIA_API_KEY")
 

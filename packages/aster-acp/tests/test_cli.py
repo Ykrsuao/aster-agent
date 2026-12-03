@@ -182,7 +182,7 @@ def test_provider_preparation_follows_handshake_and_survives_cancel(tmp_path, mo
             release.set()
             await adapter.close()
 
-    monkeypatch.setattr("aster_acp._provider_code.activate_provider_code_cache", prepare)
+    monkeypatch.setattr("aster_acp._provider_code.prepare_provider_code_cache", prepare)
     monkeypatch.setattr("aster.secrets.load_secrets_into_env", lambda: None)
     monkeypatch.setattr("aster.unifiedllm.get_llm_client", model)
     monkeypatch.setattr("aster_acp.server.protocol_streams", AsyncMock(return_value=(None, None)))

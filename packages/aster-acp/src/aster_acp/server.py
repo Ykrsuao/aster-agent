@@ -60,6 +60,7 @@ from aster_cli.sessions import (
     InvalidSessionIdError,
     SessionCheckpointUnavailableError,
     SessionHandle,
+    SessionInfo,
     SessionNotFoundError,
     SessionStore,
 )
@@ -80,6 +81,7 @@ from aster.task_budget import TaskBudgetError
 from aster.unifiedllm import UnifiedLLM
 from aster_acp._attachments import ParsedPrompt, parse_prompt
 from aster_acp._foreground_turn import ForegroundTurns, InvalidTurnIdError
+from aster_acp._input_history import HISTORY_SESSION_LIMIT, recent_inputs
 from aster_acp._mcp import SessionMCP
 from aster_acp._prompt import PromptProgress
 from aster_acp._runtime import (
@@ -111,6 +113,7 @@ class _ACPSession:
     dispatcher: InteractiveSessionDispatcher
     bridge: ACPEventBridge
     commands: CodingSlashCommandRegistry
+    store_lock: asyncio.Lock
     foreground: ForegroundTurns = field(init=False)
     mcp: SessionMCP | None = None
     mcp_startup_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -153,7 +156,8 @@ class _ACPSession:
                 finally:
                     if self.unsubscribe_activity is not None:
                         self.unsubscribe_activity()
-                    self.handle.close()
+                    async with self.store_lock:
+                        self.handle.close()
 
 
 class CodingACPAdapter:
@@ -165,10 +169,11 @@ class CodingACPAdapter:
         model: str | None = None,
         sandbox: bool = False,
         sandbox_config: SandboxConfig | None = None,
-        prepare_model: Callable[[], Awaitable[None]] | None = None,
+        prepare_model: Callable[[], Awaitable[Callable[[], None] | None]] | None = None,
     ) -> None:
         self._prepare_model = prepare_model
         self._model_preparation: asyncio.Task[None] | None = None
+        self._warm_provider_cache: Callable[[], None] | None = None
         self._llm_factory = llm_factory
         self._model_factory = model_factory
         self._startup_model = model
@@ -179,6 +184,7 @@ class CodingACPAdapter:
         self._client: Client | None = None
         self._stream_messages = False
         self._structured_progress = False
+        self._store_locks: dict[Path, asyncio.Lock] = {}
         self._sessions: SessionRuntimePool[_ACPSession] = SessionRuntimePool()
 
     def on_connect(self, conn: Client) -> None:
@@ -258,7 +264,8 @@ class CodingACPAdapter:
             llm, model = await self._new_llm(root)
         try:
             with phase("session_storage"):
-                handle = self._store(root).create(
+                store = self._store(root)
+                handle = store.create(
                     model=llm.model,
                     agent="CodingAgent",
                     working_directory=str(root),
@@ -280,9 +287,10 @@ class CodingACPAdapter:
             if runtime is not None:
                 with suppress(KeyError):
                     await self._sessions.remove(handle.id, include_unavailable=True)
-            else:
-                handle.close()
-            self._store(root).delete(handle.id)
+            async with self._store_lock(store.root):
+                if runtime is None:
+                    handle.close()
+                store.delete(handle.id)
             raise
         self._defer_bootstrap_updates(runtime.value)
         mark("session_ready")
@@ -329,7 +337,8 @@ class CodingACPAdapter:
                 with suppress(KeyError):
                     await self._sessions.remove(session_id, include_unavailable=True)
             else:
-                handle.close()
+                async with self._store_lock(handle.path.parent):
+                    handle.close()
             raise
         controls = runtime.value.controls
         return LoadSessionResponse(modes=controls.mode_state() if controls is not None else None)
@@ -352,7 +361,34 @@ class CodingACPAdapter:
         if offset < 0:
             raise RequestError.invalid_params({"cursor": cursor, "reason": "Invalid cursor"})
 
-        found = self._store(root).list(limit=offset + _SESSION_PAGE_SIZE + 1)
+        include_history = include_history and offset == 0
+        store = self._store(root)
+        limit = offset + _SESSION_PAGE_SIZE + 1
+        if include_history:
+            limit = max(limit, HISTORY_SESSION_LIMIT)
+
+        def discover() -> tuple[list[SessionInfo], list[str] | None]:
+            found = store.list(limit=limit)
+            history = (
+                recent_inputs(store, (info.id for info in found[:HISTORY_SESSION_LIMIT]))
+                if include_history
+                else None
+            )
+            return found, history
+
+        lock = self._store_lock(store.root)
+        await lock.acquire()
+        scan = asyncio.create_task(asyncio.to_thread(discover))
+
+        def scan_finished(done: asyncio.Task[tuple[list[SessionInfo], list[str] | None]]) -> None:
+            lock.release()
+            if not done.cancelled():
+                done.exception()
+
+        # Windows cannot delete an open SQLite file. Keep the guard until the
+        # worker closes its connections, even if the list request is cancelled.
+        scan.add_done_callback(scan_finished)
+        found, history = await asyncio.shield(scan)
         page = found[offset : offset + _SESSION_PAGE_SIZE]
         sessions = [
             ACPSessionInfo(
@@ -367,10 +403,7 @@ class CodingACPAdapter:
         ]
         next_cursor = str(offset + len(page)) if len(found) > offset + len(page) else None
         response = ListSessionsResponse(sessions=sessions, next_cursor=next_cursor)
-        if include_history and offset == 0:
-            from aster_acp._input_history import recent_inputs
-
-            history = await asyncio.to_thread(recent_inputs, self._store(root))
+        if history is not None:
             response.field_meta = {"aster": {"inputHistory": history}}
         return response
 
@@ -689,7 +722,12 @@ class CodingACPAdapter:
                     response = await self._run_prompt(session, parsed, turn.progress, turn_id)
                     if response.stop_reason == "end_turn":
                         turn.complete()
-                    return response
+            # The bridge has now flushed the reply to the client.
+            if response.stop_reason == "end_turn" and self._warm_provider_cache is not None:
+                warm_cache = self._warm_provider_cache
+                self._warm_provider_cache = None
+                asyncio.get_running_loop().call_soon(warm_cache)
+            return response
         except InvalidTurnIdError as exc:
             raise RequestError.invalid_params({"reason": str(exc)}) from exc
         except SessionBusyError:
@@ -830,9 +868,13 @@ class CodingACPAdapter:
         return get_llm_client(model)
 
     async def _new_llm(self, root: Path) -> tuple[UnifiedLLM, str | None]:
-        if self._prepare_model is not None:
+        if (prepare_model := self._prepare_model) is not None:
             if self._model_preparation is None:
-                self._model_preparation = asyncio.create_task(self._prepare_model())
+
+                async def prepare() -> None:
+                    self._warm_provider_cache = await prepare_model()
+
+                self._model_preparation = asyncio.create_task(prepare())
             # Cancelling one session must not cancel another's shared preparation.
             await asyncio.shield(self._model_preparation)
         model = self._workspace_models.get(root)
@@ -1034,6 +1076,7 @@ class CodingACPAdapter:
                 dispatcher,
                 bridge,
                 commands,
+                store_lock=self._store_lock(handle.path.parent),
                 mcp=mcp,
                 controls=controls,
                 startup_warnings=(memory.message,)
@@ -1128,8 +1171,15 @@ class CodingACPAdapter:
         if self._client is None:
             return
         updates = await asyncio.to_thread(lambda: transcript_updates(handle.transcript()))
+        if title := handle.info.title:
+            await self._client.session_update(
+                handle.id, SessionInfoUpdate(session_update="session_info_update", title=title)
+            )
         for update in updates:
             await self._client.session_update(handle.id, update)
+
+    def _store_lock(self, directory: Path) -> asyncio.Lock:
+        return self._store_locks.setdefault(directory, asyncio.Lock())
 
     @staticmethod
     def _validate_workspace(cwd: str, additional_directories: list[str] | None) -> Path:
@@ -1205,7 +1255,7 @@ async def serve(
     model_factory: Callable[[str], UnifiedLLM] | None = None,
     model: str | None = None,
     sandbox: bool = False,
-    prepare_model: Callable[[], Awaitable[None]] | None = None,
+    prepare_model: Callable[[], Awaitable[Callable[[], None] | None]] | None = None,
 ) -> None:
     reader, writer = await protocol_streams()
     with diagnostic_stdout():

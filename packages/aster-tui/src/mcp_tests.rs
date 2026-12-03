@@ -302,11 +302,9 @@ fn mcp_capability_is_negotiated_again_after_backend_reconnection() {
         }),
     );
     assert!(c.state.mcp.supported);
-    register(&mut c, 2, actions, "session/list");
-    let actions = answer(&mut c, 2, json!({"sessions":[]}));
-    let params = register(&mut c, 3, actions, "session/new");
+    let params = register(&mut c, 2, actions, "session/new");
     assert_eq!(params["mcpServers"], json!([]));
-    answer(&mut c, 3, json!({"sessionId":"new-session"}));
+    answer(&mut c, 2, json!({"sessionId":"new-session"}));
     let actions = c.input("/mcp".into());
     register(&mut c, 4, actions, "_aster/session/mcp/status");
     c.failure("disconnected");

@@ -52,8 +52,6 @@ impl Client {
                 "_meta": {"aster": {"runtimeControls": true}}
             }),
         );
-        let id = client.register(actions, "session/list");
-        let actions = client.answer(id, json!({"sessions": []}));
         let id = client.register(actions, "session/new");
         let actions = client.answer(id, json!({"sessionId": "session-a"}));
         client.finish_runtime(actions, "model-a");

@@ -5,9 +5,10 @@
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 import threading
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Literal
 from unittest.mock import ANY, AsyncMock, Mock, call, patch
@@ -27,6 +28,7 @@ from acp.schema import (
     ImageContentBlock,
     McpServerStdio,
     RequestPermissionResponse,
+    SessionInfoUpdate,
     SseMcpServer,
     TextContentBlock,
     TextResourceContents,
@@ -37,6 +39,7 @@ from acp.schema import (
 from aster_acp.cli import command
 from aster_acp.server import CodingACPAdapter
 from aster_cli.commands import discover_commands
+from aster_cli.sessions import SessionStore
 from click.testing import CliRunner
 
 from aster import Context
@@ -522,6 +525,57 @@ async def test_prepared_session_is_hidden_and_unused_storage_is_cleaned_up(tmp_p
         await adapter.close_session(created.session_id)
     else:
         await adapter.close()
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("cancel_listing", [False, True])
+async def test_prepared_session_close_waits_for_session_discovery(
+    tmp_path, monkeypatch, cancel_listing
+):
+    adapter = CodingACPAdapter(_completed_llm)
+    adapter.on_connect(_RecordingClient())  # type: ignore[arg-type]
+    created = await adapter.new_session(str(tmp_path), aster={"prepare": True})
+    session = await _session(adapter, created.session_id)
+    await asyncio.wait_for(session.bootstrap_ready.wait(), 5)
+    path = session.handle.path
+    loop = asyncio.get_running_loop()
+    scan_open = asyncio.Event()
+    release_scan = threading.Event()
+    dispatcher_closed = asyncio.Event()
+    list_sessions = SessionStore.list
+    close_dispatcher = session.dispatcher.close
+
+    def list_with_open_reader(store, *, limit):
+        with closing(sqlite3.connect(path)):
+            loop.call_soon_threadsafe(scan_open.set)
+            assert release_scan.wait(10)
+            return list_sessions(store, limit=limit)
+
+    async def close_and_signal():
+        await close_dispatcher()
+        dispatcher_closed.set()
+
+    monkeypatch.setattr(SessionStore, "list", list_with_open_reader)
+    monkeypatch.setattr(session.dispatcher, "close", close_and_signal)
+    listing = asyncio.create_task(adapter.list_sessions(str(tmp_path)))
+    closing_session = None
+    try:
+        await asyncio.wait_for(scan_open.wait(), 5)
+        if cancel_listing:
+            listing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(listing, 5)
+        closing_session = asyncio.create_task(adapter.close_session(created.session_id))
+        await asyncio.wait_for(dispatcher_closed.wait(), 5)
+        assert path.exists()
+    finally:
+        release_scan.set()
+        tasks = [listing, closing_session] if closing_session is not None else [listing]
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    closing_session.result()
+    if not cancel_listing:
+        assert listing.result().sessions == []
     assert not path.exists()
 
 
@@ -2134,16 +2188,21 @@ async def test_adapter_rejects_two_prompts_for_same_session(tmp_path):
     await adapter.close()
 
 
-async def test_adapter_lists_closes_loads_and_replays_durable_session(tmp_path):
+@pytest.mark.parametrize("renamed_title", [None, "Renamed conversation"])
+async def test_adapter_lists_closes_loads_and_replays_durable_session(tmp_path, renamed_title):
     first_client = _RecordingClient()
     first_adapter = CodingACPAdapter(_completed_llm)
     first_adapter.on_connect(first_client)  # type: ignore[arg-type]
     created = await first_adapter.new_session(str(tmp_path))
     await first_adapter.prompt(created.session_id, [text_block("remember this")])
+    if renamed_title is not None:
+        session = await _session(first_adapter, created.session_id)
+        session.handle.set_title(renamed_title, user_set=True)
 
     listed = await first_adapter.list_sessions(str(tmp_path))
     assert [session.session_id for session in listed.sessions] == [created.session_id]
     assert listed.sessions[0].cwd == str(tmp_path)
+    assert listed.sessions[0].title == (renamed_title or "remember this")
     await first_adapter.close_session(created.session_id)
     with pytest.raises(RequestError):
         await first_adapter.prompt(created.session_id, [text_block("closed")])
@@ -2153,6 +2212,10 @@ async def test_adapter_lists_closes_loads_and_replays_durable_session(tmp_path):
     replay_adapter = CodingACPAdapter(_completed_llm)
     replay_adapter.on_connect(replay_client)  # type: ignore[arg-type]
     await replay_adapter.load_session(str(tmp_path), created.session_id)
+
+    assert replay_client.updates[0] == SessionInfoUpdate(
+        session_update="session_info_update", title=renamed_title or "remember this"
+    )
 
     replayed_text = [
         update.content.text
@@ -2257,8 +2320,6 @@ async def test_adapter_loads_durable_session_when_forwarded_mcp_is_unavailable(t
 
 @pytest.mark.parametrize("session_id", ["D:outside", "name:stream", ":leading", "trailing:"])
 async def test_adapter_rejects_colon_session_ids_before_read_or_model(tmp_path, session_id):
-    from aster_cli.sessions import SessionStore
-
     adapter = CodingACPAdapter(_completed_llm)
     store = SessionStore(tmp_path / "sessions")
     with (

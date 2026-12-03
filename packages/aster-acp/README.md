@@ -31,8 +31,9 @@ a remote download before opening a session. Set
 
 On Windows, startup caches the installed LiteLLM and OpenAI Python code in a
 single archive to reduce the number of individual file checks before the first
-message. The cache is built once after SDK installation and reused across
-reboots; Python and SDK wheel changes select a new cache. Its files live under
+message. When the cache is missing, Aster uses ordinary imports and builds the
+archive in the background after the first successful prompt. Python and SDK
+wheel changes select a new cache. Its files live under
 `~/.cache/aster/provider-code/` (or `XDG_CACHE_HOME/aster/provider-code/`).
 SDK resources and native extensions use their installed paths. Editable SDKs
 and project sources use ordinary imports. Set `ASTER_PROVIDER_CODE_CACHE=0` to

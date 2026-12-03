@@ -9,6 +9,7 @@ import inspect
 import pickle
 import sys
 from pathlib import Path
+from threading import Event
 
 import pytest
 from aster_acp import _provider_code as cache
@@ -78,6 +79,36 @@ def test_repeated_launch_reuses_valid_cache(provider_package, monkeypatch):
 
     monkeypatch.setattr(cache, "_build_archive", unexpected_rebuild)
     assert cache.activate_provider_code_cache(cache_dir=directory)
+
+
+def test_cold_launch_imports_before_building_the_next_launch_cache(provider_package, monkeypatch):
+    root, identity, directory = provider_package
+    build = cache._build_cache
+    started, release, finished = Event(), Event(), Event()
+
+    def slow_build(*args):
+        started.set()
+        try:
+            assert release.wait(5), "Model import waited for the cache to finish"
+            build(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(cache, "_build_cache", slow_build)
+    warm = cache.prepare_provider_code_cache(cache_dir=directory)
+    assert warm is not None
+    package = importlib.import_module(root.name)
+    assert isinstance(package.__loader__, importlib.machinery.SourceFileLoader)
+    assert package.Item().value == "original"
+    assert not started.is_set()
+    try:
+        warm()
+        assert started.wait(3)
+    finally:
+        release.set()
+    assert finished.wait(3)
+    archive = next(directory.glob("*.zip"))
+    assert cache._valid_cache(archive, archive.with_suffix(".json"), identity)
 
 
 @pytest.mark.parametrize("corruption", ["archive", "metadata", "missing_metadata"])

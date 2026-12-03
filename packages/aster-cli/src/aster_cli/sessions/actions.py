@@ -13,6 +13,7 @@ from threading import RLock
 from typing import TYPE_CHECKING
 
 from aster.runtime.event_manager import EventManager
+from aster.storage.sqlite import sqlite_file_uri
 from aster_cli.sessions.events import (
     SESSION_ACTION_EVENT_TYPES,
     SessionActionIntent,
@@ -48,7 +49,9 @@ def _read_actions(path: Path) -> dict[str, _Action]:
     """Read only journal rows, failing closed on missing or damaged records."""
     actions: dict[str, _Action] = {}
     seen: set[str] = set()
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+    with closing(
+        sqlite3.connect(sqlite_file_uri(path.resolve(), mode="ro"), uri=True)
+    ) as connection:
         placeholders = ", ".join("?" for _ in _EVENT_TYPES)
         rows = connection.execute(
             "SELECT event_id, event_type, data FROM events "
@@ -145,7 +148,9 @@ def inherit_actions(*sources: Path, restored: SQLiteStorageManager) -> None:
 
     # Validate identities before committing any additions to the new branch.
     addition_ids: set[str] = set()
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+    with closing(
+        sqlite3.connect(sqlite_file_uri(path.resolve(), mode="ro"), uri=True)
+    ) as connection:
         for event in additions:
             if (
                 event.id in addition_ids

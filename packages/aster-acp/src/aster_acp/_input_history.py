@@ -4,18 +4,25 @@
 
 import heapq
 import json
+from collections.abc import Iterable
 
 from aster_cli.sessions import SessionStore
 
+HISTORY_SESSION_LIMIT = 100
+
 
 def recent_inputs(
-    store: SessionStore, *, limit: int = 1_000, max_bytes: int = 4 * 1024 * 1024
+    store: SessionStore,
+    session_ids: Iterable[str],
+    *,
+    limit: int = 1_000,
+    max_bytes: int = 4 * 1024 * 1024,
 ) -> list[str]:
     # SessionStore's readers do not acquire writer ownership or construct agents.
     candidates = (
         (turn.timestamp, session_index, turn_index, turn.content)
-        for session_index, session in enumerate(store.list(limit=100))
-        for turn_index, turn in enumerate(store.load_turns(session.id))
+        for session_index, session_id in enumerate(session_ids)
+        for turn_index, turn in enumerate(store.load_turns(session_id))
         if turn.role == "user" and turn.content.strip()
     )
     selected: list[str] = []

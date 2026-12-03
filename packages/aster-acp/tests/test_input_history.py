@@ -16,7 +16,7 @@ from aster.unifiedllm import FakeLLMClient
 
 
 @pytest.mark.parametrize("session_ids", [("a-first", "z-second"), ("z-first", "a-second")])
-async def test_list_opt_in_recovers_only_user_inputs_without_opening_agent(tmp_path, session_ids):
+async def test_list_opt_in_recovers_inputs_with_one_scan(tmp_path, session_ids, monkeypatch):
     store = SessionStore(tmp_path / ".aster" / "sessions")
     first = store.create(session_id=session_ids[0], working_directory=str(tmp_path))
     first_tag, _ = first.record_user_message("first input")
@@ -39,7 +39,16 @@ async def test_list_opt_in_recovers_only_user_inputs_without_opening_agent(tmp_p
     try:
         ordinary = await adapter.list_sessions(str(tmp_path))
         assert ordinary.field_meta is None
+        list_sessions = SessionStore.list
+        scans = []
+
+        def list_with_scan_count(self, *, limit):
+            scans.append(limit)
+            return list_sessions(self, limit=limit)
+
+        monkeypatch.setattr(SessionStore, "list", list_with_scan_count)
         page = await adapter.list_sessions(str(tmp_path), aster={"includeInputHistory": True})
+        assert len(scans) == 1
         assert (page.field_meta or {}).get("aster", {}).get("inputHistory") == [
             "first input",
             "  中文\nsecond input  \n",
@@ -71,11 +80,11 @@ def test_history_bootstrap_keeps_latest_inputs_with_count_and_encoded_byte_bound
     with store.create() as session:
         for text in ["old input", "x" * 100, "中文", "latest"]:
             session.record_user_message(text)
-        assert recent_inputs(store, limit=2) == ["中文", "latest"]
+        assert recent_inputs(store, [session.id], limit=2) == ["中文", "latest"]
         budget = sum(
             len(json.dumps(text, ensure_ascii=False).encode()) + 1 for text in ["中文", "latest"]
         )
-        assert recent_inputs(store, max_bytes=budget) == ["中文", "latest"]
+        assert recent_inputs(store, [session.id], max_bytes=budget) == ["中文", "latest"]
 
 
 @pytest.mark.parametrize(

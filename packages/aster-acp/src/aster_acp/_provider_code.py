@@ -18,19 +18,23 @@ import json
 import logging
 import marshal
 import os
+import shutil
 import struct
 import sys
 import tempfile
 import zipfile
 import zipimport
+from collections.abc import Callable
 from importlib.machinery import ModuleSpec, PathFinder
 from pathlib import Path
+from threading import Thread
 from types import CodeType, ModuleType
-from typing import Any
+from typing import Any, BinaryIO
 
 logger = logging.getLogger(__name__)
 _PACKAGES = ("litellm", "openai")
 _CACHE_FORMAT = 1
+_CACHE_ERRORS = (OSError, ValueError, ImportError, RuntimeError, SyntaxError, zipfile.BadZipFile)
 
 
 class _CodeLoader(importlib.abc.FileLoader):
@@ -172,7 +176,7 @@ def _valid_cache(archive: Path, metadata: Path, identity: dict[str, Any]) -> boo
         return False
 
 
-def _build_archive(archive: Path, roots: dict[str, Path]) -> None:
+def _build_archive(archive: BinaryIO, roots: dict[str, Path]) -> None:
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
         for name, root in sorted(roots.items()):
             for source in sorted(root.rglob("*.py")):
@@ -204,39 +208,62 @@ def _build_cache(
     archive: Path, metadata: Path, roots: dict[str, Path], identity: dict[str, Any]
 ) -> None:
     archive.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=archive.parent, suffix=".zip", delete=False) as temporary:
-        temporary_archive = Path(temporary.name)
-    temporary_metadata = temporary_archive.with_suffix(".json")
+    # Closing the backend during compilation lets the OS clean up the scratch file.
+    with tempfile.TemporaryFile(dir=archive.parent) as scratch:
+        _build_archive(scratch, roots)
+        scratch.seek(0)
+        output = tempfile.NamedTemporaryFile(dir=archive.parent, delete=False)
+        temporary_archive = Path(output.name)
+        temporary_metadata = temporary_archive.with_suffix(".json")
+        try:
+            with output:
+                shutil.copyfileobj(scratch, output)
+            temporary_metadata.write_text(
+                json.dumps({"identity": identity, "digest": _digest(temporary_archive)}),
+                encoding="utf-8",
+            )
+            os.replace(temporary_archive, archive)
+            os.replace(temporary_metadata, metadata)
+        finally:
+            temporary_archive.unlink(missing_ok=True)
+            temporary_metadata.unlink(missing_ok=True)
+    # A previous corrupt cache may have populated zipimport's index.
+    zipimport.zipimporter(str(archive)).invalidate_caches()
+
+
+def _warm_provider_code_cache(
+    archive: Path, metadata: Path, roots: dict[str, Path], identity: dict[str, Any]
+) -> None:
     try:
-        _build_archive(temporary_archive, roots)
-        temporary_metadata.write_text(
-            json.dumps({"identity": identity, "digest": _digest(temporary_archive)}),
-            encoding="utf-8",
-        )
-        os.replace(temporary_archive, archive)
-        os.replace(temporary_metadata, metadata)
-        # An interrupted or corrupt cache may have populated zipimport's index.
-        zipimport.zipimporter(str(archive)).invalidate_caches()
-    finally:
-        temporary_archive.unlink(missing_ok=True)
-        temporary_metadata.unlink(missing_ok=True)
+        if not _valid_cache(archive, metadata, identity):
+            _build_cache(archive, metadata, roots, identity)
+    except _CACHE_ERRORS as error:
+        logger.debug("Could not build the provider code cache: %s", error)
 
 
 def activate_provider_code_cache(*, cache_dir: Path | None = None) -> bool:
-    """Enable a reusable SDK code cache before the first Windows model is built.
+    """Build or activate the Windows SDK code cache synchronously."""
+    active, _ = _activate_provider_code_cache(cache_dir, defer_build=False)
+    return active
 
-    The first launch after SDK installation builds the cache. Later launches
-    verify and reuse it; SDK wheel or Python changes select a new cache. Any
-    preparation failure falls back to ordinary imports.
-    """
+
+def prepare_provider_code_cache(*, cache_dir: Path | None = None) -> Callable[[], None] | None:
+    """Activate a warm cache or return a callback to start building it later."""
+    _, warm = _activate_provider_code_cache(cache_dir, defer_build=True)
+    return warm
+
+
+def _activate_provider_code_cache(
+    cache_dir: Path | None, *, defer_build: bool
+) -> tuple[bool, Callable[[], None] | None]:
     if sys.platform != "win32" or os.getenv("ASTER_PROVIDER_CODE_CACHE", "").lower() in {
         "0",
         "false",
         "off",
     }:
-        return False
+        return False, None
     if any(name in sys.modules for name in _PACKAGES):
-        return False
+        return False, None
     try:
         roots, identity = _installed_sources()
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
@@ -246,20 +273,27 @@ def activate_provider_code_cache(*, cache_dir: Path | None = None) -> bool:
         archive = cache_dir / (key + ".zip")
         metadata = cache_dir / (key + ".json")
         if not _valid_cache(archive, metadata, identity):
+            if defer_build:
+
+                def warm() -> None:
+                    try:
+                        Thread(
+                            target=_warm_provider_code_cache,
+                            args=(archive, metadata, roots, identity),
+                            name="aster-provider-code-cache",
+                            daemon=True,
+                        ).start()
+                    except RuntimeError as error:
+                        logger.debug("Could not start the provider code cache build: %s", error)
+
+                return False, warm
             _build_cache(archive, metadata, roots, identity)
         if not any(
             isinstance(finder, _CodeFinder) and finder.archive == archive
             for finder in sys.meta_path
         ):
             sys.meta_path.insert(0, _CodeFinder(archive, roots))
-        return True
-    except (
-        OSError,
-        ValueError,
-        ImportError,
-        RuntimeError,
-        SyntaxError,
-        zipfile.BadZipFile,
-    ) as error:
+        return True, None
+    except _CACHE_ERRORS as error:
         logger.debug("Using ordinary provider imports because code caching failed: %s", error)
-        return False
+        return False, None
