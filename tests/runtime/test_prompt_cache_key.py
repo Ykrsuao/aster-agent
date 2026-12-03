@@ -9,6 +9,7 @@ from aster.storage.sqlite import SQLiteStorageManager
 from aster.strategies import PredictStrategy
 from aster.strategies.base import GenerationStrategy
 from aster.unifiedllm import FakeLLMClient, LLMResponse
+from aster.unifiedllm.limits import ContextLimits
 
 
 def _response() -> LLMResponse:
@@ -25,6 +26,20 @@ class _ExplicitCacheKeyStrategy(GenerationStrategy):
     async def execute(self, runtime, call):
         response, _ = await runtime.generate(prompt_cache_key=call.kwargs["cache_key"])
         return response.content
+
+
+class _ConfiglessFakeLLM(FakeLLMClient):
+    def __init__(self):
+        super().__init__()
+        del self.config
+        self.dispatched_kwargs = []
+
+    def get_context_limits(self, overrides=None, *, fallback_reserve=0):
+        return ContextLimits(None, fallback_reserve, True)
+
+    async def acall(self, messages, tools=None, output_model=None, **kwargs):
+        self.dispatched_kwargs.append(kwargs)
+        return _response()
 
 
 @pytest.mark.asyncio
@@ -164,6 +179,28 @@ async def test_default_key_is_shared_between_request_paths():
     assert await agent.summarize("input") == "ok"
 
     assert llm.calls[0].kwargs["prompt_cache_key"] == llm.calls[1].kwargs["prompt_cache_key"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("middleware", [False, True])
+async def test_default_key_supports_client_without_config(middleware):
+    llm = _ConfiglessFakeLLM()
+
+    class Summarizer(Agent, llm=llm):
+        @strategy(PredictStrategy())
+        async def summarize(self, text: str) -> str:
+            """Summarize the document."""
+            ...
+
+    agent = Summarizer()
+    if middleware:
+        agent.event_manager.intercept("llm_call", _passthrough)
+
+    await agent.summarize("input")
+
+    key = llm.dispatched_kwargs[0]["prompt_cache_key"]
+    assert 0 < len(key) <= 64
+    assert key.isascii()
 
 
 @pytest.mark.asyncio

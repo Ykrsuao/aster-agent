@@ -56,7 +56,7 @@ class TestUnparseableCommands:
         )
         # The caller is an agent that can correct itself only if it is told why.
         if os.name == "nt":
-            assert "missing the terminator" in stderr
+            assert "IncompleteParseException" in stderr
         else:
             assert "unexpected EOF" in stderr or "syntax error" in stderr
 

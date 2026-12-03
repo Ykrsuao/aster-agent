@@ -92,6 +92,25 @@ class TestRegistration:
         registry.register("custom.tool", skill)
         assert "custom.tool" in registry.discovered()
 
+    @pytest.mark.parametrize("has_previous", [False, True])
+    def test_failed_attach_restores_agent_binding(self, registry, agent, has_previous):
+        previous = FakeSkill()
+        if has_previous:
+            registry.register("custom.tool", previous)
+        replacement = FakeSkill()
+        with (
+            patch.object(replacement, "attach", side_effect=RuntimeError("attach failed")),
+            pytest.raises(RuntimeError, match="attach failed"),
+        ):
+            registry.register("custom.tool", replacement)
+
+        if has_previous:
+            assert agent.tool is registry["custom.tool"] is previous
+            assert previous._agent is agent
+        else:
+            assert not hasattr(agent, "tool")
+            assert registry.loaded() == []
+
     def test_unregister_withdraws_owned_tool_and_refreshes_commands(self, registry, agent):
         tool = object()
         agent._command_registry = MagicMock()

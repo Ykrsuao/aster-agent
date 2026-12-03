@@ -179,8 +179,8 @@ async def _run_summary_agent(case, client, monkeypatch, *, mock_usage=None):
             started.set()
             await release.wait()
         if not is_fork and parent_request is None:
-            # Keep params live so the blocking fork sees dispatch's cache key.
-            parent_request = (list(ctx.messages), ctx.params, ctx.runtime)
+            # Dispatch compacts this list in place and fills the cache key before sending.
+            parent_request = (ctx.messages, ctx.params, ctx.runtime)
         before = [(tag, event.id) for tag, event in agent.event_manager.items()]
         result = await nxt(ctx)
         if is_fork:

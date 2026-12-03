@@ -293,7 +293,8 @@ async def test_text_only_retry_preserves_response_and_uses_python_cell():
         if "## Python cell state" in str(message.get("content", ""))
     ]
     assert state_indices
-    assert all(i > boundary for i in state_indices)
+    assert any(i < boundary for i in state_indices)
+    assert boundary == len(llm.request_messages) - 1
 
 
 @pytest.mark.asyncio

@@ -1210,7 +1210,7 @@ class ActorRuntime:
                     )
                     ctx.params.setdefault(
                         "prompt_cache_key",
-                        llm_client.config.get(
+                        getattr(llm_client, "config", {}).get(
                             "prompt_cache_key",
                             _derive_prompt_cache_key(
                                 getattr(self.agent, "_prompt_cache_id", self.agent._agent_id),
@@ -1321,7 +1321,7 @@ class ActorRuntime:
                 )
                 _kwargs.setdefault(
                     "prompt_cache_key",
-                    llm_client.config.get(
+                    getattr(llm_client, "config", {}).get(
                         "prompt_cache_key",
                         _derive_prompt_cache_key(
                             getattr(self.agent, "_prompt_cache_id", self.agent._agent_id),

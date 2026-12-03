@@ -5,12 +5,13 @@
 import sys
 import textwrap
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from aster.skill import Skill, TextSkill
-from aster.skill_registry import SkillRegistry
+from aster.skill_registry import SkillPackageConflictError, SkillRegistry
 
 
 class FakeSkill(Skill):
@@ -237,7 +238,109 @@ class TestDiscoverSkillsDirs:
 
 
 class TestDiscoverLibs:
-    def test_agents_load_local_objects_from_different_library_dirs(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_cancelled_shutdown_releases_package_modules(self, tmp_path, monkeypatch):
+        import asyncio
+
+        for root in (tmp_path / "first", tmp_path / "second"):
+            package = root / "cancelled_close_workflow"
+            package.mkdir(parents=True)
+            (package / "pyproject.toml").write_text('[project]\nname = "cancelled-close"\n')
+            (package / "__init__.py").write_text(
+                "from aster.skill import Skill\nclass WorkflowSkill(Skill):\n    pass\n"
+            )
+        first = SkillRegistry(_FakeAgent())
+        replacement = SkillRegistry(_FakeAgent())
+        first.discover_libs(tmp_path / "first")
+        started = asyncio.Event()
+
+        async def detach():
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(first["local.cancelled_close_workflow"], "detach", detach)
+        task = asyncio.create_task(first.aclose())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert "cancelled_close_workflow" not in sys.modules
+            replacement.discover_libs(tmp_path / "second")
+            assert replacement.loaded() == ["local.cancelled_close_workflow"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await first.aclose()
+            await replacement.aclose()
+
+    @pytest.mark.parametrize("failure", ["reserved-attr", "attach"])
+    @pytest.mark.parametrize("existing_owner", [False, True])
+    def test_failed_registration_restores_modules_and_package_ownership(
+        self, tmp_path, monkeypatch, failure, existing_owner
+    ):
+        def write_library(root: Path) -> Path:
+            lib_dir = root / "workflow-lib"
+            package = lib_dir / "src" / "failed_register_workflow"
+            package.mkdir(parents=True)
+            (lib_dir / "pyproject.toml").write_text(
+                '[project.entry-points."aster.skills"]\n'
+                '"test.workflow" = "failed_register_workflow:WorkflowSkill"\n'
+            )
+            (package / "__init__.py").write_text(
+                "from aster.skill import Skill\n"
+                "from .helper import VALUE\n"
+                "class WorkflowSkill(Skill):\n"
+                "    value = VALUE\n"
+                "    def attach(self, agent):\n"
+                "        if getattr(agent, 'reject_attach', False):\n"
+                "            raise RuntimeError('attach failed')\n"
+                "        super().attach(agent)\n"
+            )
+            (package / "helper.py").write_text(f"VALUE = {root.name!r}\n")
+            return lib_dir
+
+        first_root = tmp_path / "first"
+        second_root = tmp_path / "second"
+        lib_dir = write_library(first_root)
+        write_library(second_root)
+        for name in ("failed_register_workflow", "failed_register_workflow.helper"):
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        owner = SkillRegistry(_FakeAgent())
+        rejected_agent = _FakeAgent()
+        rejected_agent.reject_attach = failure == "attach"
+        rejected = SkillRegistry(rejected_agent)
+        replacement = SkillRegistry(_FakeAgent())
+        try:
+            if existing_owner:
+                owner.discover_libs(first_root)
+            previous = {
+                name: sys.modules[name]
+                for name in ("failed_register_workflow", "failed_register_workflow.helper")
+            }
+            if failure == "reserved-attr":
+                (lib_dir / "pyproject.toml").write_text(
+                    '[project.entry-points."aster.skills"]\n'
+                    '"test.runtime" = "failed_register_workflow:WorkflowSkill"\n'
+                )
+
+            rejected.discover_libs(first_root)
+
+            assert rejected.loaded() == []
+            assert all(sys.modules[name] is module for name, module in previous.items())
+            if existing_owner:
+                assert owner["test.workflow"].value == "first"
+                with pytest.raises(SkillPackageConflictError):
+                    replacement.discover_libs(second_root)
+                owner.close()
+            replacement.discover_libs(second_root)
+            assert replacement["test.workflow"].value == "second"
+        finally:
+            owner.close()
+            rejected.close()
+            replacement.close()
+
+    def test_conflicting_package_names_from_different_library_dirs_are_rejected(self, tmp_path):
         def write_library(root: Path, value: str) -> Path:
             lib_dir = root / "workflow-lib"
             package = lib_dir / "src" / "shared_workflow"
@@ -260,27 +363,38 @@ class TestDiscoverLibs:
         second = SkillRegistry(_FakeAgent())
         try:
             first.discover_libs(first_root)
-            second.discover_libs(second_root)
+            with pytest.raises(SkillPackageConflictError, match="shared_workflow"):
+                second.discover_libs(second_root)
 
             assert first["test.workflow"].value == "first"
-            assert second["test.workflow"].value == "second"
-            assert first["test.workflow"] is not second["test.workflow"]
+            assert second.loaded() == []
         finally:
             first.close()
             second.close()
 
-    def test_same_library_dir_creates_distinct_agent_local_objects(self, tmp_path):
+    @pytest.mark.parametrize("export", ["WorkflowSkill", "skill"])
+    @pytest.mark.parametrize("helper", ["helper", "helpers.helper"])
+    def test_same_library_dir_creates_distinct_agent_local_objects(self, tmp_path, export, helper):
         lib_dir = tmp_path / "workflow-lib"
         package = lib_dir / "src" / "reference_workflow"
         package.mkdir(parents=True)
         (lib_dir / "pyproject.toml").write_text(
             '[project]\nname = "workflow"\n\n'
             '[project.entry-points."aster.skills"]\n'
-            '"test.workflow" = "reference_workflow:WorkflowSkill"\n'
+            f'"test.workflow" = "reference_workflow:{export}"\n'
         )
         (package / "__init__.py").write_text(
-            "from aster.skill import Skill\n\nclass WorkflowSkill(Skill):\n    value = 'shared'\n"
+            "from aster.skill import Skill\n\n"
+            "class WorkflowSkill(Skill):\n"
+            "    value = 'shared'\n"
+            "    def lazy_value(self):\n"
+            f"        from .{helper} import VALUE\n"
+            "        return VALUE\n"
+            "skill = WorkflowSkill()\n"
         )
+        helper_path = package.joinpath(*helper.split(".")).with_suffix(".py")
+        helper_path.parent.mkdir(exist_ok=True)
+        helper_path.write_text("VALUE = 'helper'\n")
         first = SkillRegistry(_FakeAgent())
         second = SkillRegistry(_FakeAgent())
         try:
@@ -288,11 +402,47 @@ class TestDiscoverLibs:
             second.discover_libs(tmp_path)
 
             assert first["test.workflow"] is not second["test.workflow"]
+            assert "reference_workflow" in sys.modules
+            assert second["test.workflow"].lazy_value() == "helper"
             first.close()
+            assert "reference_workflow" in sys.modules
             assert second["test.workflow"].value == "shared"
+            assert second["test.workflow"].lazy_value() == "helper"
         finally:
             first.close()
             second.close()
+        assert not any(
+            name == "reference_workflow" or name.startswith("reference_workflow.")
+            for name in sys.modules
+        )
+
+    def test_last_close_restores_previous_modules_and_preserves_replacements(
+        self, registry, tmp_path, monkeypatch
+    ):
+        package = tmp_path / "restore_workflow"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            "from aster.skill import Skill\n"
+            "from . import replaced\n"
+            "class WorkflowSkill(Skill):\n    pass\n"
+        )
+        (package / "replaced.py").write_text("VALUE = 'loaded'\n")
+        previous = ModuleType("restore_workflow")
+        previous_helper = ModuleType("restore_workflow.previous_helper")
+        replacement = ModuleType("restore_workflow.replaced")
+        monkeypatch.setitem(sys.modules, "restore_workflow", previous)
+        monkeypatch.setitem(sys.modules, "restore_workflow.previous_helper", previous_helper)
+        monkeypatch.setitem(
+            sys.modules, "restore_workflow.replaced", ModuleType(replacement.__name__)
+        )
+
+        registry._import_lib(package, "restore_workflow")
+        sys.modules["restore_workflow.replaced"] = replacement
+        registry.close()
+
+        assert sys.modules["restore_workflow"] is previous
+        assert sys.modules["restore_workflow.previous_helper"] is previous_helper
+        assert sys.modules["restore_workflow.replaced"] is replacement
 
     @pytest.mark.asyncio
     async def test_each_agent_reloads_its_own_package_object(self, tmp_path):
@@ -517,6 +667,62 @@ class TestDeterministicLoadOrder:
 
 
 class TestReload:
+    @pytest.mark.asyncio
+    async def test_cancelled_reload_cannot_reclaim_package_after_close(self, tmp_path, monkeypatch):
+        import asyncio
+        import threading
+
+        for root in (tmp_path / "first", tmp_path / "second"):
+            lib_dir = root / "workflow-lib"
+            package = lib_dir / "src" / "cancelled_reload_workflow"
+            package.mkdir(parents=True)
+            (lib_dir / "pyproject.toml").write_text(
+                '[project.entry-points."aster.skills"]\n'
+                '"test.workflow" = "cancelled_reload_workflow:WorkflowSkill"\n'
+            )
+            (package / "__init__.py").write_text(
+                "from aster.skill import Skill\nclass WorkflowSkill(Skill):\n"
+                f"    value = {root.name!r}\n"
+            )
+        first = SkillRegistry(_FakeAgent())
+        replacement = SkillRegistry(_FakeAgent())
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        original_import = first._import_lib
+
+        def delayed_import(*args, **kwargs):
+            started.set()
+            try:
+                assert release.wait(10)
+                return original_import(*args, **kwargs)
+            finally:
+                finished.set()
+
+        first.discover_libs(tmp_path / "first")
+        monkeypatch.setattr(first, "_import_lib", delayed_import)
+        task = asyncio.create_task(first.reload("test.workflow"))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await first.aclose()
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 10)
+
+            assert "cancelled_reload_workflow" not in sys.modules
+            replacement.discover_libs(tmp_path / "second")
+            assert replacement["test.workflow"].value == "second"
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if started.is_set():
+                assert await asyncio.to_thread(finished.wait, 10)
+            await first.aclose()
+            await replacement.aclose()
+
     @pytest.mark.asyncio
     async def test_each_agent_reloads_its_own_text_skill(self, tmp_path):
         skill_dir = tmp_path / "demo"

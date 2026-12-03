@@ -70,6 +70,7 @@ from aster.errors import GenerationError
 from aster.paths import get_user_dir
 from aster.runtime.sandbox.config import SandboxConfig
 from aster.runtime.sandbox.errors import SandboxError
+from aster.skill_registry import SkillPackageConflictError
 from aster.slash_dispatch import CoercionError
 from aster.strategies.codeact import (
     MAX_ITERATIONS_MESSAGE,
@@ -971,7 +972,9 @@ class CodingACPAdapter:
             with phase("session_model_metadata"):
                 await llm.refresh_model_info()
             with phase("session_agent"):
-                agent = CodingAgent(
+                # Retain the owner so failed skill discovery can be closed asynchronously.
+                agent = CodingAgent.__new__(CodingAgent)
+                agent.__init__(
                     llm=llm,
                     cwd=root,
                     storage=handle.storage,
@@ -1054,10 +1057,10 @@ class CodingACPAdapter:
                 raise RequestError.invalid_request(
                     {"sessionId": handle.id, "reason": "Session is already loaded"}
                 ) from None
-        except BaseException:
+        except BaseException as exc:
             if value is not None:
                 await value.close()
-            elif agent is not None:
+            elif agent is not None and hasattr(agent, "skills"):
                 if mcp is not None:
                     await mcp.close()
                 if commands is not None:
@@ -1065,6 +1068,8 @@ class CodingACPAdapter:
                 await agent.close()
             else:
                 await llm.aclose()
+            if isinstance(exc, SkillPackageConflictError):
+                raise RequestError.invalid_request({"reason": str(exc)}) from exc
             raise
 
     async def _get_runtime(self, session_id: str) -> SessionRuntime[_ACPSession]:

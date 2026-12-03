@@ -25,6 +25,21 @@ ENTRY_POINT_GROUP = "aster.skills"
 _PACKAGE_IMPORT_LOCK = threading.RLock()
 
 
+class SkillPackageConflictError(ImportError):
+    """A live skill package name is already owned by another checkout."""
+
+
+@dataclass
+class _PackageImport:
+    path: Path
+    refs: int
+    modules: dict[str, Any]
+    previous_modules: dict[str, Any]
+
+
+_PACKAGE_IMPORTS: dict[str, _PackageImport] = {}
+
+
 @dataclass(frozen=True)
 class _SkillSource:
     """Recipe for constructing a fresh skill object for one agent."""
@@ -218,6 +233,8 @@ class SkillRegistry(Skill):
         self._load_order: list[str] = []  # deterministic dependency-safe teardown order
         self._sources: dict[str, _SkillSource] = {}
         self._python_modules: dict[str, Any] = {}  # local synthetic name → imported module
+        self._package_modules: set[str] = set()
+        self._closed = False
         self._load_generation = 0
         self._discover()
         super().__init__()
@@ -286,15 +303,15 @@ class SkillRegistry(Skill):
             if reg_name in self._loaded:
                 continue
             try:
-                skill = self._import_lib(lib_dir, lib_name, target)
+                skill = self._import_lib(lib_dir, lib_name, target, register_as=reg_name)
                 if skill is not None:
-                    skill._source_dir = lib_dir
-                    self.register(reg_name, skill)
                     self._sources[reg_name] = _SkillSource(
                         "package",
                         lib_dir.resolve(),
                         target=target or lib_name,
                     )
+            except SkillPackageConflictError:
+                raise
             except Exception:
                 logger.warning("Library %s skipped", lib_name, exc_info=True)
 
@@ -327,18 +344,26 @@ class SkillRegistry(Skill):
         lib_name: str,
         target: str | None = None,
         previous_module_state: dict[str, Any] | None = None,
+        *,
+        register_as: str | None = None,
     ) -> "Skill | None":
-        """Freshly import a library package and construct one local Skill object.
-
-        Existing agents keep their old class and module objects through normal
-        Python references. ``sys.modules`` is only refreshed so this load sees
-        current source; it is not treated as ASTER-owned lifecycle state.
-        """
+        """Import a library package and construct one local Skill object."""
         module_name, _, attr_path = (target or lib_name).partition(":")
         top_package = module_name.split(".", 1)[0]
         search_paths = _package_search_paths(lib_dir, top_package)
         prefix = top_package + "."
         with _PACKAGE_IMPORT_LOCK:
+            if self._closed:
+                raise RuntimeError("Cannot import a skill into a closed registry")
+            source_path = lib_dir.resolve()
+            package_state = _PACKAGE_IMPORTS.get(top_package)
+            if package_state is not None and package_state.path != source_path:
+                raise SkillPackageConflictError(
+                    f"Package {top_package!r} is already active from {package_state.path}; "
+                    f"cannot load it from {source_path}. Launch a separate ACP server "
+                    "for this workspace."
+                )
+
             previous_modules = {
                 key: module
                 for key, module in sys.modules.items()
@@ -353,30 +378,60 @@ class SkillRegistry(Skill):
             importlib.invalidate_caches()
             try:
                 module = importlib.import_module(module_name)
-
-                if attr_path:
-                    value: Any = module
-                    for part in attr_path.split("."):
-                        value = getattr(value, part)
-                    if isinstance(value, Skill):
-                        return value
-                    if inspect.isclass(value) and issubclass(value, Skill):
-                        return value()
-                    raise TypeError(f"Library {lib_name!r} target {target!r} is not a Skill")
-
-                skill = skill_from_module(
-                    module,
-                    module_name,
-                    source=f"Library {lib_name!r}",
-                )
-                if skill is None:
-                    raise TypeError(f"Library {lib_name!r} does not export a Skill")
-                return skill
-            except Exception:
+                skill = self._skill_from_lib(module, module_name, lib_name, attr_path, target)
+                if register_as is not None:
+                    skill._source_dir = lib_dir
+                    self.register(register_as, skill)
+            except BaseException:
                 self._restore_package_modules(sys.modules, top_package, previous_modules)
                 raise
             finally:
                 sys.path[:] = original_path
+            imported_modules = {
+                key: value
+                for key, value in sys.modules.items()
+                if key == top_package or key.startswith(prefix)
+            }
+            if package_state is None:
+                _PACKAGE_IMPORTS[top_package] = _PackageImport(
+                    source_path,
+                    1,
+                    imported_modules,
+                    previous_modules,
+                )
+            else:
+                package_state.modules = imported_modules
+                if top_package not in self._package_modules:
+                    package_state.refs += 1
+            self._package_modules.add(top_package)
+            return skill
+
+    @staticmethod
+    def _skill_from_lib(
+        module: Any,
+        module_name: str,
+        lib_name: str,
+        attr_path: str,
+        target: str | None,
+    ) -> "Skill":
+        if attr_path:
+            value: Any = module
+            for part in attr_path.split("."):
+                value = getattr(value, part)
+            if isinstance(value, Skill):
+                return value
+            if inspect.isclass(value) and issubclass(value, Skill):
+                return value()
+            raise TypeError(f"Library {lib_name!r} target {target!r} is not a Skill")
+
+        skill = skill_from_module(
+            module,
+            module_name,
+            source=f"Library {lib_name!r}",
+        )
+        if skill is None:
+            raise TypeError(f"Library {lib_name!r} does not export a Skill")
+        return skill
 
     def discover_skills_dirs(self, dirs: "list[Path]") -> None:
         """Scan skill roots for packaged libraries, TextSkills, and Python skills.
@@ -658,14 +713,23 @@ class SkillRegistry(Skill):
             raise ValueError(f"Cannot register skill {name!r} as agent attr {attr!r}: {conflict}")
         if hasattr(self._agent, attr) and attr not in set(self._attr_map.values()):
             logger.warning("Skill %s overwrites existing agent attr '%s'", name, attr)
+        missing = object()
+        previous = getattr(self._agent, attr, missing)
         setattr(self._agent, attr, skill)
-        if hasattr(skill, "attach"):
-            existing_agent = getattr(skill, "_agent", None)
-            if existing_agent is not None and existing_agent is not self._agent:
-                if hasattr(skill, "detach"):
-                    skill.detach()
-            if existing_agent is not self._agent:
-                skill.attach(self._agent)
+        try:
+            if hasattr(skill, "attach"):
+                existing_agent = getattr(skill, "_agent", None)
+                if existing_agent is not None and existing_agent is not self._agent:
+                    if hasattr(skill, "detach"):
+                        skill.detach()
+                if existing_agent is not self._agent:
+                    skill.attach(self._agent)
+        except BaseException:
+            if previous is missing:
+                delattr(self._agent, attr)
+            else:
+                setattr(self._agent, attr, previous)
+            raise
         newly_loaded = name not in self._loaded
         self._loaded.add(name)
         self._attr_map[name] = attr
@@ -1008,6 +1072,10 @@ class SkillRegistry(Skill):
         result = await self._install_reloaded_instance(name, attr, new_skill)
         if not result.startswith("Reloaded "):
             self._restore_package_modules(sys.modules, top_package, previous_modules)
+            with _PACKAGE_IMPORT_LOCK:
+                package_state = _PACKAGE_IMPORTS.get(top_package)
+                if package_state is not None:
+                    package_state.modules = previous_modules
         return result
 
     async def _detach_old_for_reload(self, attr: str) -> tuple[Any, bool]:
@@ -1137,6 +1205,37 @@ class SkillRegistry(Skill):
             for key in [key for key in modules if key == top_pkg or key.startswith(prefix)]:
                 del modules[key]
             modules.update(previous)
+
+    def _release_package_modules(self) -> None:
+        with _PACKAGE_IMPORT_LOCK:
+            for top_package in self._package_modules:
+                state = _PACKAGE_IMPORTS[top_package]
+                state.refs -= 1
+                if state.refs:
+                    continue
+                prefix = top_package + "."
+                owned_names = []
+                for name, module in tuple(sys.modules.items()):
+                    if name != top_package and not name.startswith(prefix):
+                        continue
+                    if name in state.modules:
+                        owned = module is state.modules[name]
+                    else:
+                        # Submodules can be imported lazily after discovery.
+                        path = getattr(module, "__file__", None)
+                        paths = (path,) if path is not None else getattr(module, "__path__", ())
+                        owned = any(
+                            Path(path).resolve().is_relative_to(state.path) for path in paths
+                        )
+                    if owned:
+                        owned_names.append(name)
+                # Namespace paths can need their parent module while resolving.
+                for name in owned_names:
+                    sys.modules.pop(name)
+                for name, module in state.previous_modules.items():
+                    sys.modules.setdefault(name, module)
+                _PACKAGE_IMPORTS.pop(top_package, None)
+            self._package_modules.clear()
 
     async def _reload_single_module(self, name: str, attr: str, skill: Any, mod_name: str) -> str:
         """Reload only the skill's own leaf module via ``importlib.reload``.
@@ -1282,6 +1381,8 @@ class SkillRegistry(Skill):
 
     async def aclose(self) -> None:
         """Detach this agent's skills and release its synthetic Python modules."""
+        with _PACKAGE_IMPORT_LOCK:
+            self._closed = True
         detach_order: list[str] = []
         visited: set[str] = set()
 
@@ -1300,39 +1401,44 @@ class SkillRegistry(Skill):
         for name in reversed(self._load_order):
             visit(name)
 
-        for name in detach_order:
-            attr = self._attr_map.get(name)
-            skill = getattr(self._agent, attr, None) if attr is not None else None
-            if name in self._activated:
-                self._unregister_context_block(name)
-            if skill is not None and hasattr(skill, "detach"):
-                try:
-                    result = skill.detach()
-                    if inspect.isawaitable(result):
-                        await result
-                except Exception:
-                    logger.warning("Failed to detach skill %s during shutdown", name, exc_info=True)
-            if attr is not None and getattr(self._agent, attr, None) is skill:
-                try:
-                    delattr(self._agent, attr)
-                except AttributeError:
-                    pass
-        self._loaded.clear()
-        self._activated.clear()
-        self._attr_map.clear()
-        self._load_order.clear()
-        self._sources.clear()
+        try:
+            for name in detach_order:
+                attr = self._attr_map.get(name)
+                skill = getattr(self._agent, attr, None) if attr is not None else None
+                if name in self._activated:
+                    self._unregister_context_block(name)
+                if skill is not None and hasattr(skill, "detach"):
+                    try:
+                        result = skill.detach()
+                        if inspect.isawaitable(result):
+                            await result
+                    except Exception:
+                        logger.warning(
+                            "Failed to detach skill %s during shutdown", name, exc_info=True
+                        )
+                if attr is not None and getattr(self._agent, attr, None) is skill:
+                    try:
+                        delattr(self._agent, attr)
+                    except AttributeError:
+                        pass
+        finally:
+            self._loaded.clear()
+            self._activated.clear()
+            self._attr_map.clear()
+            self._load_order.clear()
+            self._sources.clear()
 
-        for module_name, module in tuple(self._python_modules.items()):
-            if sys.modules.get(module_name) is module:
-                sys.modules.pop(module_name, None)
-        self._python_modules.clear()
+            for module_name, module in tuple(self._python_modules.items()):
+                if sys.modules.get(module_name) is module:
+                    sys.modules.pop(module_name, None)
+            self._python_modules.clear()
+            self._release_package_modules()
 
-        if self.context_block and hasattr(self._agent, "context_manager"):
-            key, _ = self.context_block
-            cm = self._agent.context_manager
-            if key in cm and not cm.is_protected(key):
-                cm.pop(key, None)
+            if self.context_block and hasattr(self._agent, "context_manager"):
+                key, _ = self.context_block
+                cm = self._agent.context_manager
+                if key in cm and not cm.is_protected(key):
+                    cm.pop(key, None)
 
     def close(self) -> None:
         """Synchronous shutdown helper for registries outside an event loop."""

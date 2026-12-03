@@ -97,7 +97,7 @@ while ($null -ne ($line = $commandReader.ReadLine())) {
         } elseif ($nativeExitCode) { $rc = $nativeExitCode }
         elseif ($userShell.HadErrors) { $rc = 1 }
     } catch {
-        [Console]::Error.WriteLine($_.ToString())
+        [Console]::Error.WriteLine("[$($_.FullyQualifiedErrorId)] $($_.ToString())")
         $rc = 1
     } finally {
         [void][AsterInputHandle]::SetStdHandle(-10, $originalInput)

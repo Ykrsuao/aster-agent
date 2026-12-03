@@ -36,7 +36,9 @@ from aster_cli.tools.repo_tools import RepoTools
 from aster_cli.tools.workspace_files import WorkspaceFiles
 
 with hidden:
+    import asyncio
     import json
+    import logging
     import os
 
     from aster._platform import is_native_windows
@@ -47,6 +49,8 @@ with hidden:
     from aster.task_budget import TaskBudget, restore_task_budget
 
     _CONTEXT_USAGE_EXPR = "self.context_stats.format_usage() if self.context_stats else ''"
+    _INITIALIZATION_CLEANUPS: set[asyncio.Task[None]] = set()
+    logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from aster.unifiedllm import UnifiedLLM
@@ -114,6 +118,7 @@ class CodingAgent(InteractiveAgent):
     _verification_state: Annotated[VerificationState, hidden]
     _action_journal: Annotated[Any, hidden, nosnapshot]
     _task_budget: Annotated[TaskBudget | None, hidden, nosnapshot]
+    _initialization_cleanup: Annotated[asyncio.Task[None] | None, hidden, nosnapshot]
 
     def __init__(
         self,
@@ -148,55 +153,76 @@ class CodingAgent(InteractiveAgent):
         self.recovery = RecoveryTools()
         self.todo = TodoManager()
         self.skills = SkillRegistry(self)
-        self.skills.register("aster.shell", self.shell)
-        self.skills.register("aster.repo", self.repo)
-        self.skills.register("aster.todo", self.todo)
-        # Hosts serving several workspaces must supply each workspace's library directory.
-        self.libs = SkillWriting(self, path=libs_dir or get_project_dir("libs"))
+        self._initialization_cleanup = None
+        try:
+            self.skills.register("aster.shell", self.shell)
+            self.skills.register("aster.repo", self.repo)
+            self.skills.register("aster.todo", self.todo)
+            # Hosts serving several workspaces must supply each workspace's library directory.
+            self.libs = SkillWriting(self, path=libs_dir or get_project_dir("libs"))
 
-        self.skills.register("aster.libwriting", self.libs)
-        self.skills.activate(["aster.shell", "aster.repo", "aster.todo", "aster.libwriting"])
-        # All host tools must be registered before saved libraries attach to them.
-        # Libraries are imported, so an untrusted workspace's are left alone.
-        if workspace_trust.allows_project_dir(Path(self.libs._path).parent):
-            self.skills.discover_libs(self.libs._path)
-        self.skills.activate(["local.*"])
-        # Installed ``aster.skills`` entry points are part of the shared host
-        # surface. Load them so hosts can expose ``@slash_command`` methods,
-        # but leave them inactive until the user opts in with ``/skills``.
-        # Memory is host-configured because its scope, store and owner are
-        # session-specific; loading its default entry point would attach it
-        # even when the host has memory disabled.
-        loaded = set(self.skills.loaded())
-        installed = []
-        for name in self.skills.discovered():
-            attr_name = name.rsplit(".", 1)[-1].replace("-", "_")
-            if name == "aster.memory" or name in loaded or hasattr(self, attr_name):
-                continue
-            installed.append(name)
-        if installed:
-            self.skills.load(installed)
-        if skills_dirs:
-            self.skills.discover_skills_dirs(skills_dirs)
+            self.skills.register("aster.libwriting", self.libs)
+            self.skills.activate(["aster.shell", "aster.repo", "aster.todo", "aster.libwriting"])
+            # All host tools must be registered before saved libraries attach to them.
+            # Libraries are imported, so an untrusted workspace's are left alone.
+            if workspace_trust.allows_project_dir(Path(self.libs._path).parent):
+                self.skills.discover_libs(self.libs._path)
+            self.skills.activate(["local.*"])
+            # Installed ``aster.skills`` entry points are part of the shared host
+            # surface. Load them so hosts can expose ``@slash_command`` methods,
+            # but leave them inactive until the user opts in with ``/skills``.
+            # Memory is host-configured because its scope, store and owner are
+            # session-specific; loading its default entry point would attach it
+            # even when the host has memory disabled.
+            loaded = set(self.skills.loaded())
+            installed = []
+            for name in self.skills.discovered():
+                attr_name = name.rsplit(".", 1)[-1].replace("-", "_")
+                if name == "aster.memory" or name in loaded or hasattr(self, attr_name):
+                    continue
+                installed.append(name)
+            if installed:
+                self.skills.load(installed)
+            if skills_dirs:
+                self.skills.discover_skills_dirs(skills_dirs)
 
-        self.context["python_tools"] = Context(
-            doc(RepoTools, ActivityShellTools, WorkspaceFiles),
-            prefix=True,
-        )
-        self.refresh_host_context()
-        self.context["todo_status"] = Context(expr="self.todo.status()")
-        self.context["recovery_status"] = Context(expr="self.recovery.status()")
-        self.context["execution_policy"] = Context(
-            expr="self._execution_control.instructions() if self._execution_control else ''"
-        )
-        self.context["context_usage"] = Context(expr=_CONTEXT_USAGE_EXPR)
-        instructions = render_agent_instructions(self.cwd)
-        if instructions:
-            self.context["repository_instructions"] = Context(instructions, prefix=True)
-        spec(self, "context", hidden=False)
-        spec(self, "events", hidden=False)
+            self.context["python_tools"] = Context(
+                doc(RepoTools, ActivityShellTools, WorkspaceFiles),
+                prefix=True,
+            )
+            self.refresh_host_context()
+            self.context["todo_status"] = Context(expr="self.todo.status()")
+            self.context["recovery_status"] = Context(expr="self.recovery.status()")
+            self.context["execution_policy"] = Context(
+                expr="self._execution_control.instructions() if self._execution_control else ''"
+            )
+            self.context["context_usage"] = Context(expr=_CONTEXT_USAGE_EXPR)
+            instructions = render_agent_instructions(self.cwd)
+            if instructions:
+                self.context["repository_instructions"] = Context(instructions, prefix=True)
+            spec(self, "context", hidden=False)
+            spec(self, "events", hidden=False)
 
-        install_summarizer(summarization or SummarizationConfig(), self)
+            install_summarizer(summarization or SummarizationConfig(), self)
+        except BaseException:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                asyncio.run(self._close_after_initialization_failure())
+            else:
+                cleanup = loop.create_task(self._close_after_initialization_failure())
+                self._initialization_cleanup = cleanup
+                # The failed constructor never returns an owner to retain this task.
+                _INITIALIZATION_CLEANUPS.add(cleanup)
+                cleanup.add_done_callback(_INITIALIZATION_CLEANUPS.discard)
+            raise
+
+    @no_trace
+    async def _close_after_initialization_failure(self) -> None:
+        try:
+            await self.close()
+        except BaseException:
+            logger.exception("Failed to close coding agent after initialization failure")
 
     @hidden
     @no_trace
@@ -358,11 +384,17 @@ class CodingAgent(InteractiveAgent):
 
     @hidden
     async def close(self) -> None:
+        cleanup = self._initialization_cleanup
+        if cleanup is not None and cleanup is not asyncio.current_task():
+            await asyncio.shield(cleanup)
+            return
         shell = self.shell
         try:
-            await self.aclose()
-            await self.skills.aclose()
-            self.context.pop("text_skill_catalog", None)
+            try:
+                await self.aclose()
+            finally:
+                await self.skills.aclose()
+                self.context.pop("text_skill_catalog", None)
         finally:
             try:
                 if self._project_memory is not None:

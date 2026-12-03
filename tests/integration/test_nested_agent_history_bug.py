@@ -170,12 +170,19 @@ class TestNestedAgentHistoryBug:
 
         inner_prefix = from_outer_call(inner_prompt)
         outer_suffix = from_outer_call(outer_followup_prompt)
-        # Dynamic context is deliberately a recomputed trailing suffix, so
-        # compare only the stable history before it.
-        assert inner_prefix[-1]["role"] == "user"
-        assert inner_prefix[-1]["content"].startswith("<context>")
-        assert inner_prefix[-2] == CacheBoundary()
-        inner_prefix = inner_prefix[:-2]
+
+        # Unchanged dynamic context is omitted; changed context follows the boundary.
+        def stable_prefix(messages):
+            messages = list(messages)
+            if messages and isinstance(messages[-1], dict):
+                if messages[-1].get("content", "").startswith("<context>"):
+                    messages.pop()
+            if messages and isinstance(messages[-1], CacheBoundary):
+                messages.pop()
+            return messages
+
+        inner_prefix = stable_prefix(inner_prefix)
+        outer_suffix = stable_prefix(outer_suffix)
         assert outer_suffix[: len(inner_prefix)] == inner_prefix
 
         receipt = next(

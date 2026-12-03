@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared coding-agent construction and repository instructions."""
 
+import asyncio
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aster_cli.coding import (
@@ -13,6 +16,7 @@ from aster_cli.coding import (
 )
 
 from aster.skill import Skill, get_slash_commands, slash_command
+from aster.skill_registry import SkillPackageConflictError
 from aster.unifiedllm import FakeLLMClient
 
 
@@ -177,30 +181,108 @@ async def test_saved_library_commands_use_each_workspace_after_reopening(tmp_pat
             "    def workspace(self):\n"
             f"        return {root.name!r}\n"
         )
-    agents = []
-    try:
-        for root in (*roots, roots[0]):
-            agent = CodingAgent(llm=FakeLLMClient(), cwd=root, libs_dir=root / ".aster" / "libs")
-            agents.append(agent)
-            commands = CodingSlashCommandRegistry(agent)
-            try:
-                assert "local.saved_workflow" in agent.skills.activated()
-                assert (await commands.invoke("saved-workflow", "")).value == root.name
-            finally:
-                commands.close()
-        await agents[-1].close()
-        reopened = CodingAgent(
-            llm=FakeLLMClient(), cwd=roots[0], libs_dir=roots[0] / ".aster" / "libs"
-        )
-        agents[-1] = reopened
-        commands = CodingSlashCommandRegistry(reopened)
+    for root in (*roots, roots[0]):
+        agent = CodingAgent(llm=FakeLLMClient(), cwd=root, libs_dir=root / ".aster" / "libs")
+        commands = CodingSlashCommandRegistry(agent)
         try:
-            assert (await commands.invoke("saved-workflow", "")).value == "first"
+            assert "local.saved_workflow" in agent.skills.activated()
+            assert (await commands.invoke("saved-workflow", "")).value == root.name
         finally:
             commands.close()
-    finally:
-        for agent in agents:
             await agent.close()
+
+
+@pytest.fixture
+def conflicting_library_checkouts(tmp_path):
+    roots = [tmp_path / name for name in ("owner", "failed", "retry")]
+    for root, packages in zip(
+        roots,
+        [("ctor_conflict",), ("ctor_extra", "ctor_conflict"), ("ctor_extra",)],
+        strict=True,
+    ):
+        for package_name in packages:
+            directory = "aaa-extra" if package_name == "ctor_extra" else "bbb-conflict"
+            checkout = root / "libs" / directory
+            package = checkout / "src" / package_name
+            package.mkdir(parents=True)
+            (checkout / "pyproject.toml").write_text(
+                '[project.entry-points."aster.skills"]\n'
+                f'"test.{package_name}" = "{package_name}:WorkflowSkill"\n'
+            )
+            (package / "__init__.py").write_text(
+                "import asyncio\n"
+                "from aster.skill import Skill\n"
+                "class WorkflowSkill(Skill):\n"
+                "    async def detach(self):\n"
+                "        await asyncio.sleep(0)\n"
+                "        from .helper import VALUE\n"
+                "        (self._source_dir / 'detached').write_text(VALUE)\n"
+                "        super().detach()\n"
+            )
+            (package / "helper.py").write_text("VALUE = 'closed'\n")
+    return [{"cwd": root, "libs_dir": root / "libs"} for root in roots]
+
+
+@pytest.fixture(params=[None, "runtime", "client"])
+def failed_constructor_client(request, monkeypatch):
+    llm = FakeLLMClient()
+    closed = asyncio.Event()
+    original_close = CodingAgent._close_after_initialization_failure
+
+    async def close_runtime(agent):
+        if request.param == "runtime":
+            agent.event_manager.aclose = AsyncMock(side_effect=RuntimeError("runtime close failed"))
+        await original_close(agent)
+
+    async def close_client():
+        closed.set()
+        if request.param == "client":
+            raise RuntimeError("client close failed")
+
+    monkeypatch.setattr(CodingAgent, "_close_after_initialization_failure", close_runtime)
+    llm.aclose = AsyncMock(side_effect=close_client)
+    return llm, closed, request.param is not None
+
+
+def test_failed_constructor_releases_packages_without_event_loop(
+    conflicting_library_checkouts, failed_constructor_client, caplog
+):
+    owner_args, failed_args, retry_args = conflicting_library_checkouts
+    owner = CodingAgent(llm=FakeLLMClient(), **owner_args)
+    failed_llm, _, cleanup_fails = failed_constructor_client
+    try:
+        with pytest.raises(SkillPackageConflictError, match="ctor_conflict"):
+            CodingAgent(llm=failed_llm, **failed_args)
+        failed_llm.aclose.assert_awaited_once()
+        if cleanup_fails:
+            assert "Failed to close coding agent after initialization failure" in caplog.text
+        assert (failed_args["libs_dir"] / "aaa-extra" / "detached").read_text() == "closed"
+        assert "ctor_extra" not in sys.modules
+        retry = CodingAgent(llm=FakeLLMClient(), **retry_args)
+        asyncio.run(retry.close())
+    finally:
+        asyncio.run(owner.close())
+
+
+async def test_failed_constructor_awaits_detach_before_releasing_packages(
+    conflicting_library_checkouts, failed_constructor_client, caplog
+):
+    owner_args, failed_args, retry_args = conflicting_library_checkouts
+    owner = CodingAgent(llm=FakeLLMClient(), **owner_args)
+    failed_llm, closed, cleanup_fails = failed_constructor_client
+    try:
+        with pytest.raises(SkillPackageConflictError, match="ctor_conflict"):
+            CodingAgent(llm=failed_llm, **failed_args)
+        await asyncio.wait_for(closed.wait(), timeout=5)
+        failed_llm.aclose.assert_awaited_once()
+        if cleanup_fails:
+            assert "Failed to close coding agent after initialization failure" in caplog.text
+        assert (failed_args["libs_dir"] / "aaa-extra" / "detached").read_text() == "closed"
+        assert "ctor_extra" not in sys.modules
+        retry = CodingAgent(llm=FakeLLMClient(), **retry_args)
+        await retry.close()
+    finally:
+        await owner.close()
 
 
 async def test_saved_library_cannot_claim_the_library_writer(tmp_path):

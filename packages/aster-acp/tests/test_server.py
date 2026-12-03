@@ -1979,16 +1979,6 @@ async def test_adapter_routes_distinct_workspace_commands_to_their_sessions(tmp_
     await adapter.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Needs the external-package lifecycle work (SkillPackageConflictError, "
-        "package release on last close) from dev/acp-on-foundation's bed5493. That "
-        "commit rewrites skill_registry.py along a different line than the version "
-        "merged in #127, so it is deferred to its own PR. Remove this marker when it "
-        "lands — strict=True makes an unexpected pass fail here."
-    ),
-)
 async def test_adapter_rejects_conflicting_packaged_skills_without_contamination(
     tmp_path, monkeypatch
 ):
@@ -2037,16 +2027,50 @@ async def test_adapter_rejects_conflicting_packaged_skills_without_contamination
     await adapter.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Needs the external-package lifecycle work (SkillPackageConflictError, "
-        "package release on last close) from dev/acp-on-foundation's bed5493. That "
-        "commit rewrites skill_registry.py along a different line than the version "
-        "merged in #127, so it is deferred to its own PR. Remove this marker when it "
-        "lands — strict=True makes an unexpected pass fail here."
-    ),
-)
+async def test_failed_session_releases_packages_loaded_before_conflict(tmp_path, monkeypatch):
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    _write_packaged_command_skill(alpha, "from-alpha")
+    _write_packaged_command_skill(beta, "from-beta")
+    checkout = beta / "external-skills" / "aaa-extra"
+    package = checkout / "src" / "acp_partial_skill"
+    package.mkdir(parents=True)
+    (checkout / "pyproject.toml").write_text(
+        '[project.entry-points."aster.skills"]\n"test.extra" = "acp_partial_skill:ExtraSkill"\n'
+    )
+    (package / "__init__.py").write_text(
+        "from aster.skill import Skill\nclass ExtraSkill(Skill):\n    pass\n"
+    )
+    monkeypatch.delenv("ASTER_SETTINGS", raising=False)
+    adapter = CodingACPAdapter(_completed_llm)
+    adapter.on_connect(_RecordingClient())  # type: ignore[arg-type]
+
+    alpha_session = await adapter.new_session(str(alpha))
+    with pytest.raises(RequestError):
+        await adapter.new_session(str(beta))
+    assert "acp_partial_skill" not in sys.modules
+
+    await adapter.close_session(alpha_session.session_id)
+    beta_session = await adapter.new_session(str(beta))
+    await adapter.close_session(beta_session.session_id)
+    assert "acp_partial_skill" not in sys.modules
+    await adapter.close()
+
+
+async def test_early_agent_construction_failure_closes_llm(tmp_path):
+    llm = _completed_llm()
+    adapter = CodingACPAdapter(lambda: llm)
+    adapter.on_connect(_RecordingClient())  # type: ignore[arg-type]
+    with (
+        patch.object(llm, "aclose", new_callable=AsyncMock) as close_llm,
+        patch("aster_acp.server.CodingAgent.__init__", side_effect=RuntimeError("init failed")),
+        pytest.raises(RuntimeError, match="init failed"),
+    ):
+        await adapter.new_session(str(tmp_path))
+    close_llm.assert_awaited_once()
+    await adapter.close()
+
+
 @pytest.mark.parametrize("first_to_close", [0, 1])
 async def test_same_checkout_stays_live_until_last_acp_session_closes(
     tmp_path, monkeypatch, first_to_close
