@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Known dependency regressions must not impose a ceiling on future fixes."""
+"""Required SDK behavior sets a version floor without capping future fixes."""
 
 import tomllib
 from pathlib import Path
@@ -12,21 +12,17 @@ from packaging.requirements import Requirement
 @pytest.mark.parametrize(
     "version,allowed",
     [
-        ("1.105.7", True),
-        ("1.106.0.dev1", True),
-        ("1.106.0.dev2", False),
-        ("1.106.0", False),
-        ("1.108.1", False),
-        ("1.109.0rc1", True),
-        # Future patch/minor releases stay eligible even within affected branches.
-        ("1.106.8", True),
-        ("1.108.2", True),
-        ("1.109.0", True),
+        ("1.109.1", False),
+        ("1.112.1", False),
+        ("1.112.2rc1", False),
+        ("1.112.2", True),
+        ("1.112.3", True),
+        ("1.113.0", True),
         ("2.0.0", True),
     ],
 )
-def test_litellm_excludes_known_regression_and_allows_future_fixes(version, allowed):
-    """Exclude measured regressions without placing a ceiling on future fixes."""
+def test_litellm_requires_current_sdk_behavior_and_allows_future_fixes(version, allowed):
+    """External installs need the same SDK behavior as the locked workspace."""
     with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)
     requirements = [Requirement(value) for value in project["project"]["dependencies"]]

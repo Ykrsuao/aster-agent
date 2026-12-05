@@ -199,6 +199,7 @@ async def test_stream_with_unknown_price_does_not_borrow_response_model_price(
 @pytest.mark.parametrize(
     ("provider_usage", "reported_input", "reported_output", "expected_cost"),
     [
+        (None, None, None, None),
         ({}, None, None, None),
         ({"prompt_tokens": 321}, 321, None, None),
         ({"completion_tokens": 67}, None, 67, None),
@@ -214,7 +215,11 @@ async def test_stream_cost_never_prices_builder_fallback_counts(
     monkeypatch.setitem(globals(), "USAGE", provider_usage)
 
     def respond(request):
-        return httpx.Response(200, text=_sse(True), headers={"content-type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            text=_sse(provider_usage is not None),
+            headers={"content-type": "text/event-stream"},
+        )
 
     monkeypatch.setattr(litellm, "in_memory_llm_clients_cache", LLMClientCache())
     transport = httpx.MockTransport(respond)
@@ -227,7 +232,7 @@ async def test_stream_cost_never_prices_builder_fallback_counts(
         api_key="synthetic",
         retry_config=RetryConfig(max_retries=0),
         stream=True,
-        stream_options={"include_usage": True},
+        stream_options={"include_usage": provider_usage is not None},
     )
     try:
         with observe_stream(lambda *_: None):

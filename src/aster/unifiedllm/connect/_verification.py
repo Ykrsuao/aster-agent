@@ -187,7 +187,8 @@ def effective_config_snapshot(entry: dict, check: str = "routing") -> dict:
 
     Call ``configure_entry`` first so Connect's default reply limit, context
     window and reasoning replay settings are filled in. Raises ValueError if
-    the entry holds an API key value, a client object or non-JSON values.
+    the entry holds an API key value, a client object, non-JSON values or
+    invalid provider parameters.
     """
     if entry.get("api_key") is not None or entry.get("client") is not None:
         raise ValueError("Verification requires a credential declaration and no client object")
@@ -210,12 +211,27 @@ def effective_config_snapshot(entry: dict, check: str = "routing") -> dict:
         # The registry builds CompletionClient/ResponsesClient (LiteLLM), not
         # DirectSDKClient, whatever the entry's "transport" label says. For
         # OpenAI/Azure and the Responses API, LiteLLM merges extra_body into
-        # the top level of the request last, so do the same here; Anthropic
-        # keeps it nested. Other providers have not been verified, so their
-        # extra_body is kept nested as written.
+        # the top level of the request last, so do the same here. Unverified
+        # providers keep extra_body nested as written.
         if entry.get("client_type") == "responses" or _provider(entry) in {"openai", "azure"}:
             extra = params.pop("extra_body", {}) or {}
             params.update(extra)
+        elif _provider(entry) == "anthropic":
+            from aster.unifiedllm._litellm import AnthropicError, litellm
+
+            # Match LiteLLM's native parameter filtering and merge precedence.
+            extra = params.pop("extra_body", {}) or {}
+            try:
+                params.update(
+                    litellm.AnthropicConfig().transform_extra_body(
+                        extra,
+                        params,
+                        entry.get("model_name", ""),
+                        {"drop_params": entry.get("drop_params", True)},
+                    )
+                )
+            except AnthropicError as exc:
+                raise ValueError(str(exc)) from exc
     snapshot = {
         "version": 1,
         "model": entry.get("model_name"),

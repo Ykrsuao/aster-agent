@@ -1921,6 +1921,9 @@ def _complete_stream_usage(
         ) + corrected.get("completion_tokens", provider_usage.completion_tokens or 0)
     # LiteLLM may stamp its own estimate onto usage.cost. Retain the original
     # upstream amount, including zero, before deciding whether billing is known.
+    if not any(getattr(chunk, "usage", None) is not None for chunk in chunks):
+        # A builder can mistake its hidden fallback usage for an upstream quote.
+        hidden["upstream_usage_cost"] = None
     if "upstream_usage_cost" in hidden:
         corrected["cost"] = hidden["upstream_usage_cost"]
     result.usage = provider_usage.model_copy(update=corrected)

@@ -542,3 +542,78 @@ the differing first-call cache reporting makes the session-wide GPT rate
 unknown.
 
 [Per-request diagnostics](casa-origin-gpt-6.1-sol-coding-implicit-20261202.jsonl)
+
+### December 5, 2026 LiteLLM upgrade comparison
+
+Question: does upgrading LiteLLM from 1.109.1 to 1.112.2 reduce cache reuse
+on the official DeepSeek endpoint? The user requested the upgrade and follow-up
+testing after the earlier offline investigation.
+
+Before and after the upgrade, `casa_wire_probe.py` sent four sequential,
+non-streaming requests through the configured `deepseek-flash` alias to
+`https://api.deepseek.com/chat/completions`. Each version used its own fresh
+synthetic reference and cache/session key, one shared client, a 256-token output
+limit, 60-second timeout and no retries. The repeated reference stayed fixed
+within each run; only the question's request number changed. No registry or
+credential configuration was changed.
+
+```powershell
+uv run --no-sync python experiments/prompt_cache/casa_wire_probe.py --live --model deepseek-flash --endpoint https://api.deepseek.com
+```
+
+This command sends four paid provider requests and requires authorization
+before additional runs. The December 5 comparison made eight requests in total,
+all HTTP 200, with 33,424 input tokens and 1,111 output tokens. Every response
+returned the synthetic calibration code, and Aster's input/cache counters
+matched the provider's raw counters exactly.
+
+| LiteLLM | First request cached/input | Each of requests 2–4 cached/input | Warm cache share | All four cached/input |
+| --- | ---: | ---: | ---: | ---: |
+| 1.109.1 | 0 / 4,174 | 3,968 / 4,174 | 95.06% | 11,904 / 16,696 |
+| 1.112.2 | 0 / 4,182 | 3,968 / 4,182 | 94.88% | 11,904 / 16,728 |
+
+Both versions reused exactly 3,968 tokens on every warm request. The small
+percentage difference reflects the eight-token input-size difference between
+the independently randomized fixtures. This short non-streaming test did not
+reproduce the reported cache decline; it does not establish the hit rate of
+the complete streaming coding workflow or identify the original root cause.
+
+The upgraded environment also passed the existing offline 36-case SDK probe,
+covering streaming, reasoning, tool replay, native/OpenAI routes, and both
+usage-chunk layouts. Its 72 outgoing request bodies matched the earlier
+1.109.1 baseline exactly. Synthetic usage values are not live hit-rate evidence.
+
+The first wider regression run exposed two issues after the upgrade:
+an absent provider usage block let a local streaming cost estimate appear
+known, and native Anthropic `extra_body` merging no longer matched Connect's
+configuration snapshot. Aster now discards the former estimate's upstream
+cost attribution and uses the pinned SDK's native admission hook for the latter.
+The upgraded CLI Connect selection passed 1,645 tests with 34 skips.
+The sequential core/tracing/cache selection passed 4,090 tests with two
+skips and 53 deselections. An earlier run overlapping other tests encountered
+one broker timing failure; the isolated module and final sequential selection
+passed without broker changes. Ruff lint/format, `uv lock --check`,
+`uv pip check` and the manifest/lockfile/installed-version consistency check
+also passed.
+
+The snapshot now calls the pinned SDK directly, without legacy-version
+detection or fallback. After removing that branch and its test, the focused
+configuration-verification and observed-stream-usage selection passed 110 tests
+with LiteLLM 1.112.2; Ruff lint/format and `git diff --check` also passed.
+
+A review follow-up raised the published LiteLLM dependency floor to 1.112.2
+and converted native Anthropic parameter validation errors to `ValueError`,
+so invalid configuration edits invalidate prior verification. The Connect,
+usage, dependency, lazy-import and CLI baseline/save regression selection
+passed 1,257 tests with two skips; lint, format and lockfile checks also passed.
+
+```powershell
+uv run --no-sync pytest tests/unifiedllm tests/tracing tests/runtime/test_prompt_cache_key.py tests/context_blocks packages/aster-cli/tests/test_cache_workflow_experiment.py -q
+uv run --no-sync pytest packages/aster-cli/tests -k connect -q
+uv run --no-sync pytest tests/unifiedllm/connect/test_connect_current_verification.py tests/unifiedllm/test_observed_stream_usage.py -q
+```
+
+Evidence: [old per-request counters](litellm-1.109.1-20261205.jsonl),
+[new per-request counters](litellm-1.112.2-20261205.jsonl), and
+[numeric summary](litellm-upgrade-20261205.json). Logs contain counters and
+request IDs, without credentials or prompt contents.

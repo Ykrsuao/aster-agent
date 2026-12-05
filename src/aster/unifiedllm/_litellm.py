@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import litellm
+from litellm.llms.anthropic.common_utils import AnthropicError as AnthropicError
 
 from aster.unifiedllm.unifiedllm import _is_anthropic_model
 

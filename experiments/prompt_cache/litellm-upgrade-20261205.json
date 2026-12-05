@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-05",
+  "model": "deepseek-flash",
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "max_output_tokens_per_call": 256,
+  "retries": 0,
+  "versions": {
+    "1.109.1": {
+      "calls": 4,
+      "input_tokens": 16696,
+      "output_tokens": 483,
+      "cached_tokens": 11904,
+      "warm_input_tokens": 12522,
+      "warm_cached_tokens": 11904,
+      "warm_cache_ratio": 0.9506468615237182,
+      "aster_matches_provider": true
+    },
+    "1.112.2": {
+      "calls": 4,
+      "input_tokens": 16728,
+      "output_tokens": 628,
+      "cached_tokens": 11904,
+      "warm_input_tokens": 12546,
+      "warm_cached_tokens": 11904,
+      "warm_cache_ratio": 0.9488283118125299,
+      "aster_matches_provider": true
+    }
+  },
+  "validation": {
+    "core_tracing_cache": {
+      "passed": 4090,
+      "skipped": 2,
+      "deselected": 53
+    },
+    "cli_connect": {
+      "passed": 1645,
+      "skipped": 34,
+      "deselected": 856
+    },
+    "old_version_focused": {
+      "version": "1.109.1",
+      "passed": 179
+    },
+    "offline_sdk": {
+      "cases": 36,
+      "requests": 72,
+      "matches_old_request_bodies": true
+    },
+    "ruff_lint": true,
+    "ruff_format": true,
+    "lockfile_check": true,
+    "installed_dependencies_compatible": true
+  }
+}

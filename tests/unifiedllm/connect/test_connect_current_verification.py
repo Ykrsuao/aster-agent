@@ -452,14 +452,9 @@ async def test_factory_backend_extra_body_precedence_matches_actual_http(
     assert len(sent) == 1
     assert snapshot["params"]["temperature"] == sent[0]["temperature"]
     assert snapshot["params"]["top_p"] == sent[0]["top_p"]
-    if style == "anthropic":
-        assert snapshot["params"]["extra_body"] == sent[0]["extra_body"]
-        # Group4's strict observation does not confirm conflicting nested native
-        # controls. We preserve that fail-closed behavior rather than regrade it.
-        assert not connect.routing_allows_save(result.entry, result.entry)
-    else:
-        assert "extra_body" not in snapshot["params"]
-        assert connect.routing_allows_save(result.entry, result.entry)
+    assert "extra_body" not in sent[0]
+    assert "extra_body" not in snapshot["params"]
+    assert connect.routing_allows_save(result.entry, result.entry)
 
 
 def test_snapshot_drop_params_matches_factory_defaults_and_explicit_setting(monkeypatch):
@@ -623,9 +618,25 @@ async def test_unprefixed_openai_model_snapshot_matches_extra_body_dispatch(monk
 
 
 def test_unresolved_provider_snapshot_keeps_extra_body_nested():
-    """Models LiteLLM cannot resolve, and Anthropic, keep extra_body nested as before."""
-    for model in ("anthropic/claude-x", "unknown-local-model"):
-        entry = _openai_unprefixed(0.1) | {"model_name": model}
-        params = connect.effective_config_snapshot(entry)["params"]
-        assert params["extra_body"] == {"temperature": 0.5}
-        assert params["temperature"] == 0.1
+    """Models LiteLLM cannot resolve keep extra_body nested."""
+    entry = _openai_unprefixed(0.1) | {"model_name": "unknown-local-model"}
+    params = connect.effective_config_snapshot(entry)["params"]
+    assert params["extra_body"] == {"temperature": 0.5}
+    assert params["temperature"] == 0.1
+
+
+def test_invalid_anthropic_extra_body_invalidates_verification():
+    entry = plan("anthropic").entry
+    entry["drop_params"] = False
+    record = {"outcome": "accepted"}
+    connect.stamp_verification(record, entry, "routing")
+    entry["provenance"]["probes"]["routing"] = record
+    assert connect.verification_is_current(record, entry)
+
+    entry["extra_body"] = {"stream": False}
+    with pytest.raises(ValueError, match="extra_body can't set stream"):
+        connect.effective_config_snapshot(entry)
+    assert not connect.verification_is_current(record, entry)
+    changed = connect.configure_entry(entry)
+    assert changed["provenance"]["probes"]["routing"]["verification_current"] is False
+    assert not connect.routing_allows_save(changed, changed)
