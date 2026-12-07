@@ -55,6 +55,7 @@ pub struct HitAreas {
 
 #[derive(Clone, Copy)]
 struct Palette {
+    monochrome: bool,
     bg: Color,
     panel: Color,
     fg: Color,
@@ -71,6 +72,7 @@ impl Palette {
     fn new(monochrome: bool) -> Self {
         if monochrome {
             return Self {
+                monochrome,
                 bg: Color::Reset,
                 panel: Color::Reset,
                 fg: Color::Reset,
@@ -84,13 +86,14 @@ impl Palette {
             };
         }
         Self {
-            bg: Color::Rgb(20, 20, 20),
-            panel: Color::Rgb(32, 32, 32),
-            fg: Color::Rgb(225, 225, 225),
-            muted: Color::Rgb(128, 128, 128),
-            faint: Color::Rgb(64, 64, 64),
-            accent: Color::Rgb(200, 200, 200),
-            suggestion: Color::Rgb(177, 185, 249),
+            monochrome,
+            bg: Color::Reset,
+            panel: Color::Reset,
+            fg: Color::Reset,
+            muted: Color::Reset,
+            faint: Color::DarkGray,
+            accent: Color::Reset,
+            suggestion: Color::Rgb(99, 168, 248),
             green: Color::Rgb(147, 186, 133),
             amber: Color::Rgb(220, 186, 115),
             red: Color::Rgb(224, 130, 130),
@@ -100,7 +103,7 @@ impl Palette {
         Style::default().fg(self.fg).bg(self.bg)
     }
     fn muted(self) -> Style {
-        self.text().fg(self.muted)
+        self.text().fg(self.muted).add_modifier(Modifier::DIM)
     }
     fn accent(self) -> Style {
         self.text().fg(self.accent)
@@ -109,7 +112,7 @@ impl Palette {
         self.text().add_modifier(Modifier::BOLD)
     }
     fn selection(self) -> Style {
-        if matches!(self.bg, Color::Reset) {
+        if self.monochrome {
             Style::default().add_modifier(Modifier::REVERSED)
         } else {
             Style::default().fg(self.fg).bg(Color::Rgb(56, 82, 116))
@@ -176,6 +179,22 @@ fn elapsed(seconds: f64) -> String {
             centiseconds / 100 % 60,
             centiseconds % 100
         )
+    }
+}
+
+fn whole_duration(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    if seconds >= 3600 {
+        format!(
+            "{}h {}m {}s",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else if seconds >= 60 {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s")
     }
 }
 
@@ -331,7 +350,7 @@ fn markdown(text: &str, p: Palette) -> Vec<Line<'static>> {
             code: p.text().bg(p.panel),
             added: p.text().fg(p.green).bg(p.panel),
             removed: p.text().fg(p.red).bg(p.panel),
-            syntax: !matches!(p.bg, Color::Reset),
+            syntax: !p.monochrome,
         },
     )
 }
@@ -571,7 +590,7 @@ fn diff_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
                 }
                 _ => return raw(text, p),
             };
-            let background = if p.bg == Color::Reset {
+            let background = if p.monochrome {
                 Color::Reset
             } else {
                 background
@@ -607,14 +626,19 @@ fn diff_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
             new = new_start;
             old_left = old_count;
             new_left = new_count;
+            let digits = old.max(new).to_string().len();
+            let gutter_width = digits.max(4);
+            let marker_column = gutter_width - digits + (digits - 1) / 2;
+            let marker = format!("{}⋯", " ".repeat(marker_column));
             rows.push(Line::styled(
                 format!(
-                    "   ⋯  lines {old} → {new}{}",
+                    "{marker:<label_column$}lines {old} → {new}{}",
                     if label.is_empty() {
                         String::new()
                     } else {
                         format!(" · {label}")
-                    }
+                    },
+                    label_column = gutter_width + 2,
                 ),
                 p.muted(),
             ));
@@ -651,13 +675,13 @@ mod diff_tests {
             text,
             [
                 "src/main.rs",
-                "   ⋯  lines 10 → 10 · function",
+                "  ⋯   lines 10 → 10 · function",
                 "  10 │  keep",
                 "  11 │ -old_title",
                 "  11 │ +new_title",
                 "  12 │ +extra",
                 "  13 │  tail",
-                "   ⋯  lines 30 → 31",
+                "  ⋯   lines 30 → 31",
                 "  30 │ -last",
                 "  31 │ +final"
             ]
@@ -668,6 +692,26 @@ mod diff_tests {
             .spans
             .iter()
             .all(|span| span.style.bg == rows[4].style.bg));
+    }
+
+    #[test]
+    fn hunk_marker_is_centered_over_the_line_numbers_to_the_nearest_column() {
+        for number in [1, 18, 123, 1234, 12345] {
+            let rows = diff_lines(
+                &format!("@@ -{number} +{number} @@\n-before\n+after"),
+                Palette::new(false),
+            );
+            let heading = plain(&rows[0]);
+            let numbered = plain(&rows[1]);
+            let digits = number.to_string();
+            let number_center = 2 * numbered.find(&digits).unwrap() + digits.len();
+            let marker_center = 2 * heading.chars().position(|c| c == '⋯').unwrap() + 1;
+            assert!(
+                marker_center.abs_diff(number_center) <= 1,
+                "{heading}\n{numbered}"
+            );
+            assert_eq!(heading.find("lines"), Some(digits.len().max(4) + 4));
+        }
     }
 
     #[test]
@@ -748,11 +792,7 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
         let start = rows.len();
         match entry {
             Entry::User(text) => {
-                let background = if state.monochrome {
-                    Color::Reset
-                } else {
-                    Color::Rgb(36, 36, 36)
-                };
+                let background = p.bg;
                 let style = if state.monochrome { p.bold() } else { p.text() }.bg(background);
                 let mut first = true;
                 for line in text.lines() {
@@ -760,7 +800,7 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                         &mut rows,
                         Line::styled(line.to_owned(), style),
                         columns,
-                        Span::styled(if first { "❯ " } else { "  " }, p.accent().bg(background)),
+                        Span::styled(if first { "› " } else { "  " }, p.accent().bg(background)),
                         Span::styled("  ", style),
                         None,
                     );
@@ -771,7 +811,7 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                         &mut rows,
                         Line::styled("", style),
                         columns,
-                        Span::styled("❯ ", p.accent().bg(background)),
+                        Span::styled("› ", p.accent().bg(background)),
                         Span::styled("  ", style),
                         None,
                     );
@@ -804,8 +844,15 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                 let cached = &mut cache.assistants[index];
                 if cached.as_ref().is_none_or(|cached| cached.source != *text) {
                     let mut rendered = Vec::new();
-                    for line in markdown(text, p) {
-                        append(&mut rendered, line, columns, None);
+                    for (index, line) in markdown(text, p).into_iter().enumerate() {
+                        append_with_gutter(
+                            &mut rendered,
+                            line,
+                            columns,
+                            Span::styled(if index == 0 { "• " } else { "  " }, p.text()),
+                            Span::styled("  ", p.text()),
+                            None,
+                        );
                     }
                     *cached = Some(CachedAssistant {
                         source: text.clone(),
@@ -813,6 +860,21 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                     });
                 }
                 rows.extend(cached.as_ref().unwrap().rows.iter().cloned());
+            }
+            Entry::TurnComplete { elapsed } => {
+                let duration = if *elapsed < 1.0 {
+                    "<1s".into()
+                } else {
+                    whole_duration(*elapsed)
+                };
+                append_with_gutter(
+                    &mut rows,
+                    Line::styled(format!("Worked for {duration}"), p.muted()),
+                    columns,
+                    Span::raw("  "),
+                    Span::raw("  "),
+                    None,
+                );
             }
             Entry::Notice { text, error } => {
                 for (index, line) in text.lines().enumerate() {
@@ -869,7 +931,7 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                     Line::from(spans),
                     columns,
                     Span::styled(
-                        "◆ ",
+                        "• ",
                         p.text().fg(if tool.status == "completed" {
                             p.muted
                         } else {
@@ -881,13 +943,13 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                 );
                 if tool.expanded {
                     let output_start = rows.len();
-                    for line in tool.content.lines() {
+                    for (line_index, line) in tool.content.lines().enumerate() {
                         append_with_gutter(
                             &mut rows,
                             Line::styled(line.to_owned(), p.muted()),
                             columns,
-                            Span::styled("  │ ", p.muted()),
-                            Span::styled("  │ ", p.muted()),
+                            Span::styled(if line_index == 0 { "  └ " } else { "    " }, p.muted()),
+                            Span::styled("    ", p.muted()),
                             Some(&tool.id),
                         );
                     }
@@ -906,7 +968,7 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                             ),
                             tool: None,
                             entry: None,
-                            gutter: Some(Span::styled("  │ ", p.muted())),
+                            gutter: Some(Span::styled("    ", p.muted())),
                             toggle: Some(index),
                         });
                         rows.extend(tail);
@@ -916,8 +978,8 @@ fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
                             &mut rows,
                             line,
                             columns,
-                            Span::styled("  │ ", p.muted()),
-                            Span::styled("  │ ", p.muted()),
+                            Span::styled("    ", p.muted()),
+                            Span::styled("    ", p.muted()),
                             Some(&tool.id),
                         );
                     }
@@ -1109,9 +1171,9 @@ mod transcript_tests {
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(19, 0)].bg, Color::Rgb(36, 36, 36));
+        assert_eq!(buffer[(19, 0)].bg, Color::Reset);
         assert_eq!(buffer[(19, code_row as u16)].bg, p.panel);
-        assert_eq!(buffer[(0, 0)].symbol(), "❯");
+        assert_eq!(buffer[(0, 0)].symbol(), "›");
     }
 
     #[test]
@@ -1132,7 +1194,7 @@ mod transcript_tests {
         }
         let rows = transcript_rows(&mut state, 80, p);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].gutter.as_ref().unwrap().content, "◆ ");
+        assert_eq!(rows[0].gutter.as_ref().unwrap().content, "• ");
         assert_eq!(rows[0].gutter.as_ref().unwrap().style.fg, Some(p.muted));
         let cancelled: String = rows[1]
             .line
@@ -1183,7 +1245,10 @@ mod transcript_tests {
                 })
                 .collect();
             assert_eq!(plain, ["┌─ literal text", "ordinary words", "└─"]);
-            assert!(rows.iter().all(|row| row.gutter.is_none()));
+            assert!(rows.iter().all(|row| row
+                .gutter
+                .as_ref()
+                .is_some_and(|gutter| matches!(gutter.content.as_ref(), "• " | "  "))));
         }
     }
 
@@ -1264,7 +1329,7 @@ mod transcript_tests {
                         .unwrap();
                     let buffer = terminal.backend().buffer();
                     let heading: String = (0..80).map(|x| buffer[(x, 0)].symbol()).collect();
-                    assert_eq!(heading.trim_end(), format!("◆ {expected}  0.01s"));
+                    assert_eq!(heading.trim_end(), format!("• {expected}  0.01s"));
                     if status == "failed" {
                         assert_eq!(buffer[(0, 0)].fg, p.red);
                     }
@@ -1321,10 +1386,13 @@ fn highlight_range(line: &mut Line<'static>, found: std::ops::Range<usize>, p: P
             if left > 0 {
                 spans.push(Span::styled(span.content[..left].to_owned(), span.style));
             }
-            let style = if p.bg == Color::Reset {
+            let style = if p.monochrome {
                 span.style.add_modifier(Modifier::BOLD | Modifier::REVERSED)
             } else {
-                span.style.fg(p.bg).bg(p.amber).add_modifier(Modifier::BOLD)
+                span.style
+                    .fg(Color::Black)
+                    .bg(p.amber)
+                    .add_modifier(Modifier::BOLD)
             };
             spans.push(Span::styled(span.content[left..right].to_owned(), style));
             if right < span.content.len() {
@@ -1436,111 +1504,23 @@ fn search_preview(text: &str, query: &str, columns: usize) -> String {
     )
 }
 
-const WELCOME_MENU: [(&str, &str, &str); 4] = [
-    ("Resume session", "ctrl+r", "/sessions"),
-    ("Commands", "ctrl+k", "/"),
-    ("Keyboard shortcuts", "ctrl+x", "/help"),
-    ("Quit", "ctrl+q", "/exit"),
-];
-
-const WELCOME_LOGO: [&str; 6] = [
-    "█████╗  ███████╗ ████████╗ ███████╗ ██████╗",
-    "██╔══██╗ ██╔════╝ ╚══██╔══╝ ██╔════╝ ██╔══██╗",
-    "███████║ ███████╗    ██║    █████╗   ██████╔╝",
-    "██╔══██║ ╚════██║    ██║    ██╔══╝   ██╔══██╗",
-    "██║  ██║ ███████║    ██║    ███████╗ ██║  ██║",
-    "╚═╝  ╚═╝ ╚══════╝    ╚═╝    ╚══════╝ ╚═╝  ╚═╝",
-];
-
-fn welcome_menu_columns(columns: u16) -> usize {
-    let minimum = WELCOME_MENU
-        .iter()
-        .map(|(label, key, _)| width(label) + width(key) + 2)
-        .max()
-        .unwrap_or(0);
-    1 + usize::from(usize::from(columns) >= minimum * 2 + 4)
-}
-
-fn welcome(frame: &mut Frame, area: Rect, p: Palette, hits: &mut HitAreas) {
-    // ASTER wordmark; measure the artwork so narrow terminals never crop letters.
-    let logo_width = WELCOME_LOGO
-        .iter()
-        .map(|line| width(line))
-        .max()
-        .unwrap_or(0);
-    let menu_columns = if area.height as usize >= WELCOME_LOGO.len() + WELCOME_MENU.len() {
-        1
-    } else {
-        welcome_menu_columns(area.width)
-    };
-    let menu_width = (area.width.saturating_sub(4) / menu_columns as u16).min(51);
-    if menu_width < 12 || area.height == 0 {
-        return;
-    }
-    let menu_gap = 4 * (menu_columns as u16 - 1);
-    let total_width = menu_width * menu_columns as u16 + menu_gap;
-    let x = area.x + (area.width - total_width) / 2;
-    let menu_rows = WELCOME_MENU.len().div_ceil(menu_columns) as u16;
-    let full_logo = area.width as usize >= logo_width
-        && usize::from(area.height) >= WELCOME_LOGO.len() + usize::from(menu_rows);
-    let logo_height = if full_logo {
-        WELCOME_LOGO.len() as u16
-    } else {
-        1
-    };
-    let menu_height = menu_rows.min(area.height.saturating_sub(logo_height));
-    let gap = area.height.saturating_sub(logo_height + menu_height).min(2);
-    let mut y = area.y + area.height.saturating_sub(logo_height + gap + menu_height) / 3;
-    if full_logo {
-        let logo_x = area.x + (area.width - logo_width as u16) / 2;
-        for line in WELCOME_LOGO {
-            line_at(
-                frame,
-                Rect::new(logo_x, y, logo_width as u16, 1),
-                Line::styled(line, p.muted()).alignment(Alignment::Center),
-            );
-            y += 1;
-        }
-    } else {
-        line_at(
-            frame,
-            Rect::new(x, y, total_width, 1),
-            Line::styled("ASTER", p.muted()).alignment(Alignment::Center),
-        );
-        y += 1;
-    }
-    y += gap;
-    for (index, (label, key, command)) in WELCOME_MENU.into_iter().enumerate() {
-        let row = (index / menu_columns) as u16;
-        if row >= menu_height {
-            break;
-        }
-        let column = (index % menu_columns) as u16;
-        let rect = Rect::new(x + column * (menu_width + menu_gap), y + row, menu_width, 1);
-        let label = fit(
-            label,
-            menu_width.saturating_sub(width(key) as u16 + 2) as usize,
-        );
-        let gap = menu_width as usize - width(&label) - width(key).min(menu_width as usize);
-        line_at(
-            frame,
-            rect,
-            Line::from(vec![
-                Span::styled(label, p.bold()),
-                Span::raw(" ".repeat(gap)),
-                Span::styled(key, p.muted()),
-            ]),
-        );
-        hits.welcome_rows.push((rect, command));
-    }
-    y += menu_height;
-    if y + 3 < area.bottom() {
-        line_at(
-            frame,
-            Rect::new(x, y + 2, total_width, 1),
-            Line::styled("Type a message to start building.", p.muted()),
-        );
-    }
+fn session_header(state: &State, columns: usize, p: Palette) -> Vec<Line<'static>> {
+    let directory = clean(&state.workspace);
+    vec![
+        Line::default(),
+        Line::from(vec![
+            Span::styled(fit("  >_", columns), p.text().fg(p.suggestion)),
+            Span::styled(fit(" Aster", columns.saturating_sub(4)), p.bold()),
+            Span::styled(
+                fit(
+                    &format!(" (v{})", clean(&state.app_version)),
+                    columns.saturating_sub(10),
+                ),
+                p.muted(),
+            ),
+        ]),
+        Line::styled(fit(&format!("     {directory}"), columns), p.muted()),
+    ]
 }
 
 fn sidebar(frame: &mut Frame, area: Rect, state: &State, p: Palette, hits: &mut HitAreas) {
@@ -1659,8 +1639,7 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
         return;
     };
     let screen = frame.area();
-    let margin = if screen.width >= 80 { 4 } else { 1 };
-    let panel_width = screen.width.saturating_sub(margin * 2).min(84);
+    let panel_width = screen.width;
     let columns = panel_width.saturating_sub(4) as usize;
     if columns == 0 {
         return;
@@ -1672,7 +1651,7 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
         .preview
         .as_ref()
         .map(|preview| format!("{}?", preview.summary))
-        .unwrap_or_else(|| fit(&approval.title, columns));
+        .unwrap_or_else(|| "Would you like to run the following code?".into());
     append(
         &mut header,
         Line::styled(title, panel.add_modifier(Modifier::BOLD)),
@@ -1744,7 +1723,7 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
     for (index, option) in approval.options.iter().enumerate() {
         let selected = index == state.selected;
         let style = if selected {
-            panel.fg(p.accent).bg(p.faint).add_modifier(Modifier::BOLD)
+            panel.add_modifier(Modifier::BOLD | Modifier::REVERSED)
         } else {
             panel
         };
@@ -1776,7 +1755,7 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
     append(
         &mut footer,
         Line::styled(
-            format!("↑↓ choose · Enter confirm{toggle} · PgUp/PgDn scroll"),
+            format!("Press enter to confirm or esc to cancel{toggle} · PgUp/PgDn scroll"),
             muted,
         ),
         columns,
@@ -1823,7 +1802,7 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
     }
     let area = Rect::new(
         screen.x + (screen.width - panel_width) / 2,
-        screen.y + (screen.height - panel_height) / 2,
+        screen.bottom() - panel_height,
         panel_width,
         panel_height,
     );
@@ -1843,25 +1822,24 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
         );
     }
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .style(panel)
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(muted.fg(p.faint))
-        .title(Span::styled(
-            if compact {
-                if state.sandbox {
-                    " Python sandbox "
-                } else {
-                    " Native execution "
-                }
+    let block = Block::default().style(panel).title_top(Span::styled(
+        if compact {
+            if state.sandbox {
+                " Python sandbox "
             } else {
-                " Review execution "
-            },
-            panel.add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::styled(" Esc reject ", muted).alignment(Alignment::Right));
-    let content = inset(block.inner(area), 1, 0);
+                " Native execution "
+            }
+        } else {
+            ""
+        },
+        panel.fg(p.amber),
+    ));
+    let content = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(2),
+    );
     frame.render_widget(block, area);
     if content.height == 0 || content.width == 0 {
         return;
@@ -1880,9 +1858,9 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
         .min(content.height.saturating_sub(header_height + 2) as usize)
         as u16;
     let footer_area = Rect::new(
-        content.x,
+        content.x + 2,
         content.bottom() - footer_height,
-        content.width,
+        content.width.saturating_sub(4),
         footer_height,
     );
     render_rows(
@@ -1922,7 +1900,10 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
                 (visible_end - visible_start) as u16,
             );
             if index == state.selected {
-                frame.render_widget(Block::default().style(panel.bg(p.faint)), rect);
+                frame.render_widget(
+                    Block::default().style(panel.add_modifier(Modifier::BOLD | Modifier::REVERSED)),
+                    rect,
+                );
             }
             hits.choice_rows.push((rect, index));
         }
@@ -1946,7 +1927,12 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
     ));
     render_rows(
         frame,
-        Rect::new(content.x, content.y, content.width, header_height),
+        Rect::new(
+            content.x + 2,
+            content.y,
+            content.width.saturating_sub(4),
+            header_height,
+        ),
         &header,
         0,
         &mut Vec::new(),
@@ -1955,7 +1941,12 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
     hits.text_regions.push(text_region(
         state,
         5,
-        Rect::new(content.x, content.y, content.width, header_height),
+        Rect::new(
+            content.x + 2,
+            content.y,
+            content.width.saturating_sub(4),
+            header_height,
+        ),
         &header,
         0,
         0,
@@ -1966,7 +1957,12 @@ fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut
     let viewport = render_detail(
         frame,
         state,
-        Rect::new(content.x, details_y, content.width, details_height),
+        Rect::new(
+            content.x + 2,
+            details_y,
+            content.width.saturating_sub(4),
+            details_height,
+        ),
         details,
         p,
         hits,
@@ -2021,133 +2017,146 @@ fn context_viewport(
     viewport
 }
 
-fn effort_slider(
-    frame: &mut Frame,
-    area: Rect,
-    choices: &[Choice],
-    selected: usize,
-    p: Palette,
-    mut targets: Option<&mut Vec<(Rect, usize)>>,
-) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let panel = p.text().bg(p.panel);
-    let muted = p.muted().bg(p.panel);
-    let Some(choice) = choices.get(selected) else {
-        let mut rows = Vec::new();
-        append(
-            &mut rows,
-            Line::styled(
-                "Effort controls have not been reported for this model.",
-                muted,
-            ),
-            area.width as usize,
-            None,
-        );
-        for (row, line) in rows.into_iter().take(area.height as usize).enumerate() {
-            line_at(
-                frame,
-                Rect::new(area.x, area.y + row as u16, area.width, 1),
-                line.line,
-            );
-        }
-        return;
-    };
-    let label = if choice.value.is_empty() {
-        choice.label.replace("Model default", "auto")
+fn picker_rows(state: &State, choices: &[Choice], columns: usize, p: Palette) -> Vec<Row> {
+    let query = if state.overlay == Some(Overlay::Search) {
+        state.query.trim()
     } else {
-        choice.label.clone()
+        ""
     };
-    line_at(
-        frame,
-        area,
-        Line::styled(fit(&format!("Effort: {label}"), area.width as usize), panel),
-    );
-    if area.height < 2 {
-        return;
-    }
-    let chips: Vec<String> = choices
+    let label_width = choices
         .iter()
         .enumerate()
-        .map(|(index, choice)| {
-            let value = if choice.value.is_empty() {
-                "auto"
-            } else {
-                &choice.label
-            };
-            if index == selected {
-                format!("[{value}]")
-            } else {
-                format!(" {value} ")
-            }
-        })
-        .collect();
-    let available = area.width.saturating_sub(4) as usize;
-    let mut start = 0;
-    let mut used: usize = chips[..=selected].iter().map(|chip| width(chip) + 1).sum();
-    while start < selected && used > available {
-        used = used.saturating_sub(width(&chips[start]) + 1);
-        start += 1;
-    }
-    let mut end = selected + 1;
-    while end < chips.len() && used + width(&chips[end]) < available {
-        used += width(&chips[end]) + 1;
-        end += 1;
-    }
-    let mut spans = vec![Span::styled(if start == 0 { "  " } else { "‹ " }, muted)];
-    let mut column = 2;
-    for (index, chip) in chips.iter().enumerate().take(end).skip(start) {
-        let chip = fit(chip, available.saturating_sub(column - 2));
-        let chip_width = width(&chip) as u16;
-        let style = if index == selected {
-            p.accent().bg(p.faint).add_modifier(Modifier::BOLD)
-        } else {
-            muted
-        };
-        if let Some(targets) = targets.as_mut() {
-            targets.push((
-                Rect::new(area.x + column as u16, area.y + 1, chip_width, 1),
-                index,
-            ));
-        }
-        column += chip_width as usize + 1;
-        spans.push(Span::styled(chip, style));
-        spans.push(Span::styled(" ", muted));
-    }
-    if end < chips.len() {
-        spans.push(Span::styled("›", muted));
-    }
-    line_at(
-        frame,
-        Rect::new(area.x, area.y + 1, area.width, 1),
-        Line::from(spans),
-    );
-    let note = if choices.len() == 1 && choice.detail.contains("unknown") {
-        "Levels unknown for this route"
-    } else if choices.len() == 1 && choice.detail.contains("does not support") {
-        "Effort selection unsupported"
-    } else {
-        "Preview · Enter applies to next requests"
-    };
+        .map(|(index, choice)| width(&format!("{}. {}", index + 1, choice.label)))
+        .max()
+        .unwrap_or(0);
+    let inline = columns >= 60 && label_width <= columns.saturating_sub(2) / 2;
     let mut rows = Vec::new();
-    append(
-        &mut rows,
-        Line::styled(note, muted),
-        area.width as usize,
-        None,
-    );
-    for (row, line) in rows
-        .into_iter()
-        .take(area.height.saturating_sub(2) as usize)
+    for (index, choice) in choices.iter().enumerate() {
+        let start = rows.len();
+        let selected = index == state.selected;
+        let style = if selected {
+            p.bold().add_modifier(Modifier::REVERSED)
+        } else {
+            p.text()
+        };
+        let detail_style = if selected { style } else { p.muted() };
+        let label = format!("{}. {}", index + 1, choice.label);
+        let prefix = Span::styled(if selected { "› " } else { "  " }, style);
+        let detail_width = columns.saturating_sub(if inline { label_width + 5 } else { 6 });
+        let mut detail = Line::styled(
+            if !query.is_empty() {
+                search_preview(&choice.detail, query, detail_width)
+            } else if inline || selected {
+                choice.detail.clone()
+            } else {
+                fit(&choice.detail, detail_width)
+            },
+            detail_style,
+        );
+        if !query.is_empty() {
+            highlight(&mut detail, query, p);
+        }
+        if inline && !choice.detail.is_empty() {
+            let label = fit(&label, label_width);
+            let padding = " ".repeat(label_width.saturating_sub(width(&label)) + 2);
+            let details = wrap(detail, detail_width);
+            for (offset, detail) in details.into_iter().enumerate() {
+                let mut spans = vec![Span::styled(
+                    if offset == 0 {
+                        format!("{label}{padding}")
+                    } else {
+                        " ".repeat(label_width + 2)
+                    },
+                    style,
+                )];
+                spans.extend(detail.spans);
+                append_with_gutter(
+                    &mut rows,
+                    Line::from(spans).style(style),
+                    columns,
+                    if offset == 0 {
+                        prefix.clone()
+                    } else {
+                        Span::styled("  ", style)
+                    },
+                    Span::styled("  ", style),
+                    None,
+                );
+            }
+        } else {
+            append_with_gutter(
+                &mut rows,
+                Line::styled(label, style),
+                columns,
+                prefix,
+                Span::styled("  ", style),
+                None,
+            );
+            if !choice.detail.is_empty() {
+                append_with_gutter(
+                    &mut rows,
+                    detail,
+                    columns,
+                    Span::styled("     ", style),
+                    Span::styled("     ", style),
+                    None,
+                );
+            }
+        }
+        for row in &mut rows[start..] {
+            row.entry = Some(index);
+        }
+    }
+    rows
+}
+
+fn render_picker(
+    frame: &mut Frame,
+    state: &mut State,
+    area: Rect,
+    choices: &[Choice],
+    p: Palette,
+    hits: &mut HitAreas,
+) {
+    let rows = picker_rows(state, choices, area.width as usize, p);
+    let selected_start = rows
+        .iter()
+        .position(|row| row.entry == Some(state.selected))
+        .unwrap_or(0);
+    let selected_end = rows
+        .iter()
+        .rposition(|row| row.entry == Some(state.selected))
+        .map_or(0, |i| i + 1);
+    let start = selected_end
+        .saturating_sub(area.height as usize)
+        .min(selected_start);
+    for (offset, row) in rows
+        .iter()
+        .skip(start)
+        .take(area.height as usize)
         .enumerate()
     {
-        line_at(
-            frame,
-            Rect::new(area.x, area.y + 2 + row as u16, area.width, 1),
-            line.line,
-        );
+        let Some(index) = row.entry else { continue };
+        let rect = Rect::new(area.x, area.y + offset as u16, area.width, 1);
+        if index == state.selected {
+            frame.render_widget(
+                Block::default().style(p.bold().add_modifier(Modifier::REVERSED)),
+                rect,
+            );
+        }
+        if let Some((last, _)) = hits
+            .choice_rows
+            .last_mut()
+            .filter(|(_, previous)| *previous == index)
+        {
+            last.height += 1;
+        } else {
+            hits.choice_rows.push((rect, index));
+        }
     }
+    render_rows(frame, area, &rows, start, &mut Vec::new(), &mut Vec::new());
+    hits.text_regions
+        .push(text_region(state, 4, area, &rows, start, 0, None));
 }
 
 fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas) {
@@ -2156,6 +2165,44 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
     };
     if kind == Overlay::Approval {
         approval_overlay(frame, state, p, hits);
+        return;
+    }
+    if kind == Overlay::Shortcuts {
+        let shortcuts = [
+            ("enter", "send message / steer a running task"),
+            ("tab", "queue a message while working"),
+            ("ctrl+j", "insert a new line"),
+            ("/", "commands"),
+            ("@", "mention a file"),
+            ("esc", "interrupt / press twice to edit previous"),
+            ("ctrl+c", "copy selection / press twice to quit"),
+            ("F1", "all keyboard shortcuts"),
+        ];
+        let height = (shortcuts.len() as u16).min(hits.composer.y);
+        let area = Rect::new(
+            hits.composer.x,
+            hits.composer.y - height,
+            hits.composer.width,
+            height,
+        );
+        frame.render_widget(Clear, area);
+        frame.render_widget(Block::default().style(p.text()), area);
+        for (offset, (key, explanation)) in shortcuts.iter().take(height as usize).enumerate() {
+            line_at(
+                frame,
+                Rect::new(
+                    area.x + 2,
+                    area.y + offset as u16,
+                    area.width.saturating_sub(2),
+                    1,
+                ),
+                Line::from(vec![
+                    Span::styled(format!("{key:10}"), p.text()),
+                    Span::styled(*explanation, p.muted()),
+                ]),
+            );
+        }
+        hits.overlay_area = Some(area);
         return;
     }
     let screen = frame.area();
@@ -2177,7 +2224,20 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
             | Overlay::Sandbox
             | Overlay::Hud
     ) || (kind == Overlay::Skills && state.skills.detail.is_none());
-    let choices = state.choices();
+    let mut choices = state.choices();
+    let current = match kind {
+        Overlay::Models => Some(state.model.as_str()),
+        Overlay::Reasoning => Some(state.runtime["reasoningSelection"].as_str().unwrap_or("")),
+        Overlay::Permissions => Some(state.permission_mode()),
+        Overlay::Modes => Some(state.mode.as_str()),
+        Overlay::Sandbox => state.runtime["executionBackend"].as_str(),
+        _ => None,
+    };
+    for choice in &mut choices {
+        if current == Some(choice.value.as_str()) {
+            choice.label.push_str(" (current)");
+        }
+    }
     if (kind != Overlay::Skills
         || (!state.skills.loading && state.skills.error.is_none() && state.skills.detail.is_none()))
         && (kind != Overlay::Mcp || (!state.mcp.loading && state.mcp.error.is_none()))
@@ -2189,27 +2249,55 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         .is_some_and(crate::attachments::Attachment::is_image);
     let draft_warning = matches!(kind, Overlay::Queue | Overlay::Commands | Overlay::Rewind)
         && !state.editor.lines().join("\n").is_empty();
-    let horizontal_margin = if screen.width >= 80 { 4 } else { 1 };
-    let max_height = screen.height.saturating_sub(if screen.height >= 24 {
+    let show_query = searchable
+        && (!compact || screen.height >= 10 || !state.query.is_empty())
+        && (!compact
+            || !state.query.is_empty()
+            || matches!(
+                kind,
+                Overlay::Sessions
+                    | Overlay::Drafts
+                    | Overlay::Search
+                    | Overlay::Queue
+                    | Overlay::Rewind
+                    | Overlay::Tree
+                    | Overlay::Files
+                    | Overlay::Commands
+                    | Overlay::Skills
+                    | Overlay::Hud
+            ));
+    let horizontal_margin = if compact {
+        0
+    } else if screen.width >= 80 {
+        4
+    } else {
+        1
+    };
+    let max_height = screen.height.saturating_sub(if compact {
+        0
+    } else if screen.height >= 24 {
         4
     } else if screen.height >= 16 {
         2
     } else {
         0
     });
-    let panel_width = screen.width.saturating_sub(horizontal_margin * 2).min(
-        if compact || kind == Overlay::Context {
+    let panel_width = screen
+        .width
+        .saturating_sub(horizontal_margin * 2)
+        .min(if compact {
+            screen.width
+        } else if kind == Overlay::Context {
             84
         } else {
             112
-        },
-    );
+        });
     let metadata_rows = if kind == Overlay::Skills {
         1 + u16::from(state.skills.truncated)
     } else if kind == Overlay::Rewind {
         2
     } else if kind == Overlay::Models && !state.model.is_empty() {
-        4
+        1
     } else if kind == Overlay::Sandbox {
         wrap(
             Line::from(crate::state::PYTHON_SANDBOX_SCOPE),
@@ -2260,15 +2348,16 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
             );
         }
         rows.len().saturating_add(2).min(u16::MAX as usize) as u16
-    } else if kind == Overlay::Reasoning {
-        9
     } else if compact {
-        5 + metadata_rows
+        6 + metadata_rows
+            + 2 * u16::from(show_query)
             + u16::from(draft_warning)
             + if kind == Overlay::Tree {
-                choices.len().clamp(1, 12) as u16
+                choices.len().clamp(4, 18) as u16
             } else {
-                choices.len().clamp(1, 7) as u16 * 2
+                picker_rows(state, &choices, panel_width as usize, p)
+                    .len()
+                    .clamp(4, 18) as u16
             }
     } else {
         max_height
@@ -2276,7 +2365,11 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
     let panel_height = desired_height.max(8).min(max_height);
     let area = Rect::new(
         screen.x + (screen.width - panel_width) / 2,
-        screen.y + (screen.height - panel_height) / 2,
+        if compact {
+            screen.bottom() - panel_height
+        } else {
+            screen.y + (screen.height - panel_height) / 2
+        },
         panel_width,
         panel_height,
     );
@@ -2306,6 +2399,7 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         Overlay::Tools => " Tool inspector ",
         Overlay::Changes => " Changes ",
         Overlay::Help => " Keyboard shortcuts ",
+        Overlay::Shortcuts => unreachable!(),
         Overlay::Diagnostics => " Diagnostics ",
         Overlay::Hud => " HUD settings ",
         Overlay::HudInfo => " HUD metrics and data sources ",
@@ -2316,14 +2410,14 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         Overlay::Tree => " Conversation tree ",
         Overlay::Files => " Attach workspace files ",
         Overlay::Attachments => " Attached context ",
-        Overlay::Models => " Model · /model ",
-        Overlay::Reasoning => " Effort · /effort ",
+        Overlay::Models => " Select Model and Effort ",
+        Overlay::Reasoning => " Select Reasoning Effort ",
         Overlay::Modes => " Session mode ",
         Overlay::Permissions => " Permissions · this session ",
         Overlay::Sandbox => " Python sandbox ",
         Overlay::Approval => " Review execution ",
         Overlay::Tasks => " Task progress ",
-        Overlay::Skills => " Skills · /skills ",
+        Overlay::Skills => " Skills ",
         Overlay::Mcp => " MCP servers · /mcp ",
         Overlay::Rollback => " Choose rollback scope ",
         Overlay::RollbackConfirm => " Review file rollback ",
@@ -2346,13 +2440,22 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
     };
     let block = Block::default()
         .style(panel)
-        .borders(Borders::ALL)
+        .borders(if compact { Borders::NONE } else { Borders::ALL })
         .border_type(BorderType::Rounded)
         .border_style(muted.fg(p.faint))
-        .title(Span::styled(title, panel.add_modifier(Modifier::BOLD)))
+        .title(Span::styled(
+            if compact {
+                String::new()
+            } else {
+                title.clone()
+            },
+            panel.add_modifier(Modifier::BOLD),
+        ))
         .title_bottom(
             Line::styled(
-                if kind == Overlay::Skills && state.skills.detail.is_some() {
+                if compact {
+                    ""
+                } else if kind == Overlay::Skills && state.skills.detail.is_some() {
                     " Esc back "
                 } else if kind == Overlay::Context
                     && state.context_view.is_some()
@@ -2381,9 +2484,37 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
             )
             .alignment(Alignment::Right),
         );
+    let block = if compact {
+        Block::default().style(panel)
+    } else {
+        block
+    };
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut content = inset(inner, 1, 0);
+    let mut content = if compact { inner } else { inset(inner, 1, 0) };
+    if compact {
+        let header = if area.height >= 16 {
+            3
+        } else if area.height >= 10 {
+            2
+        } else {
+            1
+        };
+        line_at(
+            frame,
+            Rect::new(
+                content.x + 2,
+                content.y + u16::from(header == 3),
+                content.width.saturating_sub(4),
+                1,
+            ),
+            Line::styled(title.trim().to_owned(), p.bold()),
+        );
+        let header = header.min(content.height);
+        content.y += header;
+        content.height -= header;
+        content.height = content.height.saturating_sub(u16::from(area.height >= 10));
+    }
     if content.width == 0 || content.height == 0 {
         return;
     }
@@ -2404,9 +2535,9 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
             return;
         }
     }
-    if searchable {
+    if show_query {
         hits.query = Some(Rect::new(content.x, content.y, content.width, 1));
-        let query_width = content.width.saturating_sub(3) as usize;
+        let query_width = content.width.saturating_sub(4) as usize;
         let mut query = state.query.clone();
         if width(&query) > query_width {
             let mut used = 1;
@@ -2467,7 +2598,7 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
                 content.y,
             ));
         }
-        if content.height > 1 {
+        if content.height > 1 && !compact {
             line_at(
                 frame,
                 Rect::new(content.x, content.y + 1, content.width, 1),
@@ -2562,7 +2693,12 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         }
         return;
     }
-    let footer = Rect::new(content.x, content.bottom() - 1, content.width, 1);
+    let footer = Rect::new(
+        content.x + if compact { 2 } else { 0 },
+        content.bottom().saturating_sub(1),
+        content.width.saturating_sub(if compact { 4 } else { 0 }),
+        1,
+    );
     let footer_text = match kind {
         Overlay::Queue => "Enter edit · Del remove · Ctrl+S continue",
         Overlay::Search => "↑↓ choose · Enter jump",
@@ -2607,8 +2743,8 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         }
         Overlay::Models if !state.model.is_empty() => "↑↓ model · ←→ effort · Enter apply",
         Overlay::Models => "↑↓ choose · Enter switch · Esc close",
-        Overlay::Reasoning if content.width < 30 => "←→ · Enter apply",
-        Overlay::Reasoning => "←→ effort · Enter apply to this session",
+        Overlay::Reasoning if content.width < 30 => "↑↓ · enter · esc",
+        Overlay::Reasoning => "Press enter to confirm or esc to cancel",
         Overlay::Modes | Overlay::Permissions | Overlay::Sandbox if content.width < 38 => {
             "↑↓ · Enter apply"
         }
@@ -2618,7 +2754,7 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         Overlay::Approval => "↑↓ choose · Enter confirm · Esc reject · PgDn code",
         Overlay::Tasks => "↑↓ select · Ctrl+X stop job · Ctrl+R refresh",
         Overlay::Skills if state.skills.detail.is_some() => "PgUp/PgDn scroll · Esc back",
-        Overlay::Skills if content.width < 48 => "↑↓ · Enter view · Ctrl+R refresh",
+        Overlay::Skills if content.width < 52 => "↑↓ · Enter view · Ctrl+R refresh",
         Overlay::Skills => "↑↓ choose · Enter view details · Ctrl+R refresh",
         Overlay::Mcp if content.width < 48 => "Ctrl+K retry · Ctrl+R refresh",
         Overlay::Mcp => "↑↓ choose · Ctrl+K retry · Ctrl+R refresh · PgDn scroll",
@@ -2634,6 +2770,7 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         _ => "PgUp/PgDn scroll",
     };
     let count = if searchable
+        && !compact
         && !choices.is_empty()
         && (kind != Overlay::Models || content.width >= 38)
         && (kind != Overlay::Skills || content.width >= 64)
@@ -2663,7 +2800,9 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
             1,
         ));
     }
-    content.height = content.height.saturating_sub(1);
+    content.height = content
+        .height
+        .saturating_sub(if compact && area.height >= 10 { 2 } else { 1 });
     if content.height == 0 {
         return;
     }
@@ -2846,46 +2985,30 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
             content.height -= 1;
         }
     }
-    if kind == Overlay::Reasoning {
-        for label in [
-            format!("Model: {}", clean(&state.model)),
-            format!(
-                "Current: {}",
-                clean(
-                    state.runtime["reasoningLevel"]
-                        .as_str()
-                        .unwrap_or("model default")
-                )
-            ),
-        ] {
-            if content.height <= 2 {
-                break;
-            }
-            line_at(
-                frame,
-                content,
-                Line::styled(fit(&label, content.width as usize), muted),
-            );
-            content.y += 1;
-            content.height -= 1;
-        }
-        effort_slider(
-            frame,
-            content,
-            &choices,
-            state.selected,
-            p,
-            Some(&mut hits.choice_rows),
-        );
-        return;
-    }
     if kind == Overlay::Models && !state.model.is_empty() && content.height >= 4 {
         if let Some(model) = choices.get(state.selected) {
-            let height = 4.min(content.height.saturating_sub(2));
-            let area = Rect::new(content.x, content.bottom() - height, content.width, height);
             let (levels, selected) = state.model_effort_choices(&model.value);
-            effort_slider(frame, area, &levels, selected, p, None);
-            content.height -= height;
+            if let Some(level) = levels.get(selected) {
+                let label = if levels.len() == 1 && level.detail.contains("unknown") {
+                    "Levels unknown".to_owned()
+                } else if levels.len() == 1 && level.detail.contains("does not support") {
+                    "Effort unsupported".to_owned()
+                } else {
+                    format!("Effort: {}", level.label.replace("Model default", "auto"))
+                };
+                let area = Rect::new(
+                    content.x + 2,
+                    content.bottom() - 1,
+                    content.width.saturating_sub(4),
+                    1,
+                );
+                line_at(
+                    frame,
+                    area,
+                    Line::styled(fit(&label, area.width as usize), muted),
+                );
+                content.height = content.height.saturating_sub(2);
+            }
         }
     }
     if kind == Overlay::Attachments {
@@ -3075,7 +3198,7 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         | Overlay::Mcp
         | Overlay::Hud
         | Overlay::Changes
-            if searchable =>
+            if searchable || kind == Overlay::Reasoning =>
         {
             if kind == Overlay::Changes && content.height >= 8 {
                 let label = if state.changes_loading {
@@ -3273,6 +3396,10 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
                 render_rows(frame, content, &rows, 0, &mut Vec::new(), &mut Vec::new());
                 return;
             }
+            if compact && kind != Overlay::Tree {
+                render_picker(frame, state, content, &choices, p, hits);
+                return;
+            }
             let tools = matches!(
                 kind,
                 Overlay::Tools
@@ -3322,8 +3449,14 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
             for (index, choice) in choices.iter().enumerate().skip(start).take(visible) {
                 let y = list_area.y + ((index - start) * stride) as u16;
                 let selected = index == state.selected;
-                let background = if selected { p.faint } else { p.panel };
-                let style = if selected {
+                let background = if selected && !compact {
+                    p.faint
+                } else {
+                    p.panel
+                };
+                let style = if selected && compact {
+                    panel.add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else if selected {
                     panel
                         .fg(p.accent)
                         .bg(background)
@@ -3338,7 +3471,14 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
                     (stride as u16).min(list_area.bottom().saturating_sub(y)),
                 );
                 hits.choice_rows.push((item_rect, index));
-                frame.render_widget(Block::default().style(panel.bg(background)), item_rect);
+                frame.render_widget(
+                    Block::default().style(if selected && compact {
+                        style
+                    } else {
+                        panel.bg(background)
+                    }),
+                    item_rect,
+                );
                 let label = if kind == Overlay::Tree && list_area.width < 30 {
                     state
                         .session_tree
@@ -3904,7 +4044,9 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
         Overlay::Help => {
             let help = [
                 ("WRITING", ""),
-                ("Enter", "Send / queue while working"),
+                ("Enter", "Send / steer the running task when supported"),
+                ("Tab while working", "Queue a message for the next turn"),
+                ("? (empty input)", "Show keyboard shortcuts"),
                 (
                     "Alt+S / /steer",
                     "Correct the running task at its next step",
@@ -3951,7 +4093,7 @@ fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas
                     "Choose Python sandbox for this session",
                 ),
                 ("Alt+T /tasks", "Inspect plan steps and background jobs"),
-                ("Alt+Enter", "Insert a new line"),
+                ("Ctrl+J / Alt+Enter", "Insert a new line"),
                 ("Ctrl+V / right click", "Paste clipboard text or an image"),
                 ("Click in input", "Place the cursor"),
                 ("Drag visible text", "Select text; release to copy"),
@@ -4322,25 +4464,16 @@ fn slash_menu(frame: &mut Frame, state: &State, body: Rect, p: Palette, hits: &m
     for (index, choice) in choices.iter().enumerate() {
         starts.push(lines.len());
         let selected_row = index == selected;
-        let background = if state.monochrome {
-            Color::Reset
-        } else if selected_row {
-            Color::Rgb(70, 70, 70)
-        } else {
-            p.faint
-        };
-        let style = if selected_row && state.monochrome {
+        let style = if selected_row {
             p.text().add_modifier(Modifier::REVERSED)
         } else {
-            p.text().bg(background)
-        };
-        let description = if state.monochrome {
-            Color::Reset
-        } else {
-            Color::Rgb(174, 174, 174)
+            p.text()
         };
         let detail = wrap(
-            Line::styled(choice.detail.clone(), style.fg(description)),
+            Line::styled(
+                choice.detail.clone(),
+                if selected_row { style } else { p.muted() },
+            ),
             detail_width,
         );
         for (row, detail) in detail.into_iter().enumerate() {
@@ -4352,9 +4485,9 @@ fn slash_menu(frame: &mut Frame, state: &State, body: Rect, p: Palette, hits: &m
             let mut spans = vec![
                 Span::styled(
                     if row == 0 && selected_row {
-                        " > "
+                        "› "
                     } else {
-                        "   "
+                        "  "
                     },
                     style,
                 ),
@@ -4375,29 +4508,18 @@ fn slash_menu(frame: &mut Frame, state: &State, body: Rect, p: Palette, hits: &m
             lines.push((Line::from(spans).style(style), index));
         }
     }
-    let visible = lines
-        .len()
-        .min(8)
-        .min(body.height.saturating_sub(2) as usize);
+    let visible = lines.len().min(8).min(body.height as usize);
     let start = starts[selected]
         .saturating_sub(visible / 2)
         .min(lines.len().saturating_sub(visible));
     let area = Rect::new(
         body.x,
-        body.bottom() - visible as u16 - 2,
+        body.bottom() - visible as u16,
         body.width,
-        visible as u16 + 2,
+        visible as u16,
     );
-    frame.render_widget(
-        Block::default()
-            .style(p.text())
-            .borders(Borders::TOP | Borders::BOTTOM)
-            .border_style(p.text().fg(p.faint))
-            .title_top(
-                Line::styled(format!(" {} ", choices.len()), p.muted()).alignment(Alignment::Right),
-            ),
-        area,
-    );
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::default().style(p.text()), area);
     hits.tool_rows.retain(|(rect, _)| !rect.intersects(area));
     hits.detail_rows.retain(|(rect, _)| !rect.intersects(area));
     hits.welcome_rows.retain(|(rect, _)| !rect.intersects(area));
@@ -4407,7 +4529,7 @@ fn slash_menu(frame: &mut Frame, state: &State, body: Rect, p: Palette, hits: &m
         }
     }
     for (offset, (line, index)) in lines.iter().skip(start).take(visible).enumerate() {
-        let rect = Rect::new(area.x, area.y + offset as u16 + 1, area.width, 1);
+        let rect = Rect::new(area.x, area.y + offset as u16, area.width, 1);
         frame.render_widget(Block::default().style(line.style), rect);
         line_at(frame, rect, line.clone());
         hits.slash_rows.push((rect, *index));
@@ -4418,14 +4540,14 @@ fn slash_menu(frame: &mut Frame, state: &State, body: Rect, p: Palette, hits: &m
         for row in 0..visible {
             line_at(
                 frame,
-                Rect::new(area.right() - 1, area.y + row as u16 + 1, 1, 1),
+                Rect::new(area.right() - 1, area.y + row as u16, 1, 1),
                 Line::styled(
                     if (offset..offset + thumb).contains(&row) {
                         "█"
                     } else {
                         "│"
                     },
-                    p.muted().bg(p.faint),
+                    p.muted(),
                 ),
             );
         }
@@ -4474,9 +4596,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     if screen.width < 4 || screen.height < 3 {
         return HitAreas::default();
     }
-    let spacious = screen.height >= 18;
-    let margin = if screen.width >= 60 { 2 } else { 1 };
-    let available = inset(screen, margin, 0);
+    let available = screen;
     let rail_width = if state.show_sidebar && screen.width >= 104 && screen.height >= 20 {
         28
     } else {
@@ -4489,7 +4609,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         available.width.saturating_sub(rail_space),
         available.height,
     );
-    let header_height = u16::from(spacious);
+    let header_height = 0;
     let waiting_messages = showing_waiting_messages(state);
     let queue_height =
         u16::from(!state.preparing() && !state.queued.is_empty() && screen.height >= 12);
@@ -4505,11 +4625,14 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
                 || jobs.is_some_and(|items| !items.is_empty())),
     );
     let activity_height = u16::from(
-        screen.height >= 12
+        screen.height >= 8
             && ((state.hud.config.layout == crate::hud::Layout::Expanded
                 || (state.busy() && (!state.preparing() || !state.queued.is_empty())))
                 || state.phase == Phase::Failed
-                || (!state.preparing() && state.last_elapsed.is_some())
+                || (!state.queued.is_empty() && queue_height == 0)
+                || (state.hud.config.layout != crate::hud::Layout::Codex
+                    && !state.preparing()
+                    && state.last_elapsed.is_some())
                 || state.exit_confirmation.is_some()),
     );
     let gap = u16::from(screen.height >= 12);
@@ -4517,29 +4640,14 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     let above = queue_height + attachment_height + plan_height + activity_height + gap;
     let welcome_screen = (state.preparing() || state.phase == Phase::Ready)
         && state.entries.is_empty()
-        && state.queued.is_empty()
-        && state.editor.lines() == [""]
-        && state.slash_choices().is_empty();
+        && state.queued.is_empty();
     let hud_min = u16::from(
         screen.height >= 6
             && state.hud.config.layout != crate::hud::Layout::Hidden
             && !state.hud.config.elements.is_empty(),
     );
     let body_reserve = if welcome_screen && screen.height >= 6 {
-        let menu_height = WELCOME_MENU
-            .len()
-            .div_ceil(welcome_menu_columns(inner.width)) as u16;
-        let logo_width = WELCOME_LOGO
-            .iter()
-            .map(|line| width(line))
-            .max()
-            .unwrap_or(0);
-        let wordmark_height = if screen.height >= 24 && inner.width as usize >= logo_width {
-            WELCOME_LOGO.len() as u16
-        } else {
-            1
-        };
-        (wordmark_height + menu_height).min(
+        (if screen.height >= 24 { 6 } else { 4 }).min(
             screen
                 .height
                 .saturating_sub(header_height + fixed_footer + above + 1 + hud_min),
@@ -4551,28 +4659,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     } else {
         u16::from(screen.height >= 6)
     };
-    let body_reserve =
-        if state.hud.config.layout == crate::hud::Layout::Expanded && screen.height >= 24 {
-            let menu_height = WELCOME_MENU
-                .len()
-                .div_ceil(welcome_menu_columns(inner.width)) as u16;
-            let logo_width = WELCOME_LOGO
-                .iter()
-                .map(|line| width(line))
-                .max()
-                .unwrap_or(0);
-            body_reserve.max(
-                (if inner.width as usize >= logo_width {
-                    WELCOME_LOGO.len() as u16
-                } else {
-                    1
-                }) + menu_height,
-            )
-        } else {
-            body_reserve
-        };
     let editor_width = inner.width.saturating_sub(2);
-    let editor_width = editor_width.saturating_sub(if editor_width >= 12 { 4 } else { 0 });
     let composer_height =
         (crate::composer::row_count(&state.editor, editor_width as usize).min(8) as u16 + 2)
             .min(
@@ -4587,7 +4674,9 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         as usize;
     // Compact conversations keep status small; expanded layouts honor the configured rows.
     let hud_budget = if !welcome_screen && state.hud.config.layout == crate::hud::Layout::Compact {
-        hud_budget.min(usize::from((screen.height / 8).max(1)))
+        hud_budget
+            .min(3)
+            .min(usize::from((screen.height / 8).max(1)))
     } else {
         hud_budget
     };
@@ -4656,10 +4745,41 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     if state.entries.is_empty() && !waiting_messages {
         state.transcript_cache = TranscriptCache::default();
         if welcome_screen {
-            welcome(frame, transcript, p, &mut hits);
+            let mut lines = session_header(state, transcript.width as usize, p);
+            lines.extend([
+                Line::default(),
+                Line::styled(
+                    fit(
+                        "  To get started, describe a task or try one of these commands:",
+                        transcript.width as usize,
+                    ),
+                    p.muted(),
+                ),
+                Line::default(),
+            ]);
+            for name in ["/status", "/permissions", "/model", "/sessions", "/help"] {
+                if let Some(command) = state.commands.iter().find(|command| command.name == name) {
+                    let prefix = fit(&format!("  {name}"), transcript.width as usize);
+                    lines.push(Line::from(vec![
+                        Span::styled(prefix.clone(), p.text()),
+                        Span::styled(
+                            fit(
+                                &format!(" – {}", clean(&command.description)),
+                                (transcript.width as usize).saturating_sub(width(&prefix)),
+                            ),
+                            p.muted(),
+                        ),
+                    ]));
+                }
+            }
+            frame.render_widget(Paragraph::new(lines), transcript);
         }
     } else {
-        let mut rows = transcript_rows(state, transcript.width as usize, p);
+        let mut rows = Vec::new();
+        for line in session_header(state, transcript.width as usize, p) {
+            append(&mut rows, line, transcript.width as usize, None);
+        }
+        rows.extend(transcript_rows(state, transcript.width as usize, p));
         // Keep the viewed rows steady while new output arrives below them.
         // Width changes intentionally reflow relative to the newest output.
         let selecting = state
@@ -4844,26 +4964,18 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             p.muted(),
         );
     }
-    let border = if state.monochrome {
+    let composer_foreground = if state.monochrome {
         Color::Reset
     } else {
-        Color::Rgb(140, 140, 148)
+        Color::Rgb(238, 238, 238)
     };
-    let mut block = Block::default()
-        .style(p.text())
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(p.text().fg(border));
-    if !state.title.is_empty() {
-        block = block.title_top(Line::styled(
-            format!(
-                " {} ",
-                fit(&state.title, composer.width.saturating_sub(6) as usize)
-            ),
-            p.muted(),
-        ));
-    }
-    frame.render_widget(block, composer);
+    let composer_style = p.text().fg(composer_foreground).bg(if state.monochrome {
+        Color::Reset
+    } else {
+        Color::Rgb(41, 41, 41)
+    });
+    frame.render_widget(Block::default().style(composer_style), composer);
+    let mut band_source = Vec::new();
     for (index, row) in hud_rows.into_iter().enumerate() {
         let area = Rect::new(inner.x, composer.bottom() + index as u16, inner.width, 1);
         hits.hud_rows.push((area, row.command));
@@ -4874,45 +4986,63 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
                 .iter()
                 .position(|name| *name == row.element)
                 .unwrap_or(99) as u16;
-        hits.text_regions
-            .push(text_region(state, region, area, &source, 0, 0, None));
+        if state.hud.config.layout == crate::hud::Layout::Band {
+            band_source.extend(source);
+        } else {
+            hits.text_regions
+                .push(text_region(state, region, area, &source, 0, 0, None));
+        }
         line_at(frame, area, row.line);
     }
+    if !band_source.is_empty() {
+        let area = Rect::new(
+            inner.x,
+            composer.bottom(),
+            inner.width,
+            band_source.len() as u16,
+        );
+        hits.text_regions
+            .push(text_region(state, 100, area, &band_source, 0, 0, None));
+    }
     state.editor.set_block(Block::default());
-    state.editor.set_style(p.text());
-    state.editor.set_selection_style(p.selection());
-    state.editor.set_cursor_line_style(p.text());
-    state.editor.set_cursor_style(if state.overlay.is_some() {
-        p.text()
-    } else if state.monochrome {
-        p.text().add_modifier(Modifier::REVERSED)
-    } else {
-        p.text().fg(p.bg).bg(p.fg)
-    });
+    state.editor.set_style(composer_style);
+    state
+        .editor
+        .set_selection_style(p.selection().fg(composer_foreground));
+    state.editor.set_cursor_line_style(composer_style);
     state
         .editor
         .set_placeholder_text(if state.started.is_some() || waiting_messages {
-            "Queue a follow-up..."
+            "Tell Aster what to do next"
         } else {
-            "Type a message..."
+            "Ask Aster to do anything"
         });
-    state.editor.set_placeholder_style(p.muted());
-    let content = inset(composer, 1, 1);
-    let gutter = if content.width >= 12 { 3 } else { 0 };
+    state
+        .editor
+        .set_placeholder_style(composer_style.add_modifier(Modifier::DIM));
+    let content = Rect::new(
+        composer.x,
+        composer.y + u16::from(composer.height > 1),
+        composer.width,
+        composer
+            .height
+            .saturating_sub(2)
+            .max(1)
+            .min(composer.height),
+    );
+    let gutter = 2.min(content.width);
     let editor_area = Rect::new(
         content.x + gutter,
         content.y,
-        content
-            .width
-            .saturating_sub(gutter + u16::from(content.width >= 12)),
+        content.width.saturating_sub(gutter),
         content.height,
     );
     hits.composer_text = editor_area;
     if gutter > 0 {
         line_at(
             frame,
-            Rect::new(content.x + 1, content.y, 1, 1),
-            Line::styled(">", p.accent()),
+            Rect::new(content.x, content.y, 1, 1),
+            Line::styled("›", composer_style.add_modifier(Modifier::BOLD)),
         );
     }
     hits.cursor = crate::composer::draw(
@@ -4941,7 +5071,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     let confirming_exit = state.exit_confirmation.is_some();
     let exit_hint = if inner.width >= 36 {
         "Press Ctrl+C again within 2s to exit"
-    } else if inner.width >= 24 {
+    } else if inner.width >= 26 {
         "Ctrl+C again (2s) to exit"
     } else {
         "Ctrl+C again to exit"
@@ -4994,13 +5124,20 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         (label, compact)
     };
     let mut actions = Vec::new();
-    if !confirming_exit && !state.preparing() && !state.queued.is_empty() && queue_height == 0 {
-        status.push_str(&format!(
+    let queue_status = if !confirming_exit
+        && !state.preparing()
+        && !state.queued.is_empty()
+        && queue_height == 0
+    {
+        format!(
             " · {} queued{}",
             state.queued.len(),
             if state.queue_paused { " (paused)" } else { "" }
-        ));
-    }
+        )
+    } else {
+        String::new()
+    };
+    status.push_str(&queue_status);
     if !confirming_exit && state.overlay.is_none() {
         if state.preparing() {
             actions.push(("Esc", "Edit", "Esc edit", "Esc edit"));
@@ -5017,20 +5154,28 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             actions.push(("Ctrl+E", "Manage", "Ctrl+E manage", "Ctrl+E"));
         }
     }
-    let elapsed = (if confirming_exit { None } else { duration }).map(|seconds| {
-        let seconds = seconds.max(0.0) as u64;
-        if seconds < 60 {
-            format!("{seconds}s")
-        } else {
-            format!("{}m{:02}s", seconds / 60, seconds % 60)
-        }
-    });
+    let elapsed = (if confirming_exit { None } else { duration }).map(whole_duration);
     if activity_height > 0 {
         let status_style = p.text().fg(color).add_modifier(Modifier::BOLD);
         let area = Rect::new(inner.x, composer_y - 1, inner.width, 1);
-        line_at(
-            frame,
-            area,
+        let line = if state.hud.config.layout == crate::hud::Layout::Codex
+            && !state.preparing()
+            && !confirming_exit
+        {
+            let mut detail = queue_status;
+            if state.can_cancel() {
+                detail.push_str(&format!(
+                    " ({} • esc to interrupt)",
+                    elapsed.as_deref().unwrap_or("0s")
+                ));
+            }
+            let label = format!("• {}", state.status.trim_end_matches('…'));
+            let label = fit(&label, (area.width as usize).saturating_sub(width(&detail)));
+            Line::from(vec![
+                Span::styled(label, p.text()),
+                Span::styled(detail, p.muted()),
+            ])
+        } else {
             activity_status_line(
                 area,
                 &status,
@@ -5039,8 +5184,9 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
                 &actions,
                 status_style,
                 p.muted(),
-            ),
-        );
+            )
+        };
+        line_at(frame, area, line);
     }
     let choices = state.slash_choices();
     if !choices.is_empty() {
@@ -5123,6 +5269,47 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         }
         items.push(("F1", "help"));
         shortcuts(frame, footer, &items, p);
+    } else if state.hud.config.layout == crate::hud::Layout::Codex
+        && state.attachments.is_empty()
+        && !state.can_undo_attachment()
+    {
+        let mut hint = if state.editor.lines() == [""]
+            && state.entries.is_empty()
+            && state.queued.is_empty()
+            && !state.saved_drafts.is_empty()
+        {
+            "/drafts recover saved input · ? for shortcuts".to_owned()
+        } else if state.editor.lines() == [""] {
+            "? for shortcuts".to_owned()
+        } else if state.busy() && state.active_turn_id.is_some() {
+            "tab to queue message".to_owned()
+        } else {
+            String::new()
+        };
+        if state.mode == "plan" {
+            if !hint.is_empty() {
+                hint.push_str(" · ");
+            }
+            hint.push_str("Plan mode (⇧tab to cycle)");
+        }
+        let context = state
+            .context_ratio
+            .filter(|ratio| ratio.is_finite())
+            .map(|ratio| {
+                format!(
+                    "{}% context left",
+                    ((1.0 - ratio.clamp(0.0, 1.0)) * 100.0).round() as u32
+                )
+            })
+            .unwrap_or_default();
+        pair(
+            frame,
+            inset(footer, 2, 0),
+            &hint,
+            &context,
+            p.muted(),
+            p.muted(),
+        );
     } else if state.entries.is_empty()
         && state.editor.lines() == [""]
         && (state.runtime.get("permissionMode").is_none() || !state.saved_drafts.is_empty())
@@ -5157,7 +5344,12 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
                     "send when ready"
                 }
             } else if state.busy() {
-                if state.active_turn_id.is_some() {
+                if state.active_turn_id.is_some()
+                    && state.steering_supported
+                    && state.attachments.is_empty()
+                {
+                    "steer"
+                } else if state.active_turn_id.is_some() {
                     "queue"
                 } else {
                     "wait"
@@ -5167,12 +5359,12 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             },
         ));
         if state.runtime_supported && state.runtime.get("permissionMode").is_some() {
-            items.push(("Shift+Tab", "permissions"));
+            items.push(("Shift+Tab", "Permissions"));
         }
         items.push(("F1", "help"));
         if state.steering_supported && state.phase == Phase::Busy && state.active_turn_id.is_some()
         {
-            items.push(("Alt+S", "steer"));
+            items.push(("Tab", "queue"));
         }
         if !state.attachments.is_empty() {
             items.extend([
@@ -5318,7 +5510,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn welcome_footer_shows_installed_app_version() {
+    fn session_header_shows_installed_app_version() {
         for version in ["0.0.13.dev48", "0.0.14"] {
             for columns in [48, 80, 120] {
                 let mut state = State::new("C:/workspace".into(), "model".into(), false);
@@ -5326,11 +5518,12 @@ mod tests {
                 for phase in [Phase::Connecting, Phase::Ready] {
                     state.phase = phase;
                     let (text, _) = snapshot(&mut state, columns, 32);
-                    let footer = text.lines().last().unwrap();
-                    assert!(
-                        footer.trim_end().ends_with(&format!("Aster {version}")),
-                        "{footer}"
-                    );
+                    assert!(text.contains(&format!(">_ Aster (v{version})")), "{text}");
+                    assert!(text
+                        .lines()
+                        .last()
+                        .unwrap()
+                        .contains(&format!("Aster {version}")));
                 }
             }
         }
@@ -5444,7 +5637,7 @@ mod tests {
             let draft = state.editor.lines().to_vec();
             let cursor = state.editor.cursor();
             let (text, hits) = snapshot(&mut state, columns, 24);
-            assert!(text.contains("Skills · /skills"), "{text}");
+            assert!(text.contains("Skills"), "{text}");
             assert!(text.contains("1 active · 3 total · Read-only"), "{text}");
             assert!(text.contains("aster.repo"), "{text}");
             assert!(text.contains("Not loaded"), "{text}");
@@ -5553,7 +5746,7 @@ mod tests {
     }
 
     #[test]
-    fn effort_slider_keeps_current_and_preview_distinct_in_narrow_windows() {
+    fn effort_picker_keeps_current_and_preview_distinct_in_narrow_windows() {
         for columns in [24, 80] {
             let mut state = State::new("workspace".into(), "demo".into(), false);
             state.phase = Phase::Ready;
@@ -5563,15 +5756,14 @@ mod tests {
             });
             state.open(Overlay::Reasoning);
             let (text, hits) = snapshot(&mut state, columns, 18);
-            assert!(text.contains("Current: high"), "{text}");
-            assert!(text.contains("[high]"), "{text}");
-            assert!(text.contains("←→"), "{text}");
+            assert!(text.contains("3. high (current)"), "{text}");
+            assert!(text.contains("› 3."), "{text}");
             assert!(hits.query.is_none());
             assert!(hits.choice_rows.iter().any(|(_, index)| *index == 2));
             state.selected = 1;
             let (text, _) = snapshot(&mut state, columns, 18);
-            assert!(text.contains("Current: high"), "{text}");
-            assert!(text.contains("[low]"), "{text}");
+            assert!(text.contains("3. high (current)"), "{text}");
+            assert!(text.contains("› 2. low"), "{text}");
         }
     }
 
@@ -5597,9 +5789,9 @@ mod tests {
                 .insert("secondary".into(), Some("high".into()));
             let (text, hits) = snapshot(&mut state, columns, 18);
             assert!(text.contains("secondary"), "{text}");
-            assert!(text.contains("[high]"), "{text}");
+            assert!(text.contains("Effort: high"), "{text}");
             assert!(text.contains("←→"), "{text}");
-            assert!(hits.query.is_some());
+            assert!(hits.query.is_none());
         }
     }
 
@@ -5786,16 +5978,7 @@ mod tests {
     fn short_execution_approval_keeps_the_conversation_visible() {
         let mut state = approval_state();
         let (text, hits) = snapshot(&mut state, 110, 36);
-        let lines: Vec<_> = text.lines().collect();
-        let top = lines
-            .iter()
-            .position(|line| line.contains("Review execution"))
-            .unwrap();
-        let bottom = lines
-            .iter()
-            .position(|line| line.contains(" Esc reject "))
-            .unwrap();
-        let panel_rows = bottom - top + 1;
+        let panel_rows = hits.overlay_area.unwrap().height;
         assert!(
             panel_rows <= 22,
             "short approval fills the terminal:\n{text}"
@@ -5810,6 +5993,28 @@ mod tests {
     }
 
     #[test]
+    fn compact_approvals_keep_the_python_execution_location_visible() {
+        for sandbox in [false, true] {
+            for (columns, rows) in [(40, 12), (48, 10), (48, 16)] {
+                let mut state = approval_state();
+                state.sandbox = sandbox;
+                let (text, hits) = snapshot(&mut state, columns, rows);
+                assert!(
+                    text.contains(if sandbox {
+                        "Python sandbox"
+                    } else {
+                        "Native execution"
+                    }),
+                    "{columns}x{rows}:\n{text}"
+                );
+                assert!(text.to_lowercase().contains("entire python"), "{text}");
+                assert!(text.contains("Command: Get-Location"), "{text}");
+                assert_eq!(hits.choice_rows.len(), 3, "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn approval_keeps_scope_choices_and_review_controls_on_narrow_terminals() {
         for (columns, rows) in [(48, 24), (80, 24), (110, 36)] {
             for show_code in [false, true] {
@@ -5819,8 +6024,8 @@ mod tests {
                 assert_eq!(hits.choice_rows.len(), 3, "{columns}x{rows}:\n{text}");
                 assert!(text.contains("entire Python"), "{text}");
                 assert!(text.contains("Allow all code for this session"), "{text}");
-                assert!(text.contains("Esc reject"), "{text}");
-                assert!(text.contains("Enter confirm"), "{text}");
+                assert!(text.contains("esc to cancel"), "{text}");
+                assert!(text.contains("enter to confirm"), "{text}");
                 assert!(text.contains("PgUp/PgDn"), "{text}");
                 assert!(
                     text.contains(if show_code {
@@ -6503,7 +6708,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_text_hit_area_starts_at_rendered_text_and_excludes_the_frame() {
+    fn composer_text_hit_area_matches_the_padded_input() {
         for columns in [8, 24, 48, 80, 132] {
             let mut state = State::new("workspace".into(), "model".into(), false);
             state.phase = Phase::Ready;
@@ -6517,8 +6722,10 @@ mod tests {
             let text = hits.composer_text;
             assert_eq!(terminal.backend().buffer()[(text.x, text.y)].symbol(), "C");
             assert_eq!(hits.cursor, Some(Position::new(text.x, text.y)));
-            assert!(text.x > hits.composer.x && text.y > hits.composer.y);
-            assert!(text.right() < hits.composer.right() && text.bottom() < hits.composer.bottom());
+            assert!(text.x > hits.composer.x);
+            assert_eq!(text.y, hits.composer.y + 1);
+            assert_eq!(text.right(), hits.composer.right());
+            assert_eq!(text.bottom(), hits.composer.bottom() - 1);
             state.editor.select_all();
             state
                 .editor
@@ -6544,10 +6751,16 @@ mod tests {
         let mut state = State::new("workspace".into(), "model".into(), false);
         state.phase = Phase::Ready;
         let (text, _) = snapshot(&mut state, 132, 30);
-        assert!(text.contains("@ attach · Ctrl+V paste"), "{text}");
+        assert!(
+            text.contains("@ attach · Ctrl+V paste · / commands"),
+            "{text}"
+        );
         state.editor.insert_str("select this draft");
         let (text, _) = snapshot(&mut state, 132, 30);
-        assert!(text.contains("F1:help"), "{text}");
+        assert!(
+            text.lines().last().unwrap().contains("Enter:send"),
+            "{text}"
+        );
         assert!(!text.lines().last().unwrap().contains("Drag"), "{text}");
         state.editor.select_all();
         let (text, _) = snapshot(&mut state, 132, 30);
@@ -6564,7 +6777,7 @@ mod tests {
         state.active_turn_id = Some("turn-1".into());
         let (text, _) = snapshot(&mut state, 132, 30);
         assert!(text.contains("Enter:queue"), "{text}");
-        assert!(text.contains("Alt+S:steer"), "{text}");
+        assert!(text.contains("Tab:queue"), "{text}");
     }
 
     #[test]
@@ -6572,6 +6785,7 @@ mod tests {
         for columns in [48, 80, 120] {
             for running in [false, true] {
                 let mut state = State::new("workspace".into(), "model".into(), false);
+                state.hud.config.layout = crate::hud::Layout::Compact;
                 state.runtime_supported = true;
                 state.runtime = serde_json::json!({"permissionMode": "manual"});
                 state.phase = if running { Phase::Busy } else { Phase::Ready };
@@ -6582,10 +6796,10 @@ mod tests {
                 let footer = text.lines().last().unwrap();
                 assert!(footer.contains("Shift+Tab"), "{columns}: {footer}");
                 assert!(footer.contains("F1"), "{columns}: {footer}");
-                assert!(footer.contains(if running { "Enter:queue" } else { "Enter:send" }));
+                assert!(footer.contains(if running { "Enter:steer" } else { "Enter:send" }));
                 assert!(!footer.contains("Drag"));
                 if running && columns >= 80 {
-                    assert!(footer.contains("Alt+S:steer"), "{footer}");
+                    assert!(footer.contains("Tab:queue"), "{footer}");
                 }
             }
         }
@@ -6594,6 +6808,7 @@ mod tests {
     #[test]
     fn task_status_is_not_repeated_below_the_composer() {
         let mut state = State::new("workspace".into(), "model".into(), false);
+        state.hud.config.layout = crate::hud::Layout::Compact;
         state.phase = Phase::Busy;
         state.active_turn_id = Some("turn-1".into());
         state.status = "Waiting for model".into();
@@ -6654,6 +6869,10 @@ mod tests {
         state.entries.push(Entry::Tool(tool()));
         let (active, active_hits) = snapshot(&mut state, 120, 50);
         assert_eq!(active_hits.hud_rows.len(), idle_hits.hud_rows.len());
+        assert!(
+            active.contains("Tools") && active.contains("Jobs"),
+            "{active}"
+        );
         assert!(active.contains("Status shown above"), "{active}");
 
         state.phase = Phase::Ready;
@@ -6670,14 +6889,13 @@ mod tests {
         let mut state = State::new("workspace".into(), "model".into(), false);
         state.phase = Phase::Ready;
         state.status = "Ready".into();
-        state.last_elapsed = Some(12.87);
+        state.entries.push(Entry::TurnComplete { elapsed: 12.87 });
         let (text, _) = snapshot(&mut state, 80, 24);
-        assert!(text.contains("Ready"), "{text}");
-        assert!(text.contains("Ready · 12s"), "{text}");
+        assert!(text.contains("  Worked for 12s"), "{text}");
         assert!(!text.contains("12.87"), "{text}");
-        state.last_elapsed = Some(65.87);
+        state.entries = vec![Entry::TurnComplete { elapsed: 65.87 }];
         let (text, _) = snapshot(&mut state, 80, 24);
-        assert!(text.contains("Ready · 1m05s"), "{text}");
+        assert!(text.contains("  Worked for 1m 5s"), "{text}");
     }
 
     #[test]
@@ -6780,7 +6998,7 @@ mod tests {
             state.selected = 1;
             state.query = "docs".into();
             let (filtered, hits) = snapshot(&mut state, columns, rows);
-            assert!(filtered.contains("› Update DOCS"), "{filtered}");
+            assert!(filtered.contains("› 1. Update DOCS"), "{filtered}");
             assert!(!filtered.contains("Review 中文 parser"), "{filtered}");
             assert!(filtered.contains("Enter restore"), "{filtered}");
             assert_eq!(state.selected, 0);
@@ -6800,7 +7018,14 @@ mod tests {
             let (empty, hits) = snapshot(&mut state, columns, rows);
             assert!(empty.contains("Saved drafts"), "{empty}");
             assert!(empty.contains("No saved drafts to recover."), "{empty}");
-            assert!(empty.contains("saved as you type."), "{empty}");
+            assert!(
+                empty
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains("saved as you type."),
+                "{empty}"
+            );
             assert!(empty.contains("Enter restore"), "{empty}");
             assert!(hits.choice_rows.is_empty());
 
@@ -6894,12 +7119,8 @@ mod tests {
 
     #[test]
     fn copy_confirmation_is_above_the_composer_and_restores_the_covered_row() {
-        for (columns, rows, expected) in [
-            (10, 3, "copied …"),
-            (24, 6, "copied 5 chars to cli…"),
-            (40, 16, "copied 5 chars to clipboard"),
-            (80, 28, "copied 5 chars to clipboard"),
-        ] {
+        for (columns, rows) in [(10, 3), (24, 6), (40, 16), (80, 28)] {
+            let expected = fit("copied 5 chars to clipboard", columns as usize);
             for overlay in [
                 None,
                 Some(Overlay::Help),
@@ -6935,7 +7156,7 @@ mod tests {
                             .nth(hint_y as usize)
                             .unwrap()
                             .trim_end()
-                            .ends_with(expected),
+                            .ends_with(&expected),
                         "{columns}x{rows}, {overlay:?}, monochrome: {monochrome}\n{text}"
                     );
                     assert_eq!(
@@ -7025,6 +7246,7 @@ mod tests {
     #[test]
     fn task_and_help_hints_use_escape_to_stop_and_double_ctrl_c_to_exit() {
         let mut state = State::new("workspace".into(), "model".into(), false);
+        state.hud.config.layout = crate::hud::Layout::Compact;
         state.phase = Phase::Busy;
         state.active_turn_id = Some("turn-1".into());
         state.status = "Waiting for model".into();
@@ -7099,7 +7321,7 @@ mod tests {
                 assert!(!empty.contains("Esc to stop"));
                 assert!(hits.cursor.is_some());
                 if columns >= 80 {
-                    assert!(empty.contains("Resume session"));
+                    assert!(empty.contains(">_ Aster"));
                 }
                 state.editor.insert_str("draft 中文");
                 state.editor.move_cursor(tui_textarea::CursorMove::Back);
@@ -7154,12 +7376,7 @@ mod tests {
             state.editor.insert_str("检查中文路径\nkeep this draft");
             let cursor = state.editor.cursor();
             let (text, hits) = snapshot(&mut state, columns, rows);
-            assert!(text
-                .lines()
-                .nth(hits.composer.bottom() as usize)
-                .unwrap()
-                .contains("project"));
-            assert!(!text.contains("E:/工作区/"));
+            assert!(text.contains("E:/工作区/project"));
             assert!(text.contains("local-model"));
             assert!(text.contains("检查中文路径"));
             assert!(text.contains("keep this draft"));
@@ -7195,8 +7412,11 @@ mod tests {
         assert!(latest.contains("message-079"));
         state.scroll = usize::MAX;
         let (oldest, _) = snapshot(&mut state, 48, 12);
-        assert!(oldest.contains("Update welcome screen"));
+        assert!(oldest.contains(">_ Aster"), "{oldest}");
         assert!(state.scroll < usize::MAX);
+        state.focus_entry = Some(0);
+        let (first_tool, _) = snapshot(&mut state, 48, 12);
+        assert!(first_tool.contains("Update welcome screen"), "{first_tool}");
     }
 
     #[test]
@@ -7558,6 +7778,35 @@ mod tests {
     }
 
     #[test]
+    fn short_codex_layout_keeps_queue_count_and_pause_state_visible() {
+        for phase in [Phase::Busy, Phase::Ready] {
+            for paused in [false, true] {
+                let mut state = State::new("workspace".into(), "model".into(), false);
+                state.hud.config.layout = crate::hud::Layout::Codex;
+                state.phase = phase;
+                if phase == Phase::Busy {
+                    state.active_turn_id = Some("active".into());
+                }
+                state.status =
+                    "A very long task description that must leave room for the queue".into();
+                state.queued.push_back("next task".into());
+                state.queue_paused = paused;
+                for (columns, rows) in [(32, 8), (48, 10), (80, 10)] {
+                    let (screen, _) = snapshot(&mut state, columns, rows);
+                    assert!(
+                        screen.contains("1 queued"),
+                        "{phase:?}, {columns}x{rows}:\n{screen}"
+                    );
+                    assert_eq!(screen.contains("(paused)"), paused, "{screen}");
+                    if phase == Phase::Busy && columns == 80 {
+                        assert!(screen.contains("esc to interrupt"), "{screen}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn queue_remains_visible_on_narrow_screens_and_panel_keeps_multiline_draft() {
         let mut state = State::new("workspace".into(), "model".into(), false);
         state.phase = Phase::Busy;
@@ -7738,6 +7987,36 @@ mod tests {
     }
 
     #[test]
+    fn inline_command_highlight_does_not_inherit_dimmed_welcome_text() {
+        for monochrome in [false, true] {
+            for columns in [48, 80, 120] {
+                let mut state = State::new("workspace".into(), "model".into(), false);
+                state.phase = Phase::Ready;
+                state.monochrome = monochrome;
+                state.editor.insert_str("/hud");
+                let mut terminal = Terminal::new(TestBackend::new(columns, 16)).unwrap();
+                let mut hits = HitAreas::default();
+                terminal
+                    .draw(|frame| hits = draw(frame, &mut state))
+                    .unwrap();
+                assert!(!hits.slash_rows.is_empty());
+                let buffer = terminal.backend().buffer();
+                for (area, _) in hits.slash_rows {
+                    for x in area.x..area.right() {
+                        let modifiers = buffer[(x, area.y)].modifier;
+                        assert!(modifiers.contains(Modifier::REVERSED));
+                        assert!(
+                            !modifiers.contains(Modifier::DIM),
+                            "{columns} columns, monochrome={monochrome} at {x},{}",
+                            area.y
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn inline_commands_keep_the_composer_and_hide_covered_hit_targets() {
         use crate::controller::Controller;
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -7805,7 +8084,7 @@ mod tests {
                     assert!(hits.transcript.height >= 4);
                 }
                 if columns == 160 {
-                    assert_eq!(hits.composer.width, columns - 4);
+                    assert_eq!(hits.composer.width, columns);
                 }
             }
         }

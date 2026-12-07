@@ -18,6 +18,7 @@ const SIZE: (u16, u16) = (110, 32);
 
 fn controller() -> Controller {
     let mut state = State::new("C:/selection-workspace".into(), "test-model".into(), false);
+    state.hud.config.layout = aster_tui::hud::Layout::Compact;
     state.phase = Phase::Ready;
     state.monochrome = false;
     Controller::new(state, None, false)
@@ -177,6 +178,67 @@ fn hud_click_opens_context_but_drag_copies_and_survives_transcript_updates() {
     assert_eq!(controller.state.editor.lines(), &["unsent draft"]);
 }
 
+#[test]
+fn band_details_menu_and_cross_row_copy_preserve_the_running_draft() {
+    let mut controller = controller();
+    controller.state.hud.configure("band").unwrap();
+    controller.state.hud.host.memory = Some((1 << 30, 8 << 30));
+    controller.state.phase = Phase::Busy;
+    controller.state.status = "Running checks".into();
+    controller.state.editor.insert_str("draft 中文");
+    let cursor = controller.state.editor.cursor();
+    assert_eq!(drag_text(&mut controller, "Host RAM").0, "Host RAM");
+    assert!(controller.state.hud.details_open);
+    for expanded in [false, true] {
+        assert!(controller.input("/hud".into()).is_empty());
+        let (buffer, _) = render(&mut controller, SIZE);
+        let at = locate(
+            &buffer,
+            buffer.area,
+            if expanded {
+                "Show details"
+            } else {
+                "Hide details"
+            },
+        );
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            assert!(pointer(&mut controller, SIZE, kind, at, KeyModifiers::NONE)
+                .actions
+                .is_empty());
+        }
+        assert_eq!(
+            controller.state.choices()[controller.state.selected].value,
+            "details"
+        );
+        assert!(controller
+            .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .is_empty());
+        assert_eq!(controller.state.hud.details_open, expanded);
+        assert!(controller
+            .key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .is_empty());
+    }
+    let (buffer, _) = render(&mut controller, SIZE);
+    let from = locate(&buffer, buffer.area, "test-model");
+    let to = locate(&buffer, buffer.area, "selection-workspace");
+    let copied = drag(
+        &mut controller,
+        SIZE,
+        from,
+        Position::new(to.x + "selection-workspace".width() as u16, to.y),
+    )
+    .0;
+    assert!(copied.contains("test-model") && copied.contains('\n'));
+    assert!(copied.ends_with("selection-workspace"));
+    assert_eq!(controller.state.overlay, None);
+    assert_eq!(controller.state.status, "Running checks");
+    assert_eq!(controller.state.editor.lines(), &["draft 中文"]);
+    assert_eq!(controller.state.editor.cursor(), cursor);
+}
+
 fn tool(expanded: bool) -> Tool {
     Tool {
         id: "read-fixture".into(),
@@ -196,7 +258,10 @@ fn copy_feedback_preserves_selections_through_completion_and_expiry() {
         (None, "selection-workspace"),
         (None, "Selected reply"),
         (None, "keep draft"),
-        (Some(Overlay::Help), "Send / queue while working"),
+        (
+            Some(Overlay::Help),
+            "Send / steer the running task when supported",
+        ),
         (Some(Overlay::Diagnostics), "Backend message: 中文👩‍💻"),
     ] {
         let mut controller = controller();
@@ -226,7 +291,7 @@ fn copy_feedback_preserves_selections_through_completion_and_expiry() {
         let (buffer, hits) = render(&mut controller, SIZE);
         let label = format!("copied {} chars to clipboard", text.chars().count());
         let hint = locate(&buffer, buffer.area, &label);
-        assert_eq!(buffer[hint].fg, Color::Rgb(177, 185, 249));
+        assert_eq!(buffer[hint].fg, Color::Rgb(99, 168, 248));
         assert!(!buffer[hint].modifier.contains(Modifier::BOLD));
         assert_eq!(hint.x + label.width() as u16, hits.composer.right());
         assert_eq!(hint.y + 1, hits.composer.y);
@@ -326,8 +391,12 @@ fn help_diagnostics_workspace_sidebar_and_filter_text_are_selectable() {
     assert_eq!(controller.state.phase, Phase::Ready);
     controller.state.open(Overlay::Help);
     assert_eq!(
-        drag_text(&mut controller, "Send / queue while working").0,
-        "Send / queue while working"
+        drag_text(
+            &mut controller,
+            "Send / steer the running task when supported"
+        )
+        .0,
+        "Send / steer the running task when supported"
     );
     controller
         .state
@@ -657,6 +726,7 @@ fn captured_scroll_and_outside_release_keep_the_selected_source() {
         .unwrap();
     let initial_top = region.top;
     let initial_max = region.max_top;
+    let first_source_row = initial_top + usize::from(from.y - region.area.y);
     pointer(
         &mut controller,
         SIZE,
@@ -693,7 +763,7 @@ fn captured_scroll_and_outside_release_keep_the_selected_source() {
         .iter()
         .find(|region| region.id == aster_tui::text_selection::TRANSCRIPT)
         .unwrap();
-    let last = region.top + usize::from(region.area.height) - 1;
+    let last = region.top + usize::from(region.area.height) - 1 - first_source_row;
     let result = pointer(
         &mut controller,
         SIZE,

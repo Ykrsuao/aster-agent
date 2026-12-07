@@ -31,6 +31,8 @@ impl Theme<'_> {
             return Style::default();
         }
         let default = match role {
+            "model" if self.config.layout == Layout::Codex => Color::Rgb(246, 226, 183),
+            "project" if self.config.layout == Layout::Codex => Color::Rgb(171, 223, 167),
             "model" => Color::Rgb(177, 185, 249),
             "project" => Color::Rgb(190, 190, 190),
             "text" => Color::Rgb(225, 225, 225),
@@ -97,6 +99,9 @@ impl Theme<'_> {
     }
 
     fn metric_label(&self, label: &str) -> Span<'static> {
+        if self.config.layout == Layout::Band {
+            return Span::styled(format!("{label} "), self.style("muted"));
+        }
         let padding = self.label_width().saturating_sub(label.width());
         Span::styled(
             format!("{label}{} │ ", " ".repeat(padding)),
@@ -121,6 +126,10 @@ impl Theme<'_> {
     }
 
     fn field(&self, spans: &mut Vec<Span<'static>>, label: &str, value: impl Into<String>) {
+        let value = value.into();
+        if self.config.layout == Layout::Band && matches!(value.as_str(), "n/a" | "—") {
+            return;
+        }
         self.separate(spans);
         spans.push(Span::styled(format!("{label} "), self.style("muted")));
         spans.push(self.value(value));
@@ -254,7 +263,7 @@ fn project_controls(
         spans.push(Span::styled(
             format!(
                 " · {}{}",
-                if columns >= 60 { "permissions: " } else { "" },
+                if columns >= 60 { "Permissions: " } else { "" },
                 clean(state.permission_label())
             ),
             theme.style("muted"),
@@ -273,7 +282,6 @@ fn project_controls(
 }
 
 fn project(state: &State, columns: usize, theme: &Theme<'_>, inline_effort: bool) -> Row {
-    let cfg = &state.hud.config;
     let controls = project_controls(state, columns, theme, inline_effort);
     let model = fit(
         project_model(state),
@@ -285,6 +293,21 @@ fn project(state: &State, columns: usize, theme: &Theme<'_>, inline_effort: bool
         Span::styled("]", theme.style("muted")),
     ];
     spans.extend(controls.spans);
+    let details = project_details(state, theme);
+    let remaining = columns.saturating_sub(spans.iter().map(Span::width).sum::<usize>());
+    if remaining > 3 {
+        spans.push(Span::styled(" │ ", theme.style("muted")));
+        spans.extend(clip(Line::from(details), remaining - 3).spans);
+    }
+    Row {
+        element: "project",
+        command: "/status",
+        line: Line::from(spans),
+    }
+}
+
+fn project_details(state: &State, theme: &Theme<'_>) -> Vec<Span<'static>> {
+    let cfg = &state.hud.config;
     let mut details = vec![Span::styled(
         clean(&path_name(&state.workspace, cfg.path_levels)),
         theme.style("project").add_modifier(Modifier::BOLD),
@@ -306,14 +329,16 @@ fn project(state: &State, columns: usize, theme: &Theme<'_>, inline_effort: bool
         }
         if cfg.git_details {
             label.push_str(&format!(
-                " · ~{} +{} -{} ?{} (+{} -{})",
-                git.modified,
-                git.added,
-                git.deleted,
-                git.untracked,
-                count(git.line_counts_available.then_some(git.lines_added)),
-                count(git.line_counts_available.then_some(git.lines_deleted))
+                " · ~{} +{} -{} ?{}",
+                git.modified, git.added, git.deleted, git.untracked,
             ));
+            if git.line_counts_available || cfg.layout != Layout::Band {
+                label.push_str(&format!(
+                    " (+{} -{})",
+                    count(git.line_counts_available.then_some(git.lines_added)),
+                    count(git.line_counts_available.then_some(git.lines_deleted))
+                ));
+            }
         }
         if git.conflicts > 0 {
             label.push_str(&format!(" · {} conflicts", git.conflicts));
@@ -341,16 +366,7 @@ fn project(state: &State, columns: usize, theme: &Theme<'_>, inline_effort: bool
     if state.sandbox {
         details.push(Span::styled(" · Python sandbox", theme.style("muted")));
     }
-    let remaining = columns.saturating_sub(spans.iter().map(Span::width).sum::<usize>());
-    if remaining > 3 {
-        spans.push(Span::styled(" │ ", theme.style("muted")));
-        spans.extend(clip(Line::from(details), remaining - 3).spans);
-    }
-    Row {
-        element: "project",
-        command: "/status",
-        line: Line::from(spans),
-    }
+    details
 }
 
 fn reasoning_level(state: &State) -> Option<&str> {
@@ -363,7 +379,7 @@ fn reasoning_level(state: &State) -> Option<&str> {
     }
 }
 
-fn usage(state: &State, columns: usize, theme: &Theme<'_>) -> Row {
+fn usage(state: &State, columns: usize, theme: &Theme<'_>, single_row: bool) -> Row {
     let label = theme.label(if columns < 60 { "ctx" } else { "context" }, "上下文");
     let label = if theme.label_width() > 0 {
         theme.metric_label(label)
@@ -375,7 +391,19 @@ fn usage(state: &State, columns: usize, theme: &Theme<'_>) -> Row {
     } else {
         &state.cost
     };
-    let context_width = columns.saturating_sub(cost.width().min(columns / 2) + 3);
+    let band = state.hud.config.layout == Layout::Band;
+    let show_cost =
+        !band || (state.hud.config.elements.iter().any(|name| name == "cost") && known_cost(cost));
+    let context_width = if band && (!single_row || !show_cost) {
+        columns
+    } else {
+        let cost_width = if single_row {
+            cost.width()
+        } else {
+            cost.width().min(columns / 2)
+        };
+        columns.saturating_sub(cost_width + 3)
+    };
     let mut spans = Vec::new();
     let ratio = state.context_ratio.filter(|ratio| ratio.is_finite());
     let pending_window = state
@@ -435,7 +463,7 @@ fn usage(state: &State, columns: usize, theme: &Theme<'_>) -> Row {
                 theme.usage(ratio).add_modifier(Modifier::BOLD)
             },
         ));
-    } else {
+    } else if !band || !(state.usage.is_empty() || state.usage == "context n/a") {
         if state.usage.is_empty() || state.usage == "context n/a" {
             spans.push(label);
             spans.push(theme.value(if state.usage.is_empty() { "—" } else { "n/a" }));
@@ -448,14 +476,22 @@ fn usage(state: &State, columns: usize, theme: &Theme<'_>) -> Row {
             ));
         }
     }
-    let mut line = clip(Line::from(spans), context_width);
-    line.spans.push(Span::styled(" │ ", theme.style("muted")));
-    if let Some(value) = cost.strip_prefix("cost ") {
-        line.spans.push(Span::styled("cost ", theme.style("muted")));
-        line.spans
-            .push(Span::styled(value.to_owned(), theme.style("project")));
+    let mut line = if band && !single_row {
+        Line::from(spans)
     } else {
-        line.spans.push(theme.value(cost));
+        clip(Line::from(spans), context_width)
+    };
+    if show_cost {
+        if !line.spans.is_empty() {
+            line.spans.push(Span::styled(" │ ", theme.style("muted")));
+        }
+        if let Some(value) = cost.strip_prefix("cost ") {
+            line.spans.push(Span::styled("cost ", theme.style("muted")));
+            line.spans
+                .push(Span::styled(value.to_owned(), theme.style("project")));
+        } else {
+            line.spans.push(theme.value(cost));
+        }
     }
     if let Some(speed) = state
         .hud
@@ -499,9 +535,38 @@ fn element(
     } else {
         &metrics.tokens
     };
+    if hud.config.layout == Layout::Band {
+        let missing = match name {
+            "tokens" => {
+                tokens.input.is_none()
+                    && tokens.output.is_none()
+                    && tokens.reasoning.is_none()
+                    && metrics.calls == 0
+                    && metrics.failed_calls == 0
+            }
+            "cost" => {
+                !(known_cost(&state.cost)
+                    || hud.config.daily_cost && hud.host.daily_cost.is_some()
+                    || hud.config.weekly_cost && hud.host.weekly_cost.is_some())
+            }
+            "skills" => {
+                metrics.stream_id.is_empty()
+                    && metrics.environment.skills.is_empty()
+                    && metrics.environment.available_skills == 0
+                    && metrics.environment.mcp_servers.is_empty()
+                    && hud.host.instruction_files.is_empty()
+            }
+            "memory" => hud.host.memory.is_none(),
+            "session" => metrics.started_at.is_none() && metrics.latest.responded_at.is_none(),
+            _ => false,
+        };
+        if missing {
+            return None;
+        }
+    }
     let row = match name {
         "project" => project(state, columns, theme, false),
-        "usage" => usage(state, columns, theme),
+        "usage" => usage(state, columns, theme, false),
         "reasoning" => {
             let level = reasoning_level(state);
             metric_row(
@@ -568,22 +633,32 @@ fn element(
                 .filter(|value| value.is_finite() && *value >= 0.0)
                 .map(|value| {
                     if value <= now {
-                        " · expired".into()
+                        "expired".into()
                     } else {
                         Local
                             .timestamp_opt(value as i64, 0)
                             .single()
                             .map_or(String::new(), |date| {
-                                format!(" · until {}", date.format("%H:%M"))
+                                format!("until {}", date.format("%H:%M"))
                             })
                     }
                 })
                 .unwrap_or_default();
+            if hud.config.layout == Layout::Band
+                && tokens.cache_read.is_none()
+                && tokens.cache_write.is_none()
+                && expiry.is_empty()
+            {
+                return None;
+            }
             let mut details = Vec::new();
             theme.field(&mut details, "read", count(tokens.cache_read));
             theme.field(&mut details, "write", count(tokens.cache_write));
             theme.field(&mut details, "hit", hit);
-            details.push(Span::styled(expiry, theme.style("muted")));
+            if !expiry.is_empty() {
+                theme.separate(&mut details);
+                details.push(Span::styled(expiry, theme.style("muted")));
+            }
             metric_row(
                 "cache",
                 "/hud info",
@@ -667,7 +742,11 @@ fn element(
             for tool in active.iter().take(hud.config.activity_limit) {
                 theme.separate(&mut details);
                 details.push(Span::styled("◐ ", theme.style("model")));
-                details.push(theme.value(fit(&tool.title, 32)));
+                details.push(theme.value(if hud.config.layout == Layout::Band {
+                    clean(&tool.title)
+                } else {
+                    fit(&tool.title, 32)
+                }));
                 if let Some(seconds) = tool.elapsed_seconds() {
                     details.push(Span::styled(
                         format!(" ({})", elapsed(seconds)),
@@ -805,7 +884,12 @@ fn element(
                 };
                 theme.separate(&mut details);
                 details.push(Span::styled(marker, theme.style(role)));
-                details.push(theme.value(fit(job["title"].as_str().unwrap_or("job"), 32)));
+                let title = job["title"].as_str().unwrap_or("job");
+                details.push(theme.value(if hud.config.layout == Layout::Band {
+                    clean(title)
+                } else {
+                    fit(title, 32)
+                }));
                 if let Some(seconds) = seconds {
                     details.push(Span::styled(
                         format!(" ({})", elapsed(seconds)),
@@ -824,7 +908,11 @@ fn element(
         "skills" => {
             let environment = &metrics.environment;
             let details = if metrics.stream_id.is_empty() {
-                vec![theme.value("n/a")]
+                if hud.config.layout == Layout::Band {
+                    vec![theme.value(format!("{} AGENTS.md", hud.host.instruction_files.len()))]
+                } else {
+                    vec![theme.value("n/a")]
+                }
             } else {
                 let mut details = vec![
                     theme.value(format!(
@@ -943,6 +1031,9 @@ fn element(
                 })
                 .collect();
             let details = if parts.is_empty() {
+                if hud.config.layout == Layout::Band {
+                    return None;
+                }
                 vec![theme.value("n/a")]
             } else if let Some(observed) = last_known {
                 vec![Span::styled(
@@ -967,11 +1058,12 @@ fn element(
             )
         }
         "session" => {
-            let mut details = vec![theme.value(
-                metrics
-                    .started_at
-                    .map_or("—".into(), |time| elapsed(now - time)),
-            )];
+            let mut details = Vec::new();
+            if let Some(time) = metrics.started_at {
+                details.push(theme.value(elapsed(now - time)));
+            } else if hud.config.layout != Layout::Band {
+                details.push(theme.value("—"));
+            }
             theme.field(
                 &mut details,
                 "last reply",
@@ -1012,6 +1104,198 @@ fn element(
     Some(row)
 }
 
+fn known_cost(cost: &str) -> bool {
+    !matches!(cost.trim(), "" | "cost n/a" | "cost —" | "n/a" | "—")
+}
+
+fn wrap_row(row: Row, columns: usize) -> Vec<Row> {
+    crate::text_selection::wrap(row.line, columns)
+        .into_iter()
+        .map(|fragment| Row {
+            line: fragment.line,
+            command: row.command,
+            element: row.element,
+        })
+        .collect()
+}
+
+fn band_rows(
+    state: &State,
+    columns: usize,
+    budget: usize,
+    theme: &Theme<'_>,
+    now: f64,
+) -> Vec<Row> {
+    if budget == 0 {
+        return Vec::new();
+    }
+    let cfg = &state.hud.config;
+    let enabled = |name: &str| cfg.elements.iter().any(|element| element == name);
+    let mut rows = Vec::new();
+    if enabled("project") {
+        let mut spans = vec![
+            Span::styled("[", theme.style("muted")),
+            Span::styled(
+                clean(project_model(state)),
+                theme.style("model").add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("]", theme.style("muted")),
+        ];
+        if enabled("reasoning") {
+            if let Some(effort) = reasoning_level(state) {
+                spans.push(Span::styled(
+                    format!("  {} ", theme.label("Reasoning", "思考强度")),
+                    theme.style("muted"),
+                ));
+                spans.push(Span::styled(
+                    clean(effort),
+                    theme.style("model").add_modifier(Modifier::BOLD),
+                ));
+            }
+        }
+        if state.runtime_supported {
+            spans.push(Span::styled(
+                format!("  {}: ", theme.label("Permissions", "权限")),
+                theme.style("muted"),
+            ));
+            spans.push(theme.value(clean(state.permission_label())));
+        }
+        rows.extend(wrap_row(
+            Row {
+                element: "project",
+                command: "/status",
+                line: Line::from(spans),
+            },
+            columns,
+        ));
+        rows.extend(wrap_row(
+            Row {
+                element: "project",
+                command: "/status",
+                line: Line::from(project_details(state, theme)),
+            },
+            columns,
+        ));
+    } else if enabled("reasoning") && reasoning_level(state).is_some() {
+        if let Some(row) = element(state, "reasoning", columns, theme, now, false) {
+            rows.extend(wrap_row(row, columns));
+        }
+    }
+    if enabled("usage") {
+        let row = usage(state, columns, theme, budget == 1);
+        if row.line.width() > 0 {
+            rows.extend(wrap_row(row, columns));
+        }
+    }
+    let metrics = &state.hud.telemetry;
+    let tokens = if cfg.token_scope == "request" {
+        &metrics.latest.tokens
+    } else {
+        &metrics.tokens
+    };
+    let mut summary = Vec::new();
+    if enabled("tokens") && (tokens.input.is_some() || tokens.output.is_some()) {
+        let mut counts = Vec::new();
+        theme.field(&mut counts, "in", count(tokens.input));
+        theme.field(&mut counts, "out", count(tokens.output));
+        summary.push(theme.metric_label(theme.token_label()));
+        summary.extend(counts);
+    }
+    if enabled("tokens") && metrics.failed_calls > 0 && cfg.token_scope != "request" {
+        theme.separate(&mut summary);
+        summary.push(Span::styled(
+            format!("{} failed", metrics.failed_calls),
+            theme.style("critical"),
+        ));
+    }
+    if enabled("cache") {
+        if let Some((cached, input)) = tokens
+            .cache_read
+            .zip(tokens.input)
+            .filter(|(cached, input)| *input > 0 && cached <= input)
+        {
+            theme.field(
+                &mut summary,
+                theme.label("Cache hit", "缓存命中"),
+                format!("{:.1}%", cached as f64 / input as f64 * 100.0),
+            );
+        }
+    }
+    if enabled("cost") {
+        if cfg.daily_cost {
+            theme.field(
+                &mut summary,
+                theme.label("Today", "今日"),
+                money(state.hud.host.daily_cost, state.hud.host.daily_cost_partial),
+            );
+        }
+        if cfg.weekly_cost {
+            theme.field(
+                &mut summary,
+                theme.label("week", "本周"),
+                money(
+                    state.hud.host.weekly_cost,
+                    state.hud.host.weekly_cost_partial,
+                ),
+            );
+        }
+    }
+    if !summary.is_empty() {
+        rows.extend(wrap_row(
+            Row {
+                element: "tokens",
+                command: "/hud info",
+                line: Line::from(summary),
+            },
+            columns,
+        ));
+    }
+    for name in ["tools", "tasks", "agents", "custom"] {
+        if enabled(name) {
+            if let Some(row) = element(state, name, columns, theme, now, false) {
+                rows.extend(wrap_row(row, columns));
+            }
+        }
+    }
+    if state.hud.details_open {
+        rows.extend(
+            cfg.elements
+                .iter()
+                .filter(|name| {
+                    matches!(
+                        name.as_str(),
+                        "tokens" | "cache" | "cost" | "skills" | "memory" | "limits" | "session"
+                    )
+                })
+                .filter_map(|name| element(state, name, columns, theme, now, false))
+                .flat_map(|row| wrap_row(row, columns)),
+        );
+    }
+    if rows.len() > budget {
+        if budget == 1 {
+            if let Some(index) = rows.iter().position(|row| row.element == "usage") {
+                let row = rows.remove(index);
+                rows.insert(0, row);
+            }
+            rows.truncate(1);
+        } else {
+            rows.truncate(budget - 1);
+            rows.push(Row {
+                element: "details",
+                command: "/hud info",
+                line: clip(
+                    Line::styled(
+                        theme.label("▸ More details · /hud info", "▸ 更多详情 · /hud info"),
+                        theme.style("muted"),
+                    ),
+                    columns,
+                ),
+            });
+        }
+    }
+    rows
+}
+
 pub fn rows(state: &State, columns: usize, max_rows: usize) -> Vec<Row> {
     let cfg = &state.hud.config;
     if cfg.layout == Layout::Hidden || max_rows == 0 {
@@ -1025,7 +1309,50 @@ pub fn rows(state: &State, columns: usize, max_rows: usize) -> Vec<Row> {
         monochrome: state.monochrome,
         columns,
     };
+    let problem = state.hud.problem.as_ref().map(|problem| Row {
+        element: "problem",
+        command: "/hud info",
+        line: clip(
+            Line::styled(
+                format!("HUD: {problem} · /hud info"),
+                theme.style("critical"),
+            ),
+            columns,
+        ),
+    });
+    if cfg.layout == Layout::Codex {
+        let mut label = clean(project_model(state));
+        if let Some(effort) = reasoning_level(state) {
+            label.push_str(&format!(" {}", clean(effort)));
+        }
+        return vec![problem.unwrap_or(Row {
+            element: "project",
+            command: "/model",
+            line: clip(
+                Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(label, theme.style("model")),
+                    Span::styled(" · ", theme.style("muted")),
+                    Span::styled(clean(&state.workspace), theme.style("project")),
+                ]),
+                columns,
+            ),
+        })];
+    }
     let now = Local::now().timestamp() as f64;
+    if cfg.layout == Layout::Band {
+        let mut rows = band_rows(
+            state,
+            columns,
+            budget.saturating_sub(usize::from(problem.is_some())),
+            &theme,
+            now,
+        );
+        if let Some(problem) = problem {
+            rows.push(problem);
+        }
+        return rows;
+    }
     let mut rows: Vec<_> = cfg
         .elements
         .iter()
@@ -1091,18 +1418,11 @@ pub fn rows(state: &State, columns: usize, max_rows: usize) -> Vec<Row> {
         }
     }
     rows.truncate(budget);
-    if let Some(problem) = &state.hud.problem {
+    if let Some(problem) = problem {
         if !rows.is_empty() {
             rows.pop();
         }
-        rows.push(Row {
-            element: "problem",
-            command: "/hud info",
-            line: Line::styled(
-                format!("HUD: {problem} · /hud info"),
-                theme.style("critical"),
-            ),
-        });
+        rows.push(problem);
     }
     for row in &mut rows {
         row.line = clip(std::mem::take(&mut row.line), columns);

@@ -27,12 +27,10 @@ struct Client {
 
 impl Client {
     fn new() -> Self {
+        let mut state = State::new("C:/test-workspace".into(), "model-a".into(), false);
+        state.hud.config.layout = aster_tui::hud::Layout::Compact;
         Self {
-            controller: Controller::new(
-                State::new("C:/test-workspace".into(), "model-a".into(), false),
-                None,
-                false,
-            ),
+            controller: Controller::new(state, None, false),
             next_id: 1,
         }
     }

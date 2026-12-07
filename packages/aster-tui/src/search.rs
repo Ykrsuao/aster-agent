@@ -67,6 +67,7 @@ pub(crate) fn choices(entries: &[Entry], query: &str) -> Vec<Choice> {
                     vec![Cow::Owned(crate::markdown::plain_text(text))],
                 ),
                 Entry::Notice { text, .. } => ("NOTICE".into(), vec![Cow::Borrowed(text)]),
+                Entry::TurnComplete { .. } => return None,
                 Entry::Tool(tool) => (
                     format!("TOOL · {}", tool.title),
                     vec![

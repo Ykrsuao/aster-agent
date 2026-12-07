@@ -9,6 +9,7 @@ use ratatui::{
     layout::{Position, Rect, Size},
     Terminal,
 };
+use tui_textarea::CursorMove;
 
 use super::{render, HitAreas};
 use crate::state::{Overlay, Phase, State};
@@ -173,6 +174,45 @@ fn assert_cursor(terminal: &mut Terminal<AuditBackend>, expected: Option<Positio
 }
 
 #[test]
+fn composer_uses_hardware_cursor_without_restyling_text() {
+    for monochrome in [false, true] {
+        let mut terminal = Terminal::new(AuditBackend::new()).unwrap();
+        for (draft, column, display_column) in [
+            ("", 0, 0),
+            ("draft", 0, 0),
+            ("draft", 2, 2),
+            ("draft", 5, 5),
+            ("a中文b", 1, 1),
+            ("a中文b", 2, 3),
+            ("a中文b", 3, 5),
+            ("a中文b", 4, 6),
+        ] {
+            let mut state = State::new("workspace".into(), "model".into(), false);
+            state.phase = Phase::Ready;
+            state.monochrome = monochrome;
+            state.editor.insert_str(draft);
+            state.editor.move_cursor(CursorMove::Jump(0, column));
+            let hits = frame(&mut terminal, &mut state);
+            let expected =
+                Position::new(hits.composer_text.x + display_column, hits.composer_text.y);
+            assert_cursor(&mut terminal, Some(expected));
+            let cell = &terminal.backend().inner.buffer()[(expected.x, expected.y)];
+            let style = if draft.is_empty() {
+                state.editor.placeholder_style().unwrap()
+            } else {
+                state.editor.style()
+            };
+            assert_eq!(Some(cell.fg), style.fg);
+            assert_eq!(Some(cell.bg), style.bg);
+            assert_eq!(
+                cell.modifier, style.add_modifier,
+                "{draft:?} at column {column}, monochrome={monochrome}"
+            );
+        }
+    }
+}
+
+#[test]
 fn timer_redraw_keeps_cursor_hidden_until_back_in_composer() {
     let mut terminal = Terminal::new(AuditBackend::new()).unwrap();
     let mut state = state();
@@ -185,7 +225,7 @@ fn timer_redraw_keeps_cursor_hidden_until_back_in_composer() {
         state.last_elapsed = seconds;
         let hits = frame(&mut terminal, &mut state);
         // The five-character draft follows the prompt gutter.
-        let expected = Position::new(hits.composer.x + 9, hits.composer.y + 1);
+        let expected = Position::new(hits.composer_text.x + 5, hits.composer_text.y);
         assert_cursor(&mut terminal, Some(expected));
     }
     assert_eq!(state.editor.lines(), &["draft"]);
@@ -211,7 +251,10 @@ fn overlays_move_to_search_or_hide_and_restore_the_draft_cursor() {
     let hits = frame(&mut terminal, &mut state);
     assert_cursor(
         &mut terminal,
-        Some(Position::new(hits.composer.x + 9, hits.composer.y + 1)),
+        Some(Position::new(
+            hits.composer_text.x + 5,
+            hits.composer_text.y,
+        )),
     );
     assert_eq!(state.editor.lines(), &["draft"]);
 }
@@ -227,7 +270,7 @@ fn resizing_recomputes_cursor_and_hides_it_when_input_does_not_fit() {
         if width < 4 {
             assert_cursor(&mut terminal, None);
         } else {
-            let expected = Position::new(hits.composer.x + 9, hits.composer.y + 1);
+            let expected = Position::new(hits.composer_text.x + 5, hits.composer_text.y);
             assert!(Rect::new(0, 0, width, height).contains(expected));
             assert_cursor(&mut terminal, Some(expected));
         }

@@ -795,6 +795,7 @@ fn permission_switch_keeps_footer_positions_while_waiting_for_the_backend() {
         for draft in ["keep this draft", ""] {
             for rejected in [false, true] {
                 let mut client = Client::ready();
+                client.controller.state.hud.config.layout = aster_tui::hud::Layout::Compact;
                 client.controller.paste(draft.into());
                 let before = footer(&mut client.controller.state, columns);
                 let actions = client

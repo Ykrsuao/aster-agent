@@ -97,9 +97,9 @@ pub struct Host {
     pub instruction_files: Vec<String>,
 }
 
-#[derive(Default)]
 pub struct Hud {
     pub config: Config,
+    pub details_open: bool,
     pub telemetry: Telemetry,
     pub host: Host,
     pub problem: Option<String>,
@@ -109,6 +109,24 @@ pub struct Hud {
     pending: VecDeque<Telemetry>,
     last_poll: Option<Instant>,
     pub generation: u64,
+}
+
+impl Default for Hud {
+    fn default() -> Self {
+        Self {
+            config: Config::default(),
+            details_open: true,
+            telemetry: Telemetry::default(),
+            host: Host::default(),
+            problem: None,
+            config_path: None,
+            ledger_path: None,
+            previous: None,
+            pending: VecDeque::new(),
+            last_poll: None,
+            generation: 0,
+        }
+    }
 }
 
 impl Hud {
@@ -121,7 +139,10 @@ impl Hud {
         }
         paths.push(local.clone());
         match config::load(&paths) {
-            Ok(config) => self.config = config,
+            Ok(config) => {
+                self.details_open = config.layout == Layout::Band;
+                self.config = config;
+            }
             Err(error) => self.problem = Some(format!("{error:#}")),
         }
         let previous = local.with_extension("previous.json");
@@ -151,6 +172,10 @@ impl Hud {
     }
 
     pub fn configure(&mut self, command: &str) -> anyhow::Result<()> {
+        if command == "details" {
+            self.details_open = !self.details_open;
+            return Ok(());
+        }
         let next = if command == "undo" {
             self.previous
                 .clone()
@@ -172,6 +197,9 @@ impl Hud {
         if let Some(path) = self.config_path.as_ref().filter(|_| command != "reload") {
             config::save(&path.with_extension("previous.json"), &self.config)?;
             config::save(path, &next)?;
+        }
+        if next.layout != self.config.layout || matches!(command.trim(), "band" | "on" | "reset") {
+            self.details_open = next.layout == Layout::Band;
         }
         self.previous = Some(std::mem::replace(&mut self.config, next));
         self.problem = None;
@@ -274,36 +302,41 @@ impl Hud {
     pub fn choices(&self) -> Vec<crate::state::Choice> {
         let mut options = vec![
             (
+                if self.details_open {
+                    "Hide details"
+                } else {
+                    "Show details"
+                }
+                .to_owned(),
+                "Cache, costs, skills and runtime below the status band".to_owned(),
+                "details".to_owned(),
+            ),
+            (
                 "Live metrics and data sources".to_owned(),
                 "Inspect tokens, cost, cache, provider facts and collection errors".to_owned(),
                 "info".to_owned(),
             ),
             (
-                "Expanded layout".to_owned(),
-                "Model, workspace and usage with activity rows".to_owned(),
-                "expanded".to_owned(),
-            ),
-            (
-                "Full details".to_owned(),
-                "Show every metric; includes Git details and recorded day/week cost".to_owned(),
-                "full".to_owned(),
-            ),
-            (
-                "Compact layout".to_owned(),
-                "Combine status on wide terminals; keep important values when narrow".to_owned(),
-                "compact".to_owned(),
-            ),
-            (
-                "Hide HUD".to_owned(),
-                "Use /hud to show it again".to_owned(),
-                "off".to_owned(),
+                if self.config.layout == Layout::Hidden {
+                    "Show HUD"
+                } else {
+                    "Hide HUD"
+                }
+                .to_owned(),
+                "Toggle the status display".to_owned(),
+                if self.config.layout == Layout::Hidden {
+                    "on"
+                } else {
+                    "off"
+                }
+                .to_owned(),
             ),
         ];
         for element in config::ELEMENTS {
             let shown = self.config.elements.iter().any(|item| item == element);
             options.push((
                 format!("{} {element}", if shown { "[✓]" } else { "[ ]" }),
-                "Enter toggles this row; /hud set elements [...] changes its order".into(),
+                "Enter toggles this HUD element".into(),
                 format!("{} {element}", if shown { "hide" } else { "show" }),
             ));
         }
@@ -315,12 +348,12 @@ impl Hud {
             ),
             (
                 "Show full workspace path".into(),
-                "Default: folder name; /hud set path_levels 1 restores it".into(),
+                "Default: full path; /hud set path_levels 1 shows the folder name".into(),
                 "set path_levels 0".into(),
             ),
             (
                 "Restore defaults".into(),
-                "Replace HUD settings with the defaults".into(),
+                "Restore the full status band with open details".into(),
                 "reset".into(),
             ),
             (
@@ -347,7 +380,7 @@ impl Hud {
     }
 
     pub fn diagnostics(&self) -> String {
-        format!("HUD settings: {}\n{}\n\nSession usage (including restored model responses):\n{}\n\nGit: {:?}\nHost memory (used/total bytes): {:?}\nRecorded cost today: {:?} USD{} · this week: {:?} USD{}\nExternal quota windows: {:?}\nUsage ledger: {}\nPending usage records: {}\n{}\n{}\n\nMissing provider values are unavailable, including cache expiry and account quotas.\nDay/week costs include usage recorded by this TUI, across workspaces.\n≥ marks a known subtotal with unpriced calls.\n\n/hud set KEY VALUE · /hud show ELEMENT · /hud hide ELEMENT\n/hud compact · /hud expanded · /hud full · /hud reset · /hud undo",
+        format!("HUD settings: {}\n{}\n\nSession usage (including restored model responses):\n{}\n\nGit: {:?}\nHost memory (used/total bytes): {:?}\nRecorded cost today: {:?} USD{} · this week: {:?} USD{}\nExternal quota windows: {:?}\nUsage ledger: {}\nPending usage records: {}\n{}\n{}\n\nMissing provider values are unavailable, including cache expiry and account quotas.\nDay/week costs include usage recorded by this TUI, across workspaces.\n≥ marks a known subtotal with unpriced calls.\n\n/hud set KEY VALUE · /hud show ELEMENT · /hud hide ELEMENT\n/hud details · /hud on · /hud off · /hud reset · /hud undo",
             self.config_path.as_ref().map_or("in-memory".into(), |path| path.display().to_string()),
             serde_json::to_string_pretty(&self.config).unwrap_or_default(),
             serde_json::to_string_pretty(&self.telemetry).unwrap_or_default(),

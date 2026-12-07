@@ -54,7 +54,8 @@ when you press Enter, your message appears immediately in the conversation.
 The status line shows `Connecting…` or `Starting conversation…` until it can be
 sent. Press Esc to bring the waiting message back for editing. Multiple waiting
 messages also show a count; paused sending is labeled explicitly.
-Messages submitted during an active turn use `queued`.
+Messages submitted with Tab during an active turn use `queued`. Enter sends a
+text correction when steering is supported.
 `--resume ID` reopens a chosen session. `--continue` reopens the most recent
 session, or starts a new conversation when there is no history.
 
@@ -66,9 +67,16 @@ Launcher discovery checks this override, a bundled `aster_cli/bin` binary, the
 checkout's release build, then PATH. It never downloads or compiles code during
 startup. Rebuild after changing Rust sources.
 
-The session title sits on the input box's upper-left border. A configurable HUD
-below the input shows the model, workspace folder, Git status and usage. Click
-the project row or use `/status` to view the full workspace path.
+The session header shows the app version and workspace path.
+New conversations show a task hint and a short list of available commands.
+The shaded, borderless `›` composer fills the terminal width. Below it, the default
+HUD groups the full model, reasoning and confirmed permissions on the first row,
+with workspace and Git below. Measured context, session cost and cache hit rate
+appear only when available. Press `?` with empty input for shortcuts.
+Completed turns keep their dimmed `Worked for …` line with the answer in the
+conversation. Running turns keep the elapsed time and Esc stop control above
+the composer, including when the task title is long. Settings and approval
+pickers use bottom placement, numbered choices and reversed selection.
 
 Native execution is the default. To use the optional microsandbox runtime:
 
@@ -82,18 +90,21 @@ overrides the environment. See
 
 ## HUD
 
-The HUD adapts [claude-hud](https://github.com/jarrodwatts/claude-hud)'s status
-display ideas to Aster's ACP events, runtime tasks and local workspace. The default
-is compact and uses at most three rows: project and usage share a row when the
-width allows, followed by tool, plan and background-job activity when space is
-available. During a conversation, compact layouts are also limited to one eighth
-of the window height (at least one row when space permits). Expanded and full
-layouts show the configured rows while reserving space for the conversation and
-composer, including after typing or sending a message. Growing drafts,
+The default HUD is a status band. It groups model, reasoning and Permissions on the
+first row, workspace and Git on the next, then the original context bar and
+live token, cache-hit and day/week cost summaries. Context shows both percentage
+and token capacity. Long names wrap without shortening; unavailable values stay
+hidden. Details open on startup and after restoring defaults.
+Use the details switch in `/hud`, or run `/hud details`, to collapse or expand
+cache, cost, skills and runtime information without changing your draft or saved layout. `/hud info`
+opens all data when the window is too short.
+
+The HUD reserves space for the conversation and composer, including after typing
+or sending a message. Growing drafts,
 attachments and queued messages can reduce the available HUD space. Short
 windows prioritize usage and cost when only one HUD row fits. The project row
-reserves room for the current permissions and reasoning level before the path
-and Git details; compact mode uses two rows when merging would hide those controls.
+keeps the current permissions and reasoning level alongside the model, with the
+workspace path and Git details on the next row.
 The shortcut hint sits immediately below the HUD, without extra blank rows.
 It prioritizes sending, Shift+Tab permissions and F1 help, then adds relevant
 editing and attachment controls as space permits. F1 lists the remaining keys.
@@ -101,31 +112,28 @@ Repeated task status stays in the activity line when it already contains the sam
 information; plan progress and background work retain their own summaries.
 The activity timer uses whole seconds, and Esc appears only for a cancellable
 operation when no panel has captured the key.
-Expanded layouts align metric labels in terminals at least 60 columns wide.
 Labels and separators are muted; reported values are brighter, with bold accents
 for the model, selected reasoning level and measured context usage. Pending and
 unavailable values stay subdued. Activity markers distinguish running, completed
-and failed work without adding rows. Narrow layouts drop the label padding.
-The welcome page shows the configured HUD rows while reserving space for the
-Aster wordmark and menu. It reduces spacing and uses two menu columns when
-needed, so the full HUD and complete artwork fit in an 80-column, 24-row window.
-When the artwork cannot fit, a compact `ASTER` wordmark remains visible above
-the menu.
+and failed work without adding rows. Long names wrap in narrow windows.
+The welcome page reserves space for the compact session header before showing
+configured HUD rows. The header stays visible while composing the first message.
 
-`/hud` opens a searchable settings menu; `/hud info` shows current values, their
+`/hud` opens a searchable menu for fields, details and visibility, without layout
+presets. `/hud info` shows current values, their
 sources, configuration paths and collection errors. Click a HUD row to open the
 matching inspector (`/status`, `/context`, `/effort`, `/tools` or `/tasks`); metric rows open
 `/hud info`. Dragging selects and copies text instead of activating the row.
 
 | Command | Effect |
 | --- | --- |
-| `/hud compact` | Combine project and usage on wide terminals |
-| `/hud expanded` | Give each enabled element its own row |
-| `/hud full` | Enable all elements, Git details and day/week costs; allow up to 16 rows within the window's height budget |
-| `/hud off` | Hide the HUD; `/hud expanded` shows it again |
+| `/hud` | Open HUD settings |
+| `/hud info` | Inspect metrics, data sources and collection errors |
+| `/hud details` | Expand or collapse status-band details for this run |
+| `/hud off` / `/hud on` | Hide or show the status band |
 | `/hud show ELEMENT` / `/hud hide ELEMENT` | Add or remove an element |
 | `/hud set KEY VALUE` | Change a setting; values accept JSON or a plain string |
-| `/hud reset` | Restore built-in defaults |
+| `/hud reset` | Restore the complete status band with open details |
 | `/hud undo` | Restore the previous settings; available after restarting too |
 | `/hud reload` | Apply manual edits to global and workspace settings |
 
@@ -135,6 +143,7 @@ The workspace's `.aster/tui-hud.json` overrides global values. Changes made thro
 `/hud` save the effective configuration atomically to the workspace file, with
 the previous configuration in `.aster/tui-hud.previous.json`. Invalid settings
 produce an explanation and preserve the current configuration.
+If a saved workspace layout hides the HUD, `/hud on` shows the status band again.
 
 For example:
 
@@ -148,24 +157,24 @@ For example:
 
 | Setting | Default and accepted values |
 | --- | --- |
-| `layout` | `compact`; also `expanded`, `hidden` |
-| `elements` | Ordered array: `project`, `usage`, `tools`, `tasks`, `agents`; additional names: `reasoning`, `tokens`, `cache`, `cost`, `skills`, `memory`, `limits`, `session`, `custom` |
-| `path_levels` | `1` trailing workspace component; `0` shows the full path; maximum `8` |
-| `max_rows`, `max_width` | `3` rows (1–16), `160` columns (20–400); the row count is also limited by window height and available conversation space |
-| `context_value` | `percent`; also `tokens`, `remaining`, `both` |
+| `layout` | `band`; saved `codex`, `compact`, `expanded`, `hidden` values remain supported |
+| `elements` | All fields enabled: `project`, `usage`, `reasoning`, `tokens`, `cache`, `cost`, `tools`, `tasks`, `agents`, `skills`, `memory`, `limits`, `session`, `custom`; unavailable data stays hidden |
+| `path_levels` | `0` shows the full path; positive values retain that many trailing components; maximum `8` |
+| `max_rows`, `max_width` | `16` rows (1–16), `160` columns (20–400); the row count is also limited by window height and available conversation space |
+| `context_value` | `tokens` shows percentage and capacity; also `percent`, `remaining`, `both` |
 | `context_bar` | `true`; hide the bar with `false` |
 | `token_scope` | `session`; `request` shows token/cache counts for the latest foreground response |
 | `warning_percent`, `critical_percent` | `70`, `85`; warning must be below critical, both within 0–100 |
-| `git`, `git_details` | `true`, `false`; details add file and line-change counts |
+| `git`, `git_details` | `true`, `true`; details add file and line-change counts |
 | `refresh_seconds` | `5` (2–120) for background host collection; pending accounting is saved sooner |
 | `activity_limit` | `3` (1–8) visible tool/job/skill names per row |
-| `daily_cost`, `weekly_cost` | `false`, `false`; show recorded totals in the `cost` row |
+| `daily_cost`, `weekly_cost` | `true`, `true`; show recorded totals in the `cost` row |
 | `model_format`, `model_override` | `full` (`short` omits the prefix before the last colon), empty display override |
 | `provider` | Empty; use the backend's provider label, or supply a display override |
 | `custom_text` | Empty; literal text for the `custom` row |
 | `external_usage_path` | Empty; optional absolute or workspace-relative JSON snapshot path |
 | `external_usage_ttl_seconds` | `300` (1–86400); freshness threshold for quotas and maximum age of external snapshots and cache-expiry observations |
-| `language` | `en`; `zh` uses Chinese HUD row labels |
+| `language` | `en`; `zh` uses Chinese HUD labels |
 | `colors` | Empty; overrides for `model`, `project`, `text`, `muted`, `context`, `warning`, `critical`, using strings `#rrggbb`, `0`–`255` or `reset`. An explicit `{}` clears inherited colors. |
 
 `NO_COLOR` overrides HUD color settings. Display overrides do not change the actual
@@ -404,9 +413,11 @@ measurements from a live model session.
 
 | Key | Action |
 | --- | --- |
-| Enter | Send a message; queue it while preparing or while a prompt is running |
+| Enter | Send a message; steer a running task when supported; queue while preparing or when steering is unavailable |
+| Tab while working | Queue a message for the next turn |
+| `?` with empty input | Toggle the shortcut guide; typing closes it and edits the draft |
 | Alt+S | Send the current text as a correction to the running task |
-| Alt+Enter / Shift+Enter | New line (Shift+Enter depends on terminal support) |
+| Ctrl+J / Alt+Enter / Shift+Enter | New line (Shift+Enter depends on terminal support) |
 | Shift+Tab (no popup open) | Cycle permissions, including during a task: Auto → Manual → Accept edits → Plan → Auto |
 | Click / drag inside input | Position the cursor / select text; releasing the mouse copies it, and Shift+click extends the selection |
 | Ctrl+C / Ctrl+X with selected input and no popup open | Copy / cut the selection to the system clipboard |
@@ -451,7 +462,7 @@ Enter executes the selected command. Esc hides the list without changing the
 draft. The Ctrl+K palette inserts commands with arguments only when the composer
 is empty; an existing draft, cursor and undo history are preserved.
 Type `/resume ` followed by a session ID or unique prefix. You can draft a
-message during execution; Enter queues ordinary messages and shows what is next
+message during execution; Tab queues messages and shows what is next
 above the composer. Messages run one at a time after the current turn finishes,
 including a confirmed cancellation. Errors and cancellation timeouts pause the
 queue; Ctrl+S continues. An already paused queue stays paused. Ctrl+E opens the
@@ -548,11 +559,11 @@ Commands: `/new`, `/sessions`, `/resume ID`, `/drafts`, `/tree`, `/rewind`, `/se
 `/permissions [auto|manual|accept_edits|plan]`, `/sandbox [on|off]`, `/tasks`, `/stop JOB-ID`, `/tools`,
 `/changes`, `/undo`, `/status`, `/context [all]`, `/skills`, `/mcp [reconnect NAME]`, `/hud`, `/logs`, `/help`, `/cancel`, `/exit` and commands
 advertised by the agent.
-The interface follows the layout observed in Grok Build 1.0.77: a grayscale
-canvas, full-width conversation, compact bordered composer and session title on
-its top border. The HUD adds model, project and activity rows below the composer.
-The welcome menu centers available
-actions; typing immediately focuses the conversation. Alt+B opens the sidebar when the terminal has at
+The interface follows Codex CLI 0.174.0: terminal-native colors, a compact session
+header, a full-width conversation, a borderless `›` composer and contextual footer.
+Messages and tool activity share the `•` marker; user input uses `›`. Command
+suggestions sit above the draft with a reversed selection; model, session and
+permission pickers dock at the bottom. Alt+B opens the sidebar when the terminal has at
 least 104 columns and 20 rows. Smaller windows retain the conversation and composer.
 The composer wraps long input and grows up to eight visual rows, including Chinese
 and emoji, without inserting newlines into the message. Up/Down and Home/End move
@@ -572,12 +583,14 @@ not saved as submitted history. Shortcut hints sit below it and
 running status sits above it. Inline commands support mouse selection and wheel
 navigation; Ctrl+K, session and search pickers size themselves to their contents.
 `NO_COLOR` uses terminal default colors with text markers and emphasis.
-See [reference observations](docs/grok-reference.md) for the evidence and remaining differences.
+See [reference observations](docs/codex-reference.md) for the version and checks.
 
 ## Steering during execution
 
-Enter queues the draft for the next turn. Alt+S or `/steer TEXT` instead sends a
-text correction to the current turn. The receipt distinguishes **received** from
+Tab queues the draft for the next turn. Enter, Alt+S or `/steer TEXT` sends a
+text correction to the current turn when steering is supported. Enter queues
+messages containing attachments, because steering accepts text only.
+The receipt distinguishes **received** from
 **included in the model request**. The correction joins the next model request at
 a safe execution boundary; a cell already executing can finish before it takes
 effect. It does not undo that cell's effects. Use Esc to stop the foreground task.

@@ -2221,7 +2221,26 @@ mod tests {
             } else {
                 "first second"
             };
-            let x = area.x + body.find(selected).unwrap() as u16;
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(110, 32)).unwrap();
+            terminal
+                .draw(|frame| {
+                    ui::draw(frame, &mut controller.state);
+                })
+                .unwrap();
+            let (text_x, text_y) = (area.y..area.bottom())
+                .find_map(|y| {
+                    let line: String = (area.x..area.right())
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect();
+                    line.find(body).map(|x| {
+                        (
+                            area.x + unicode_width::UnicodeWidthStr::width(&line[..x]) as u16,
+                            y,
+                        )
+                    })
+                })
+                .expect("visible source text");
+            let x = text_x + body.find(selected).unwrap() as u16;
             for (kind, column) in [
                 (MouseEventKind::Down(MouseButton::Left), x),
                 (
@@ -2235,7 +2254,7 @@ mod tests {
             ] {
                 let hits = rendered_hits(&mut controller);
                 let outcome =
-                    handle_mouse(&mut controller, &hits, right_mouse(kind, column, area.y));
+                    handle_mouse(&mut controller, &hits, right_mouse(kind, column, text_y));
                 dispatch(
                     outcome.actions,
                     &mut controller,
@@ -2683,8 +2702,8 @@ mod tests {
             .editor
             .move_cursor(tui_textarea::CursorMove::Jump(0, 6));
         let hits = rendered_hits(&mut controller);
-        let x = hits.composer.x + 1;
-        let y = hits.composer.y + 1;
+        let x = hits.composer_text.x;
+        let y = hits.composer_text.y;
         assert!(matches!(
             mouse_paste(
                 &controller,
@@ -2744,8 +2763,8 @@ mod tests {
                 &hits,
                 right_mouse(
                     MouseEventKind::Down(MouseButton::Right),
-                    hits.composer.x + 1,
-                    hits.composer.y + 1
+                    hits.composer_text.x,
+                    hits.composer_text.y
                 )
             )
             .is_none());

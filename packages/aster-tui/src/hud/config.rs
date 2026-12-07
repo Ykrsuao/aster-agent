@@ -13,9 +13,11 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
-    #[default]
+    Codex,
     Compact,
     Expanded,
+    #[default]
+    Band,
     Hidden,
 }
 
@@ -70,24 +72,25 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            layout: Layout::Compact,
-            elements: ["project", "usage", "tools", "tasks", "agents"]
-                .map(str::to_owned)
-                .into(),
-            path_levels: 1,
-            max_rows: 3,
+            layout: Layout::Band,
+            elements: ELEMENTS
+                .iter()
+                .map(|element| (*element).to_owned())
+                .collect(),
+            path_levels: 0,
+            max_rows: 16,
             max_width: 160,
-            context_value: "percent".into(),
+            context_value: "tokens".into(),
             context_bar: true,
             token_scope: "session".into(),
             warning_percent: 70,
             critical_percent: 85,
             git: true,
-            git_details: false,
+            git_details: true,
             refresh_seconds: 5,
             activity_limit: 3,
-            daily_cost: false,
-            weekly_cost: false,
+            daily_cost: true,
+            weekly_cost: true,
             model_format: "full".into(),
             model_override: String::new(),
             provider: String::new(),
@@ -165,16 +168,18 @@ impl Config {
         let args = args.trim();
         if matches!(
             verb,
-            "compact" | "expanded" | "on" | "full" | "off" | "reset"
+            "codex" | "compact" | "expanded" | "on" | "full" | "band" | "off" | "reset"
         ) && !args.is_empty()
         {
             bail!("HUD {verb} takes no arguments");
         }
         match verb {
+            "codex" => next.layout = Layout::Codex,
             "compact" => next.layout = Layout::Compact,
-            "expanded" | "on" => next.layout = Layout::Expanded,
-            "full" => {
-                next.layout = Layout::Expanded;
+            "expanded" => next.layout = Layout::Expanded,
+            "on" => next.layout = Layout::Band,
+            "full" | "band" => {
+                next.layout = if verb == "band" { Layout::Band } else { Layout::Expanded };
                 next.elements = ELEMENTS
                     .iter()
                     .map(|element| (*element).to_owned())
@@ -183,12 +188,20 @@ impl Config {
                 next.daily_cost = true;
                 next.weekly_cost = true;
                 next.git_details = true;
+                if verb == "band" {
+                    next.model_format = "full".into();
+                    next.path_levels = 0;
+                    next.context_value = "tokens".into();
+                }
             }
             "off" => next.layout = Layout::Hidden,
             "reset" => next = Self::default(),
             "show" | "hide" => {
                 if !ELEMENTS.contains(&args.trim()) {
                     bail!("Unknown HUD element: {}", args.trim());
+                }
+                if next.layout == Layout::Codex {
+                    next.layout = Layout::Compact;
                 }
                 if verb == "hide" {
                     next.elements.retain(|key| key != args);
@@ -209,9 +222,12 @@ impl Config {
                 }
                 object[key] = value;
                 next = serde_json::from_value(object).context("Invalid HUD setting value")?;
+                if key == "elements" && next.layout == Layout::Codex {
+                    next.layout = Layout::Compact;
+                }
             }
             _ => bail!(
-                "Use /hud compact|expanded|off|show ELEMENT|hide ELEMENT|set KEY VALUE|reset|undo"
+                "Use /hud band|codex|compact|expanded|off|show ELEMENT|hide ELEMENT|set KEY VALUE|reset|undo"
             ),
         }
         next.validate()?;

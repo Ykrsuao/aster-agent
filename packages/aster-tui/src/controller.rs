@@ -1845,6 +1845,7 @@ impl Controller {
                     "" => self.state.open(Overlay::Hud),
                     "info" => self.state.open(Overlay::HudInfo),
                     _ => match self.state.hud.configure(argument) {
+                        Ok(()) if argument == "details" => {}
                         Ok(()) => self.state.status = "HUD settings saved".into(),
                         Err(error) => self.state.notice(format!("HUD: {error:#}"), true),
                     },
@@ -3981,7 +3982,13 @@ impl Controller {
                 } else {
                     self.in_flight = None;
                 }
+                let timed_turn = self.state.started.is_some();
                 self.finish_tools(if cancelled { "cancelled" } else { "completed" });
+                if timed_turn && !cancelled && reason == "end_turn" {
+                    if let Some(elapsed) = self.state.last_elapsed {
+                        self.state.entries.push(Entry::TurnComplete { elapsed });
+                    }
+                }
                 if !matches!(reason, "end_turn" | "cancelled") {
                     self.state
                         .notice(format!("Request stopped: {reason}"), true);
@@ -4850,6 +4857,9 @@ impl Controller {
         self.state.composer.cancel_pointer();
         self.state.exit_confirmation = None;
         self.state.escape_confirmation = None;
+        if self.state.overlay == Some(Overlay::Shortcuts) {
+            self.state.overlay = None;
+        }
         let text = clean(&text.replace("\r\n", "\n").replace('\r', "\n"));
         if let Some(overlay) = self.state.overlay {
             if self.state.overlay_searchable() {
@@ -5040,6 +5050,9 @@ impl Controller {
         }
         let before = self.state.editor.lines().to_vec();
         match key.code {
+            KeyCode::Char('?') if !ctrl && !alt && self.state.editor.lines() == [""] => {
+                self.state.open(Overlay::Shortcuts);
+            }
             KeyCode::Char('@')
                 if !ctrl && !alt && {
                     let tui_textarea::DataCursor(row, column) = self.state.editor.cursor();
@@ -5131,11 +5144,27 @@ impl Controller {
             }
             KeyCode::Esc if key.modifiers == KeyModifiers::NONE => return self.escape(),
             KeyCode::Esc => {}
+            KeyCode::Char('j') if ctrl && !alt => {
+                self.state.editor.insert_newline();
+            }
+            KeyCode::Tab
+                if !ctrl && !alt && self.state.busy() && self.state.active_turn_id.is_some() =>
+            {
+                return self.send_editor(self.state.editor.lines().join("\n"));
+            }
             KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.state.editor.insert_newline();
             }
             KeyCode::Enter => {
                 let text = self.state.editor.lines().join("\n");
+                if self.state.steering_supported
+                    && self.state.phase == Phase::Busy
+                    && self.state.active_turn_id.is_some()
+                    && self.state.attachments.is_empty()
+                    && !text.trim_start().starts_with('/')
+                {
+                    return self.steer(text);
+                }
                 return self.send_editor(text);
             }
             _ => {
@@ -5411,6 +5440,14 @@ impl Controller {
     }
 
     fn overlay_key(&mut self, overlay: Overlay, key: KeyEvent) -> Vec<Action> {
+        if overlay == Overlay::Shortcuts {
+            self.state.overlay = None;
+            return if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
+                vec![]
+            } else {
+                self.key(key)
+            };
+        }
         if overlay == Overlay::Mcp && key.modifiers == KeyModifiers::CONTROL {
             if key.code == KeyCode::Char('r') {
                 return if key.kind == KeyEventKind::Repeat {
@@ -5491,6 +5528,28 @@ impl Controller {
         }
         if overlay == Overlay::Approval {
             return self.approval_key(key);
+        }
+        if matches!(
+            overlay,
+            Overlay::Models
+                | Overlay::Reasoning
+                | Overlay::Modes
+                | Overlay::Permissions
+                | Overlay::Sandbox
+        ) && self.state.query.is_empty()
+            && key.modifiers == KeyModifiers::NONE
+        {
+            if let KeyCode::Char(digit @ '1'..='9') = key.code {
+                if key.kind != KeyEventKind::Press {
+                    return vec![];
+                }
+                let index = digit as usize - '1' as usize;
+                if index < self.state.choices().len() {
+                    self.state.selected = index;
+                    return self
+                        .overlay_key(overlay, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                }
+            }
         }
         if matches!(overlay, Overlay::Models | Overlay::Reasoning)
             && key.modifiers == KeyModifiers::NONE
@@ -6387,17 +6446,17 @@ mod tests {
     }
 
     #[test]
-    fn steering_keeps_enter_as_queue_and_waits_for_ack_before_clearing() {
+    fn tab_queues_and_enter_steers_waiting_for_ack_before_clearing() {
         let mut c = running_with_steering();
         c.paste("next turn".into());
         assert!(c
-            .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .is_empty());
         assert_eq!(c.state.queued.front().unwrap(), "next turn");
         c.paste("  改为只检查\nkeep indentation\n".into());
         let original = c.state.editor.lines().join("\n");
         let started = c.state.started;
-        let actions = c.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT));
+        let actions = c.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let params = register_steer(&mut c, actions);
         assert_eq!(params["text"], original);
         assert_eq!(c.state.editor.lines().join("\n"), original);

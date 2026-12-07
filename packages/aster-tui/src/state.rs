@@ -37,6 +37,7 @@ pub enum Entry {
     User(String),
     Assistant(String),
     Tool(Tool),
+    TurnComplete { elapsed: f64 },
     Notice { text: String, error: bool },
 }
 
@@ -184,6 +185,7 @@ pub enum Overlay {
     Tools,
     Changes,
     Help,
+    Shortcuts,
     Diagnostics,
     Hud,
     HudInfo,
@@ -1610,7 +1612,7 @@ pub fn default_commands() -> Vec<Command> {
         ("/status", "Show workspace, model and session"),
         (
             "/hud",
-            "Configure status rows, layout, colors and usage sources",
+            "Configure status fields, details, colors and usage sources",
         ),
         (
             "/context",

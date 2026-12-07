@@ -14,6 +14,9 @@ use unicode_width::UnicodeWidthStr;
 fn color(value: Color, fallback: &str) -> String {
     match value {
         Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Color::Black => "#000000".into(),
+        Color::DarkGray => "#808080".into(),
+        Color::White => "#ffffff".into(),
         _ => fallback.into(),
     }
 }
@@ -151,6 +154,23 @@ fn main() {
         state.session_id = Some("session-current".into());
     }
     match mode {
+        "completed" => {
+            state.phase = Phase::Ready;
+            state.active_turn_id = None;
+            state.started = None;
+            state.status = "Ready".into();
+            state.editor = Default::default();
+            for entry in &mut state.entries {
+                if let Entry::Tool(tool) = entry {
+                    tool.status = "completed".into();
+                    tool.elapsed = Some(tool.elapsed_seconds().unwrap_or(4.0));
+                }
+            }
+            state.entries.push(Entry::Assistant(
+                "Updated the terminal layout. The interaction tests pass.".into(),
+            ));
+            state.entries.push(Entry::TurnComplete { elapsed: 65.0 });
+        }
         "skills" | "skills-detail" | "skills-empty" | "skills-error" => {
             state.skills.supported = true;
             state.skills.items = vec![
@@ -731,6 +751,29 @@ fn main() {
                     {"title":"Check ACP usage","status":"done","elapsedSeconds":23}]
         });
         match mode {
+            "hud-band" | "hud-band-details" | "hud-band-long" | "hud-band-empty" => {
+                state.hud.configure("band").unwrap();
+                if mode == "hud-band-long" {
+                    state.model =
+                        "global:research-team/deepseek-v4.1-flash-long-context-preview".into();
+                    state.workspace = "E:/workspaces/agent-platform/projects/aster-agent".into();
+                    state.hud.host.git.as_mut().unwrap().branch =
+                        "codex/preserve-original-hud-and-improve-terminal-layout".into();
+                }
+                if mode == "hud-band-empty" {
+                    state.hud.telemetry = Default::default();
+                    state.hud.host = Default::default();
+                    state.context_ratio = None;
+                    state.context_snapshot = None;
+                    state.context_window = None;
+                    state.usage.clear();
+                    state.cost.clear();
+                    state.tasks = Value::Null;
+                    state.entries.clear();
+                    state.phase = Phase::Ready;
+                    state.started = None;
+                }
+            }
             "hud-full" | "hud-tokens" | "hud-unknown" | "hud-monochrome" => {
                 state.hud.configure("full").unwrap()
             }
@@ -957,14 +1000,21 @@ fn main() {
                 continuation -= 1;
                 continue;
             }
-            let (foreground, background) =
-                if cell.modifier.contains(ratatui::style::Modifier::REVERSED) {
-                    (cell.bg, cell.fg)
+            let foreground = color(
+                cell.fg,
+                if cell.modifier.contains(ratatui::style::Modifier::DIM) {
+                    "#808080"
                 } else {
-                    (cell.fg, cell.bg)
+                    "#e1e1e1"
+                },
+            );
+            let background = color(cell.bg, "#141414");
+            (previous_fg, previous_bg) =
+                if cell.modifier.contains(ratatui::style::Modifier::REVERSED) {
+                    (background, foreground)
+                } else {
+                    (foreground, background)
                 };
-            previous_fg = color(foreground, "#e1e1e1");
-            previous_bg = color(background, "#141414");
             continuation = cell.symbol().width().saturating_sub(1);
             cells.push(
                 json!({"text":cell.symbol(),"fg":previous_fg,"bg":previous_bg,

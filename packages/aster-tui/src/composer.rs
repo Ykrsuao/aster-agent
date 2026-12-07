@@ -380,10 +380,8 @@ pub(crate) fn draw(
         return None;
     }
     let style = editor.style();
-    let cursor_style = editor.cursor_style();
     let selection_style = editor.selection_style();
     let selection = editor.selection_range();
-    let cursor = editor.cursor();
     let layout = layout(editor, state.width);
     let height = usize::from(area.height);
     state.top = state.top.min(layout.rows.len().saturating_sub(height));
@@ -396,12 +394,7 @@ pub(crate) fn draw(
         frame.render_widget(
             Paragraph::new(editor.placeholder_text())
                 .style(editor.placeholder_style().unwrap_or(style)),
-            Rect::new(
-                area.x + 1,
-                area.y,
-                area.width.saturating_sub(1),
-                area.height,
-            ),
+            area,
         );
     }
     for (offset, row) in layout.rows.iter().skip(state.top).take(height).enumerate() {
@@ -410,11 +403,7 @@ pub(crate) fn draw(
             let selected = selection.is_some_and(|(start, end)| {
                 (row.line, glyph.end) > start && (row.line, glyph.start) < end
             });
-            let is_cursor =
-                focused && cursor.0 == row.line && cursor.1 >= glyph.start && cursor.1 < glyph.end;
-            let glyph_style = if is_cursor {
-                style.patch(cursor_style)
-            } else if selected {
+            let glyph_style = if selected {
                 style.patch(selection_style)
             } else {
                 style
@@ -430,23 +419,15 @@ pub(crate) fn draw(
             );
             x += glyph.width;
         }
-        let end_cursor = focused && layout.cursor.0 == state.top + offset && layout.cursor.1 == x;
         let selected_newline = selection
             .is_some_and(|(start, end)| (row.line, row.end) >= start && (row.line, row.end) < end)
             && layout
                 .rows
                 .get(state.top + offset + 1)
                 .is_none_or(|next| next.line != row.line);
-        if x < state.width && (end_cursor || selected_newline) {
+        if x < state.width && selected_newline {
             frame.render_widget(
-                Span::styled(
-                    " ",
-                    style.patch(if end_cursor {
-                        cursor_style
-                    } else {
-                        selection_style
-                    }),
-                ),
+                Span::styled(" ", style.patch(selection_style)),
                 Rect::new(area.x + x as u16, area.y + offset as u16, 1, 1),
             );
         }
@@ -566,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn drawing_keeps_cursor_visible_and_selection_styled_without_mutating_editor() {
+    fn drawing_returns_cursor_and_preserves_selection_without_mutating_editor() {
         let mut editor = TextArea::default();
         editor.insert_str("abcdefghijklmnopqrstuvwxyz中文");
         editor.set_style(Style::default().fg(Color::White));
@@ -583,7 +564,12 @@ mod tests {
         terminal
             .draw(|frame| drawn_cursor = draw(frame, frame.area(), &mut editor, &mut state, true))
             .unwrap();
-        assert!(drawn_cursor.is_some_and(|cursor| cursor.x < 8 && cursor.y < 3));
+        let position = drawn_cursor.unwrap();
+        assert!(position.x < 8 && position.y < 3);
+        assert_eq!(
+            terminal.backend().buffer()[(position.x, position.y)].bg,
+            Color::Blue
+        );
         assert!(state.top > 0);
         assert!(terminal
             .backend()
@@ -599,9 +585,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_editor_keeps_placeholder_and_cursor_in_separate_cells() {
+    fn empty_editor_keeps_placeholder_under_the_cursor() {
         let mut editor = TextArea::default();
         editor.set_placeholder_text("Type a message...");
+        editor.set_placeholder_style(Style::default().fg(Color::DarkGray));
+        editor.set_cursor_style(Style::default().bg(Color::Yellow));
         let mut state = ComposerState::default();
         let mut terminal = Terminal::new(TestBackend::new(24, 1)).unwrap();
         let mut drawn_cursor = None;
@@ -616,7 +604,9 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.starts_with(" Type a message..."));
+        assert!(text.starts_with("Type a message..."));
+        assert_eq!(terminal.backend().buffer()[(0, 0)].bg, Color::Reset);
+        assert_eq!(terminal.backend().buffer()[(0, 0)].fg, Color::DarkGray);
         assert_eq!(editor.lines(), &[""]);
     }
 
