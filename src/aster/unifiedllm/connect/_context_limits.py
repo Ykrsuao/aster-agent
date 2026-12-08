@@ -12,6 +12,7 @@ reused after the entry is pointed somewhere else.
 
 from copy import deepcopy
 
+from ._server_details import token_limit
 from ._verification import effective_route_scope
 
 
@@ -19,7 +20,7 @@ def bound_context_window(declared: int, *, model: str, endpoint_model: dict | No
     """Return the declared and effective context window for ``model``.
 
     ``endpoint_model`` is the endpoint's listing record. It is used only if its
-    ``id`` equals ``model``, and only its positive integer ``context_window``,
+    ``id`` equals ``model``, and only its positive whole-number ``context_window``,
     ``context_length`` and ``max_input_tokens`` fields count; the input-only
     limit is treated as a cautious upper bound as well. Output limits, formats
     and guessed matches against other models or catalogues are ignored.
@@ -36,9 +37,9 @@ def bound_context_window(declared: int, *, model: str, endpoint_model: dict | No
     limits = []
     if server.get("id") == model:
         limits = [
-            (server[key], "endpoint_input_limit" if key == "max_input_tokens" else "endpoint")
+            (value, "endpoint_input_limit" if key == "max_input_tokens" else "endpoint")
             for key in ("context_window", "context_length", "max_input_tokens")
-            if type(server.get(key)) is int and server[key] > 0
+            if (value := token_limit(server.get(key))) is not None
         ]
     ceiling, source = min(limits, key=lambda item: item[0]) if limits else (None, "user")
     effective = min(declared, ceiling) if ceiling is not None else declared
@@ -96,19 +97,19 @@ def apply_context_window(
     # A listing record passed in by the caller with the matching ID is treated
     # as current endpoint data. (Stored data must pass scoped_endpoint_limits
     # before it is passed in here.)
-    if (endpoint_model or {}).get("id") == model:
+    if endpoint_model is not None and endpoint_model.get("id") == model:
         old = scoped_endpoint_limits(result)
         provenance["endpoint_limits"] = {
             **({"url": old["url"]} if "url" in old else {}),
             **{
-                key: endpoint_model[key]
+                key: value
                 for key in (
                     "context_window",
                     "context_length",
                     "max_input_tokens",
                     "max_output_tokens",
                 )
-                if type(endpoint_model.get(key)) is int and endpoint_model[key] > 0
+                if (value := token_limit(endpoint_model.get(key))) is not None
             },
         }
         provenance["endpoint_model_id"] = model

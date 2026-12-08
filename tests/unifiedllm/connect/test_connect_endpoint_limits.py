@@ -128,6 +128,31 @@ def test_plan_normalizes_whole_number_limits(catalogue, endpoint, window, ceilin
     assert (catalogue, endpoint) == before
 
 
+def test_explicit_context_window_respects_whole_number_endpoint_limits():
+    entry = connect.plan(
+        "local",
+        "model",
+        "chat",
+        "https://models.example/v1",
+        "",
+        context_window=16384,
+        endpoint_model={
+            "id": "model",
+            "context_window": 8192.0,
+            "max_input_tokens": 4096.0,
+            "max_output_tokens": 1024.0,
+        },
+    ).entry
+    assert entry["context_window"] == 4096
+    assert entry["provenance"]["context_window"]["effective_source"] == "endpoint_input_limit"
+
+    edited = connect.configure_entry({**entry, "context_window": 32768})
+    assert edited["context_window"] == 4096
+    limits = connect.scoped_endpoint_limits(edited)
+    assert limits["max_output_tokens"] == 1024
+    assert type(limits["max_output_tokens"]) is int
+
+
 def test_unknown_context_is_visible_in_library_plan():
     entry = connect.plan("local", "model", "chat", "https://models.example/v1", "").entry
     assert "Context window not listed" in entry["provenance"]["warnings"][0]
