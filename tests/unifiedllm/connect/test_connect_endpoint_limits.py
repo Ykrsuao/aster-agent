@@ -76,6 +76,58 @@ async def test_discovery_keeps_input_and_context_distinct(monkeypatch):
     assert merged["endpoint_limits"]["context_window"] == 120000
 
 
+@pytest.mark.parametrize(
+    "catalogue,endpoint,window,ceiling",
+    [
+        (
+            {
+                "context_length": 1024.0,
+                "top_provider": {"context_length": 4096.0, "max_completion_tokens": 128.0},
+            },
+            None,
+            1024,
+            128,
+        ),
+        (
+            {
+                "context_length": 8192.0,
+                "top_provider": {"context_length": 4096.0, "max_completion_tokens": 512.0},
+            },
+            None,
+            4096,
+            512,
+        ),
+        ({"context_length": 8192.0}, None, 8192, None),
+        (
+            {},
+            {"context_window": 8192.0, "max_input_tokens": 4096.0, "max_output_tokens": 1024.0},
+            4096,
+            1024,
+        ),
+    ],
+)
+def test_plan_normalizes_whole_number_limits(catalogue, endpoint, window, ceiling):
+    catalogue = {"id": "model", **catalogue}
+    before = deepcopy((catalogue, endpoint))
+    entry = connect.plan(
+        "local",
+        "model",
+        "chat",
+        "https://openrouter.ai/api/v1",
+        "",
+        catalogue=catalogue,
+        endpoint_model=endpoint,
+    ).entry
+    assert entry["context_window"] == window
+    assert type(entry["context_window"]) is int
+    if ceiling is not None:
+        declared = entry["provenance"]["catalogue_limits"]["max_completion_tokens"]
+        assert declared == ceiling
+        assert type(declared) is int
+    assert entry["max_tokens"] <= min(window, ceiling or window)
+    assert (catalogue, endpoint) == before
+
+
 def test_unknown_context_is_visible_in_library_plan():
     entry = connect.plan("local", "model", "chat", "https://models.example/v1", "").entry
     assert "Context window not listed" in entry["provenance"]["warnings"][0]

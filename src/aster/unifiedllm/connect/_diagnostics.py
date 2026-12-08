@@ -16,9 +16,18 @@ import os
 import re
 from importlib import metadata
 from pathlib import Path
+from typing import Any, overload
 
 
-def scrub_report(value, *, api_key=None, api_key_env=None):
+@overload
+def scrub_report(value: str, *, api_key=None, api_key_env=None) -> str: ...
+
+
+@overload
+def scrub_report(value: Any, *, api_key=None, api_key_env=None) -> Any: ...
+
+
+def scrub_report(value: Any, *, api_key=None, api_key_env=None) -> Any:
     """Return ``value`` with every occurrence of the API key replaced by ``[redacted]``.
 
     The key is ``api_key`` and/or the current value of the environment variable

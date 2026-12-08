@@ -34,15 +34,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import difflib
+import inspect
 import json
 import math
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import aclosing, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -60,12 +62,12 @@ from ._advertised_media import advertised_media_suggestions, media_metadata
 from ._context_limits import apply_context_window, bound_context_window, scoped_endpoint_limits
 from ._records import (
     TYPED_TEXT_BASELINE,
-    ProbeRecord,
     check_status,
     public_record,
     text_baseline_passed,
     text_baseline_reason,
 )
+from ._records import ProbeRecord as ProbeRecord
 from ._server_details import ModelDetails as ModelDetails
 from ._server_details import bounded_json, openrouter_facts, token_limit
 from ._server_details import server_details as server_details
@@ -127,7 +129,7 @@ def _include_rejected(exc: Exception) -> bool:
     "unsupported". Only a True/False answer is returned; the provider's error
     text is not kept.
     """
-    status = getattr(exc, "status_code", None)
+    status = getattr(exc, "_connect_http_status", getattr(exc, "status_code", None))
     if status not in {400, 422}:
         return False
     body = getattr(exc, "body", None)
@@ -168,7 +170,8 @@ def _cache_options_rejected(exc: Exception) -> bool:
     Requires HTTP 400/422 and a ``param`` or message naming one of
     ``CACHE_PARAMS``.
     """
-    if getattr(exc, "status_code", None) not in {400, 422}:
+    status = getattr(exc, "_connect_http_status", getattr(exc, "status_code", None))
+    if status not in {400, 422}:
         return False
     body = getattr(exc, "body", None)
     error = body.get("error", body) if isinstance(body, dict) else {}
@@ -436,12 +439,12 @@ class InterfaceResult:
 class ProbeUpdate:
     """Progress event from a running test: test ``name`` started or finished.
 
-    ``outcome`` is the test's probe record (``{"outcome": "running"}`` while
-    it runs).
+    ``outcome`` is the test's runtime record, including internal progress fields
+    (``{"outcome": "running"}`` while it runs).
     """
 
     name: str
-    outcome: ProbeRecord
+    outcome: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -662,7 +665,7 @@ async def discover(
                         or any(ord(c) < 32 for c in name)
                     ):
                         continue
-                    model = {"id": name}
+                    model: dict[str, Any] = {"id": name}
                     for field, candidates in (
                         (
                             "context_window",
@@ -681,9 +684,9 @@ async def discover(
                         ("max_input_tokens", ("max_input_tokens",)),
                     ):
                         for candidate in candidates:
-                            value = item.get(candidate)
-                            if token_limit(value) is not None:
-                                model[field] = token_limit(value)
+                            value = token_limit(item.get(candidate))
+                            if value is not None:
+                                model[field] = value
                                 if field != candidate:
                                     model.setdefault("metadata_fields", {})[field] = (
                                         "data[]." + candidate
@@ -748,9 +751,8 @@ async def discover(
                             ("context_length", "context_window"),
                             ("max_completion_tokens", "max_output_tokens"),
                         ):
-                            value = top.get(raw)
-                            if token_limit(value) is not None:
-                                value = token_limit(value)
+                            value = token_limit(top.get(raw))
+                            if value is not None:
                                 old = model.get(field)
                                 model[field] = min(old, value) if isinstance(old, int) else value
                                 if old is None or value < old:
@@ -1389,21 +1391,22 @@ def model_metadata(
     model's total context size. The endpoint's raw limits are kept in
     ``endpoint_limits``, and its media fields replace the catalogue's.
     """
-    result = deepcopy(catalogue or {"id": model})
+    result: dict[str, Any] = deepcopy(catalogue or {"id": model})
     sources = result.setdefault("limit_sources", {})
-    route_context = (result.get("top_provider") or {}).get("context_length")
-    if token_limit(route_context) is not None:
-        context = result.get("context_length")
+    top_provider = result.get("top_provider") or {}
+    route_context = token_limit(top_provider.get("context_length"))
+    if route_context is not None:
+        context = token_limit(result.get("context_length"))
         result["context_length"] = (
-            min(context, token_limit(route_context))
-            if token_limit(context) is not None
-            else token_limit(route_context)
+            min(context, route_context) if context is not None else route_context
         )
-    for field, value in (
-        ("context_length", result.get("context_length")),
-        ("max_completion_tokens", (result.get("top_provider") or {}).get("max_completion_tokens")),
+    for owner, field in (
+        (result, "context_length"),
+        (top_provider, "max_completion_tokens"),
     ):
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        value = token_limit(owner.get(field))
+        if value is not None:
+            owner[field] = value
             sources.setdefault(field, "catalogue")
     endpoint_model = endpoint_model or {}
     # Older callers may omit the ID; a record for a different model is ignored.
@@ -1411,8 +1414,8 @@ def model_metadata(
         endpoint_model = {}
     reported = {}
     for key in ("context_window", "context_length", "max_input_tokens", "max_output_tokens"):
-        value = endpoint_model.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        value = token_limit(endpoint_model.get(key))
+        if value is not None:
             reported[key] = value
     context = reported.get("context_window", reported.get("context_length"))
     input_limit = reported.get("max_input_tokens")
@@ -1815,7 +1818,7 @@ def plan(
         # Set the source labels here; labels already in the record are not
         # trusted as coming from the listing.
         selected_media_model = {
-            **selected_media_model,
+            **(selected_media_model or {}),
             "media_model_id": model,
             "media_source": endpoint_models_url or "endpoint listing",
         }
@@ -2191,7 +2194,7 @@ def plan(
     # If the Anthropic endpoint's own listing says this model supports
     # structured output, recommend Anthropic's native format. Other gateways
     # and explicitly given values (including None/"auto") are left alone.
-    from ._reasoning import native_metadata_matches
+    from ._reasoning import native_metadata_matches, reasoning_metadata
 
     native_format = (
         structured_output_mode is STRUCTURED_OUTPUT_UNSET
@@ -2203,7 +2206,10 @@ def plan(
             source=endpoint_models_url,
             endpoint=api_base,
         )
-        and endpoint_model.get("capabilities", {}).get("structured_outputs", {}).get("supported")
+        and reasoning_metadata(endpoint_model)
+        .get("capabilities", {})
+        .get("structured_outputs", {})
+        .get("supported")
         is True
     )
     if native_format:
@@ -2600,7 +2606,7 @@ async def _run_probe(alias: str, entry: dict, probe: Probe, api_key: str | None)
         }
         return response, observed, transport
     except Exception as exc:
-        exc._connect_evidence = {
+        vars(exc)["_connect_evidence"] = {
             **reply_evidence,
             **carrier_evidence,
             "settings_sent": (len(settings_sent) == 1 and all(settings_sent))
@@ -2614,7 +2620,7 @@ async def _run_probe(alias: str, entry: dict, probe: Probe, api_key: str | None)
         if response_status:
             # LiteLLM can report a malformed HTTP 200 response as a 422 error,
             # so also record the status the server actually returned.
-            exc._connect_http_status = response_status[-1]  # type: ignore[attr-defined]
+            vars(exc)["_connect_http_status"] = response_status[-1]
         raise
     finally:
         hooks.remove(capture)
@@ -2719,13 +2725,16 @@ async def _run_decision_probe(alias: str, entry: dict, probe: Probe, api_key: st
         return response, statuses[-1] if statuses else None, facts
     except Exception as exc:
         if statuses:
-            exc._connect_http_status = statuses[-1]
-        exc._connect_usage = observed_usage
-        exc._connect_wire = wire if probe.name == "media:image" else {}
+            vars(exc)["_connect_http_status"] = statuses[-1]
+        vars(exc)["_connect_usage"] = observed_usage
+        vars(exc)["_connect_wire"] = wire if probe.name == "media:image" else {}
         raise
     finally:
-        if client is not None:
-            await client.aclose()
+        close = getattr(client, "aclose", None)
+        if callable(close):
+            result = close()
+            if inspect.isawaitable(result):
+                await result
         await http_client.aclose()
 
 
@@ -2930,7 +2939,7 @@ async def run_steps(
     *,
     approved: Literal["all", "minimal", "none"],
     api_key: str | None = None,
-) -> AsyncIterator[ProbeUpdate | ConnectResult]:
+) -> AsyncGenerator[ProbeUpdate | ConnectResult, None]:
     """Send the approved test calls of ``proposal`` and yield progress and the result.
 
     ``approved`` is "all", "minimal" (only the routing call) or "none" (no
@@ -3218,6 +3227,7 @@ async def run_steps(
                 and not probe.uses_configured_cap
                 and entry.get("include") == ["reasoning.encrypted_content"]
                 and _include_rejected(exc)
+                and isinstance(status, int)
             ):
                 rejection = _disable_encrypted_reasoning(entry, status)
                 yield ProbeUpdate("encrypted_reasoning", deepcopy(rejection))
@@ -3231,6 +3241,7 @@ async def run_steps(
                 and entry.get("cache_breakpoint", "auto") is not None
                 and "explicit_cache" not in entry["provenance"]
                 and _cache_options_rejected(exc)
+                and isinstance(status, int)
             ):
                 rejection = _disable_explicit_cache(entry, status)
                 # Retry once without cache fields; the saved entry keeps explicit
@@ -3412,7 +3423,7 @@ async def _run_decision_steps(
                 probe.name, {**deepcopy(previous), "reason": "previous result reused"}
             )
             continue
-        record = {"outcome": "not_probed"}
+        record: dict[str, Any] = {"outcome": "not_probed"}
         records[probe.name] = record
         reason = None
         if approved == "none" or approved == "minimal" and probe.name != "routing":
@@ -3727,9 +3738,7 @@ def registry_write_lock(path: Path):
     path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f".{path.name}.lock")
-    from aster._platform import is_native_windows
-
-    if is_native_windows():
+    if sys.platform == "win32":
         # Windows has no fcntl; filelock uses LockFileEx there and manages the
         # lock file itself.
         from filelock import FileLock

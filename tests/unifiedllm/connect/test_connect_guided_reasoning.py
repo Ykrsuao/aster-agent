@@ -19,6 +19,31 @@ from tests.unifiedllm.test_anthropic_native_profile import TypedAgent
 BASE = "https://api.anthropic.com/v1"
 
 
+@pytest.mark.parametrize(
+    "capabilities,expected",
+    [
+        (None, False),
+        ([], False),
+        ("unknown", False),
+        ({"structured_outputs": None}, False),
+        ({"structured_outputs": []}, False),
+        ({"structured_outputs": {"supported": "true"}}, False),
+        ({"structured_outputs": {"supported": True}}, True),
+    ],
+)
+def test_plan_uses_validated_native_structured_output_metadata(capabilities, expected):
+    entry = connect.plan(
+        "local",
+        "model",
+        "anthropic",
+        "https://models.example/v1",
+        "",
+        endpoint_model={"id": "model", "capabilities": capabilities},
+        endpoint_models_url="https://models.example/v1/models",
+    ).entry
+    assert (entry.get("structured_output_mode") == "anthropic") is expected
+
+
 def levels(model=NATIVE_MODEL, **kwargs):
     return native_levels(
         model,

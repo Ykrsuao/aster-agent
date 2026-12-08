@@ -738,5 +738,6 @@ async def test_closing_progress_iterator_before_send_closes_client(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", Client)
     async with aclosing(connect.run_steps(make_plan(), approved="minimal", api_key="key")) as steps:
         event = await anext(steps)
+        assert isinstance(event, connect.ProbeUpdate)
         assert event.outcome["outcome"] == "running"
     assert closed == []  # No runtime client exists until dispatch starts.

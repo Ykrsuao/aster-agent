@@ -55,7 +55,7 @@ def picker_options(state, *, entry=None):
     return {"available": available} if len(available) != 4 else {}
 
 
-def repair_native_media(state, current, *, entry=None, explicit=False):
+def repair_native_media(state, current, *, entry=None, explicit=False) -> list[str] | None:
     """Make sure the enabled media inputs ``current`` can be sent with this API style.
 
     Only the Anthropic Messages and OpenAI Responses styles are checked here.
@@ -80,7 +80,7 @@ def repair_native_media(state, current, *, entry=None, explicit=False):
     from . import _connect_prompts as prompts
     from . import _connect_view as view
 
-    enabled = list(validate_media_inputs(current))
+    enabled: list[str] = list(validate_media_inputs(current))
     interface = entry_input_interface(entry if entry is not None else media_route(state))
     if interface not in {"anthropic", "responses"}:
         return enabled

@@ -26,6 +26,8 @@ def answer(monkeypatch, keys, **kwargs):
             original = prompt_toolkit.prompt
 
             def run(*args, **options):
+                options.pop("pre_run", None)
+
                 def ready():
                     buffer = get_app().current_buffer
 
@@ -96,6 +98,7 @@ def test_alias_collision_hint_tracks_input_and_default(monkeypatch):
 
         def run(*args, **kwargs):
             hint = kwargs["rprompt"]
+            kwargs.pop("pre_run", None)
 
             def ready():
                 hints.append(to_plain_text(hint()))  # The default name already exists.

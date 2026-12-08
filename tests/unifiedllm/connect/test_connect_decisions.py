@@ -4,6 +4,8 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -89,6 +91,44 @@ async def test_decision_probe_uses_configured_endpoint_and_normalized_client(
     assert record["input_tokens"] == 14
     assert record["status_code"] == 200
     assert result.entry["provenance"]["warnings"] == []
+
+
+@pytest.mark.parametrize("supports_close", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+async def test_decision_probe_closes_owned_resources(monkeypatch, supports_close, fails):
+    from aster.unifiedllm import registry
+    from aster.unifiedllm.connect import _decision
+
+    close = AsyncMock()
+    model = SimpleNamespace(aclose=close) if supports_close else SimpleNamespace()
+    http_clients = []
+
+    def build_client(_alias, _entry, **options):
+        http_clients.append(options["client"])
+        return model
+
+    async def typed_decision(client, name):
+        assert client is model and name == "routing"
+        if fails:
+            raise ValueError("decision check failed")
+        return None, {}
+
+    monkeypatch.setattr(registry, "client_from_config", build_client)
+    monkeypatch.setattr(_decision, "typed_decision", typed_decision)
+    proposal = connect.plan(
+        "decisions", "decision-model", "systemone", "https://decision.example/v1/systemone", ""
+    )
+    if fails:
+        with pytest.raises(ValueError, match="decision check failed"):
+            await connect._run_decision_probe(
+                proposal.alias, proposal.entry, proposal.probes[0], None
+            )
+    else:
+        assert await connect._run_decision_probe(
+            proposal.alias, proposal.entry, proposal.probes[0], None
+        ) == (None, None, {})
+    assert len(http_clients) == 1 and http_clients[0].is_closed
+    assert close.await_count == int(supports_close)
 
 
 @pytest.mark.asyncio

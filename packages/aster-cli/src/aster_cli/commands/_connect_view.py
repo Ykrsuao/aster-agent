@@ -31,12 +31,12 @@ def quiet_provider_messages():
     legacy = sys.modules.get("litellm")
     previous = getattr(legacy, "suppress_debug_info", False)
     if legacy is not None:
-        legacy.suppress_debug_info = True
+        vars(legacy)["suppress_debug_info"] = True
     try:
         yield
     finally:
         if legacy is not None:
-            legacy.suppress_debug_info = previous
+            vars(legacy)["suppress_debug_info"] = previous
 
 
 def format_budget(tokens):
@@ -456,7 +456,7 @@ def progress_result(icon, label, detail, *, elapsed="", headline=None, fg=None):
 INTERFACE_NAMES = {"chat", "responses", "anthropic", "systemone", "openai"}
 
 
-def check_label(name):
+def check_label(name: str) -> str:
     """Return the display name of a test call (e.g. ``"tools"`` -> ``"Tool use"``).
 
     Used for both progress lines and review rows so they use the same names.
@@ -544,7 +544,7 @@ class CheckProgress:
 
     def __init__(self, *, diagnostics=False):
         self.diagnostics = diagnostics
-        self.inline = click.get_text_stream("stdout").isatty()
+        self.inline = sys.stdout.isatty()
         self.active = False
         self.started = {}
         self.results = {}
@@ -756,7 +756,7 @@ class CheckProgress:
             click.echo()
 
 
-def media_label(kind):
+def media_label(kind: str) -> str:
     """Return the display name of a media kind (``"pdf"`` -> ``"PDFs"``)."""
     return {"image": "Images", "audio": "Audio", "video": "Video", "pdf": "PDFs"}.get(
         kind, kind.capitalize()
@@ -853,12 +853,14 @@ def model_details(
             "Context window": "context_length",
             "Model reply maximum": "max_completion_tokens",
         }.get(label)
-        source = (model.get("limit_sources") or {}).get(source_key)
-        source_label = {
-            "catalogue": "OpenRouter",
-            "endpoint": "your server",
-            "endpoint_input_limit": "server input limit",
-        }.get(source, source)
+        source = (model.get("limit_sources") or {}).get(source_key) if source_key else None
+        source_label = source
+        if source is not None:
+            source_label = {
+                "catalogue": "OpenRouter",
+                "endpoint": "your server",
+                "endpoint_input_limit": "server input limit",
+            }.get(source, source)
         displayed.append(
             (
                 "Input limit (context bound)" if source == "endpoint_input_limit" else label,

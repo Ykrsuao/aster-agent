@@ -625,7 +625,10 @@ def test_unresolved_provider_snapshot_keeps_extra_body_nested():
     assert params["temperature"] == 0.1
 
 
-def test_invalid_anthropic_extra_body_invalidates_verification():
+def test_invalid_anthropic_extra_body_invalidates_verification(monkeypatch):
+    from aster.unifiedllm._litellm import litellm
+
+    monkeypatch.setattr(litellm, "drop_params", False)
     entry = plan("anthropic").entry
     entry["drop_params"] = False
     record = {"outcome": "accepted"}

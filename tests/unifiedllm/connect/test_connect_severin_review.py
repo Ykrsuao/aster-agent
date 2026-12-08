@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Concrete remaining review failures, through library and CLI boundaries."""
 
+from dataclasses import replace
+
 import httpx
 import pytest
 import yaml
@@ -80,6 +82,33 @@ async def test_422_is_rejected_not_unchecked(monkeypatch):
     plan = connect.plan("model", "model", "chat", "https://api.test/v1", "")
     result = await connect.run(plan, approved="minimal", api_key="test-key")
     assert result.entry["provenance"]["probes"]["routing"]["outcome"] == "rejected"
+
+
+@pytest.mark.parametrize("param", ["include", "prompt_cache_options"])
+async def test_observed_http_success_does_not_disable_settings_or_retry(monkeypatch, param):
+    class WrappedError(Exception):
+        status_code = 422
+        _connect_http_status = 200
+        body = {"error": {"param": param}}
+
+    calls = []
+
+    async def fail(alias, entry, probe, api_key):
+        calls.append(probe.name)
+        raise WrappedError("Malformed successful reply")
+
+    monkeypatch.setattr(connect, "_run_probe", fail)
+    proposal = connect.plan("model", "model", "responses", "https://api.test/v1", "")
+    proposal.entry["cache_breakpoint"] = "openai"
+    proposal = replace(proposal, probes=(replace(proposal.probes[0], uses_configured_cap=False),))
+    result = await connect.run(proposal, approved="minimal", api_key="test-key")
+    record = result.entry["provenance"]["probes"]["routing"]
+    assert calls == ["routing"]
+    assert record["outcome"] == "not_confirmed" and record["status_code"] == 200
+    assert result.entry["include"] == proposal.entry["include"]
+    assert result.entry["cache_breakpoint"] == "openai"
+    assert "explicit_cache" not in result.entry["provenance"]
+    assert result.entry["provenance"]["encrypted_reasoning"]["outcome"] != "rejected"
 
 
 def test_null_secrets_env_is_populated(tmp_path):

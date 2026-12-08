@@ -625,10 +625,10 @@ def select_connection(state: WizardState) -> bool:
         state.api_style or state.default_style,
         state.endpoint,
         state.api_key_env,
-        **(
-            {"structured_output_mode": state.structured_output_mode}
+        structured_output_mode=(
+            state.structured_output_mode
             if state.structured_output_mode_set
-            else {}
+            else connect.STRUCTURED_OUTPUT_UNSET
         ),
     )
     needs_key = (
@@ -2268,6 +2268,7 @@ def choose_reasoning(state: WizardState, *, deferred=False, edit=False) -> bool:
         native_manual = bool(levels and "on" in levels)
         state.manual_reasoning_origin = native_manual
         if native_manual and previous_on is not None:
+            assert levels is not None
             levels["on"] = previous_on  # keep the allowance the user already set
     if levels is None:
         levels = server_effort_levels(state)
@@ -2357,6 +2358,7 @@ def choose_reasoning(state: WizardState, *, deferred=False, edit=False) -> bool:
         choice == "on" or choice == "keep" and current.get("reasoning_level") == "on"
     ):
         state.manual_reasoning_owned = True
+        assert levels is not None
         current_budget = levels["on"]["thinking"]["budget_tokens"]
         budget = prompts.prompt(
             "Reasoning token allowance (minimum 1,024)", default=str(current_budget)
@@ -2373,6 +2375,7 @@ def choose_reasoning(state: WizardState, *, deferred=False, edit=False) -> bool:
     elif choice != "keep":
         state.manual_reasoning_owned = False
         if native_manual:
+            assert levels is not None
             levels.pop("on", None)  # the "on" level is only kept when the user chooses it
     state.guided_reasoning_choice = choice
     state.guided_reasoning_levels = levels
@@ -2486,10 +2489,10 @@ def configure_checks(state: WizardState) -> bool:
         state.api_key_env,
         existing_entry=state.editing or state.existing,
         media_inputs=[] if state.editing is not None else repaired,
-        **(
-            {"structured_output_mode": state.structured_output_mode}
+        structured_output_mode=(
+            state.structured_output_mode
             if state.structured_output_mode_set
-            else {}
+            else connect.STRUCTURED_OUTPUT_UNSET
         ),
         decision_image_transport=state.decision_image_transport,
         typesafe_danger_zone_images=state.typesafe_danger_zone_images,
@@ -3215,7 +3218,7 @@ def save_model(state: WizardState) -> bool:
     view.fields([("Verification", confidence["state"] + " (recorded checks only)")])
     reviewed_entry = deepcopy(state.result.entry)
     if state.yes or prompts.confirm(f"Write model entry to {state.path}?", default=True):
-        save_key = False
+        save_key_path = None
         if (
             state.api_key
             and state.api_key_env
@@ -3228,14 +3231,17 @@ def save_model(state: WizardState) -> bool:
                     f"This setup used a new key. It can be saved in {secrets_path} as plain text (not encrypted), readable only by your account.",
                 )
             )
-            save_key = not state.yes and prompts.confirm(
-                "Save this key for future ASTER runs?", default=True
+            save_key_path = (
+                secrets_path
+                if not state.yes
+                and prompts.confirm("Save this key for future ASTER runs?", default=True)
+                else None
             )
         if state.result.entry != reviewed_entry:
             raise ValueError("Model settings changed after review; review and retest before saving")
         if not baseline_allows_save(state):
             return False
-        if save_key:
+        if save_key_path is not None:
             from aster.secrets import new_secret_env
 
             def key_references(document):
@@ -3282,7 +3288,7 @@ def save_model(state: WizardState) -> bool:
                 )
 
             with new_secret_env(
-                secrets_path,
+                save_key_path,
                 state.api_key_env,
                 state.api_key,
                 model_may_be_saved=model_may_be_saved,
@@ -3327,7 +3333,11 @@ def save_model(state: WizardState) -> bool:
                     f"API format: {prompts.choice_label(state.api_style)} · reply limit: {state.result.entry['max_tokens']:,} tokens",
                 )
             )
-        if state.api_key and not save_key and state.api_key != os.environ.get(state.api_key_env):
+        if (
+            state.api_key
+            and save_key_path is None
+            and state.api_key != os.environ.get(state.api_key_env)
+        ):
             view.note(
                 scrub_setup(
                     state,
@@ -3512,6 +3522,8 @@ def show_guided_proposal(state: WizardState, *, deferred_style=False, updated=Fa
         typesafe_danger_zone_images=state.typesafe_danger_zone_images,
     )
     unavailable = selected_report["unavailable_checks"]
+    from ._connect_input_policy import available_media
+
     media_rows = []
     for kind in kinds:
         value = (
@@ -3523,8 +3535,6 @@ def show_guided_proposal(state: WizardState, *, deferred_style=False, updated=Fa
             if kind in enabled
             else "Off"
         )
-        from ._connect_input_policy import available_media
-
         if kind not in available_media(state, entry=entry):
             value = (
                 "Repair required; interface doesn’t support this format"

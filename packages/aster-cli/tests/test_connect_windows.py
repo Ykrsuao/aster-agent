@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """aster connect on native Windows: saving works; POSIX-only failures stay readable."""
 
+from types import SimpleNamespace
+
 import filelock
 import yaml
 from aster_cli.commands import _connect_view as view
@@ -9,8 +11,8 @@ from aster_cli.commands import _connect_wizard as wizard
 from aster_cli.commands.connect import command
 from click.testing import CliRunner
 
-import aster._platform as platform
 from aster._platform import PosixOnlyFeatureError
+from aster.unifiedllm import connect
 
 ARGS = [
     "fake-model",
@@ -32,7 +34,7 @@ ARGS = [
 
 def test_connect_saves_on_native_windows(monkeypatch, tmp_path):
     # Native Windows takes the filelock branch of connect.write (no fcntl there).
-    monkeypatch.setattr(platform, "is_native_windows", lambda: True)
+    monkeypatch.setattr(connect, "sys", SimpleNamespace(platform="win32"))
 
     # The Windows branch locks with filelock (whose Unix backend also uses
     # flock, so spy on FileLock rather than blocking fcntl).

@@ -208,16 +208,9 @@ def test_progress_reports_evidence_and_skips_without_payloads(monkeypatch):
 
 
 def test_terminal_progress_clears_active_row_on_completion_and_cancel(monkeypatch):
-    from io import StringIO
-
-    class Terminal(StringIO):
-        def isatty(self):
-            return True
-
-    monkeypatch.setattr(click, "get_text_stream", lambda name: Terminal())
-
     @click.command()
     def command():
+        monkeypatch.setattr(view.sys.stdout, "isatty", lambda: True)
         progress = view.CheckProgress()
         progress.update("chat", {"outcome": "running"})
         progress.update("chat", {"outcome": "accepted"})

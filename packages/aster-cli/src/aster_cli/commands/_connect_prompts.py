@@ -220,7 +220,7 @@ def prompt(
             if "NO_COLOR" not in os.environ
             else Style.from_dict({}),
             color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
-            **({"pre_run": start_menu} if open_menu and not hide_input else {}),
+            pre_run=start_menu if open_menu and not hide_input else None,
         )
         return effective(value)
     except (EOFError, KeyboardInterrupt):
@@ -442,6 +442,7 @@ def choose_media_inputs(current=(), *, available=("image", "audio", "video", "pd
             )
             try:
                 parsed = parse_media_inputs(value)
+                assert parsed is not None
                 if any(kind not in available for kind in parsed):
                     raise ValueError("Choose only: " + ", ".join(available))
                 return parsed
@@ -524,7 +525,7 @@ def choose_media_inputs(current=(), *, available=("image", "audio", "video", "pd
         raise click.Abort() from None
 
 
-def choice_label(value):
+def choice_label(value: str) -> str:
     """Return the menu label for a choice value; unknown values (e.g. reasoning levels) as is."""
     return {
         "discover": "Find what works (sends a few small test requests)",
