@@ -137,6 +137,11 @@ class TestLoadLayeredYaml:
         _write(user_dir / _FILENAME, "model: foo\nvi: true\n")
         assert load_layered_yaml(_FILENAME, _ENV_VAR) == {"model": "foo", "vi": True}
 
+    def test_utf8_config_is_independent_of_host_encoding(self, user_dir, project_dir, monkeypatch):
+        (user_dir / _FILENAME).write_text("label: 保留\n", encoding="utf-8")
+        monkeypatch.setattr("io.text_encoding", lambda encoding, stacklevel=2: encoding or "cp1252")
+        assert load_layered_yaml(_FILENAME, _ENV_VAR) == {"label": "保留"}
+
     def test_last_wins_scalar(self, user_dir, project_dir):
         _write(user_dir / _FILENAME, "model: foo\n")
         _write(project_dir / _FILENAME, "model: bar\n")

@@ -232,8 +232,10 @@ async def test_stable_snapshot_with_different_image_is_rejected(store, tmp_path)
 async def test_deleted_legacy_candidate_falls_back_to_previous_snapshot(
     store, tmp_path, monkeypatch
 ):
-    previous = store.seed()
-    newest = store.seed(group="aster-prepare-newest")
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time_ns", iter((1, 2)).__next__)
+        previous = store.seed()
+        newest = store.seed(group="aster-prepare-newest")
     open_snapshot = _Snapshot.open
     lookups = []
 

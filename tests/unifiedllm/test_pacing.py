@@ -163,11 +163,12 @@ async def test_cooldown_extends_never_shortens_and_is_capped():
     controller = policy(cooldown=0.12)
     held = await controller.acquire(lambda _: None)
     assert isinstance(held, CooldownAdmissionPermit)
+    reported_at = time.monotonic()
     await held.cooldown(100)
     group = _get_or_create_group(controller.identity, controller.display_name, None)
     assert group is not None
     deadline = group._cooldown_until
-    assert 0.10 < deadline - time.monotonic() <= 0.12
+    assert reported_at + 0.12 <= deadline <= time.monotonic() + 0.12
     await held.cooldown(0.001)
     assert group._cooldown_until == deadline
     held.release()

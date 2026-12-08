@@ -158,6 +158,7 @@ async def test_broker_pacing_keeps_independent_concurrency_limit():
     with AdmissionBroker(max_in_flight=2, requests_per_second=40) as broker:
         controller = broker.controller(queue_timeout=2)
         times = []
+        releases = []
 
         async def attempt() -> None:
             """Hold a real lease long enough to make the independent slot limit visible."""
@@ -166,6 +167,7 @@ async def test_broker_pacing_keeps_independent_concurrency_limit():
             try:
                 await asyncio.sleep(0.1)
             finally:
+                releases.append(time.monotonic())
                 permit.release()
 
         await asyncio.wait_for(asyncio.gather(*(attempt() for _ in range(4))), timeout=2)
@@ -175,7 +177,7 @@ async def test_broker_pacing_keeps_independent_concurrency_limit():
     assert snapshot.peak_active == 2
     assert snapshot.admitted_calls == 4
     assert all(right - left >= 0.02 for left, right in zip(times, times[1:], strict=False))
-    assert times[2] - times[0] >= 0.095
+    assert times[2] >= releases[0]
 
 
 @pytest.mark.asyncio

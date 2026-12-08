@@ -233,7 +233,10 @@ async def test_search_match_stays_bound_after_cwd_change(repo: Path, search: str
 async def test_fail_closed(repo: Path, cmd: str, make_shell):
     sh = make_shell(repo)
     r = await sh.run(cmd)
-    assert r.success
+    if sys.platform == "win32":
+        assert r.success
+    else:
+        assert r.returncode == _search_oracle(repo, cmd)[0]
     assert r.matches is None
 
 

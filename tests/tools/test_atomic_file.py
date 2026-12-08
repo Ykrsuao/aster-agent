@@ -461,7 +461,7 @@ def test_last_moment_stage_hardlink_does_not_change_external_dacl(tmp_path, monk
     assert _atomic_file._windows_security(external) == before
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and access ACLs")
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="requires Linux POSIX access ACL xattrs")
 def test_posix_acl_and_owner_survive_without_restoring_privileged_mode(tmp_path, monkeypatch):
     target = tmp_path / "note.txt"
     target.write_bytes(b"original")

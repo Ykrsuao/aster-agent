@@ -510,7 +510,9 @@ async def test_saved_embedding_alias_uses_existing_registry_and_does_not_expose_
     assert captured[0].api_key == "synthetic-test-key"
     assert "synthetic-test-key" not in json.dumps(owner.snapshot())
     owner.command("off")
-    assert "synthetic-test-key" not in (root / ".aster" / "settings.yaml").read_text()
+    assert "synthetic-test-key" not in (root / ".aster" / "settings.yaml").read_text(
+        encoding="utf-8"
+    )
 
 
 @pytest.mark.parametrize("missing", ["aster.task_budget", "budget_dependency"])

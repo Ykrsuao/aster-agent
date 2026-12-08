@@ -1045,8 +1045,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn raw_filename_bytes_and_symlinks_do_not_read_external_contents() {
-        use std::os::unix::{ffi::OsStringExt, fs::symlink};
+    async fn symlinks_do_not_read_external_contents() {
+        use std::os::unix::fs::symlink;
         let repository = fixture();
         let external = tempfile::tempdir().unwrap();
         write(external.path(), "private.txt", "OUTSIDE_CONTENT_SENTINEL");
@@ -1055,14 +1055,8 @@ mod tests {
             repository.path().join("link.txt"),
         )
         .unwrap();
-        let raw_name = std::ffi::OsString::from_vec(b"raw\xff.txt".to_vec());
-        std::fs::write(repository.path().join(raw_name), "raw filename text\n").unwrap();
         let snapshot = load(repository.path()).await.unwrap();
-        assert_eq!(snapshot.files.len(), 2);
-        assert!(snapshot
-            .files
-            .iter()
-            .any(|entry| entry.patch.contains("+raw filename text")));
+        assert_eq!(snapshot.files.len(), 1);
         let link = snapshot
             .files
             .iter()
@@ -1077,6 +1071,18 @@ mod tests {
                 .to_string()
                 .contains("outside the Git working tree")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn raw_filename_bytes_remain_readable() {
+        use std::os::unix::ffi::OsStringExt;
+        let repository = fixture();
+        let raw_name = std::ffi::OsString::from_vec(b"raw\xff.txt".to_vec());
+        std::fs::write(repository.path().join(raw_name), "raw filename text\n").unwrap();
+        let snapshot = load(repository.path()).await.unwrap();
+        assert_eq!(snapshot.files.len(), 1);
+        assert!(snapshot.files[0].patch.contains("+raw filename text"));
     }
 
     #[tokio::test]
