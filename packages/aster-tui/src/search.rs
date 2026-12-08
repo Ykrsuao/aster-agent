@@ -139,6 +139,39 @@ mod tests {
     }
 
     #[test]
+    fn literal_search_handles_empty_queries_and_utf8_boundaries() {
+        for (text, query, expected) in [
+            ("", "needle", None),
+            ("needle", "", None),
+            ("short", "longer query", None),
+            ("needle needle", "needle", Some(0..6)),
+            ("a+b.*[x]", "b.*", Some(2..5)),
+            ("中文", "文", Some(3..6)),
+            ("é🌍ABC", "aBc", Some(6..9)),
+            ("İ", "i", Some(0..2)),
+            ("İ", "\u{307}", Some(0..2)),
+        ] {
+            assert_eq!(match_range(text, query), expected, "{text:?}, {query:?}");
+        }
+    }
+
+    #[test]
+    fn search_trims_the_query_and_returns_one_result_per_entry() {
+        let entries = vec![
+            Entry::User("needle needle".into()),
+            Entry::Assistant("NEEDLE".into()),
+        ];
+        let hits = choices(&entries, "  needle\n");
+        assert_eq!(
+            hits.iter()
+                .map(|hit| (hit.label.as_str(), hit.value.as_str()))
+                .collect::<Vec<_>>(),
+            [("YOU · #1", "0"), ("ASTER · #2", "1")]
+        );
+        assert_eq!(hits[0].detail, "needle needle");
+    }
+
+    #[test]
     fn finds_visible_phrases_across_markdown_styles_without_rewriting_literal_text() {
         let entries = vec![
             Entry::Assistant("Please inspect **src/main.rs** before continuing.".into()),

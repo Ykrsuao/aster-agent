@@ -39,12 +39,13 @@ def command(ctx: click.Context, args: tuple[str, ...]):
     """
     import asyncio
     import faulthandler
-    import signal
     import sys
 
     # Enable faulthandler (same as eval_pipeline.__main__)
     faulthandler.enable()
-    if hasattr(signal, "SIGUSR1"):
+    if sys.platform != "win32":
+        import signal
+
         faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
 
     # Forward all arguments directly to eval_pipeline

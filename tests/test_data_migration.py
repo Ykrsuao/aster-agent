@@ -6,6 +6,7 @@ import runpy
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -59,7 +60,7 @@ def test_sqlite_backup_includes_committed_wal_and_excludes_live_sidecars(tmp_pat
         result = migrate_directory(source, destination)
 
         assert result.databases == 1
-        with sqlite3.connect(destination / "session.db") as copied:
+        with closing(sqlite3.connect(destination / "session.db")) as copied, copied:
             assert copied.execute("SELECT text FROM messages").fetchall() == [("committed",)]
             assert copied.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not (destination / "session.db-wal").exists()

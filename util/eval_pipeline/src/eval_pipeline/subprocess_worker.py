@@ -23,6 +23,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ._utils import classify_error_type, merge_eval_metadata, sanitize_for_json
 from .agents import agent_from_spec
@@ -35,6 +36,9 @@ from .scoring import (
     score_task,
     scorer_from_spec,
 )
+
+if TYPE_CHECKING:
+    from ._memory_monitor import MemoryMonitor
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +157,8 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
 
     # Stage 1: Execute
     _execute_error: Exception | None = None
+    result = None
+    execution_error = None
     try:
         result = await execute_task(
             agent=agent,
@@ -162,16 +168,18 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
         )
     except Exception as e:
         _execute_error = e
+        execution_error = str(e)
+    else:
+        execution_error = result.error or None
 
     # End any active spans that were never closed (e.g. due to timeout cancellation).
     # OTel SDK only exports ended spans; without this, timed-out executions lose
     # all tracing data because shutdown_traces() silently drops un-ended spans.
-    if _execute_error is not None or (result and result.error):
+    if execution_error is not None:
         try:
             from aster.tracing import end_active_spans
 
-            _reason = str(_execute_error) if _execute_error else result.error
-            end_active_spans(_reason)
+            end_active_spans(execution_error)
         except Exception as e:
             log.debug(f"end_active_spans() failed (non-fatal): {e}")
 
@@ -206,6 +214,8 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
             session_id,
             eval_metadata=merged_eval_meta,
         )
+
+    assert result is not None
 
     # Fetch trace from headless backend for scoring
     _viewer_base = task_input.otlp_endpoint.rstrip("/").removesuffix("/v1/traces")
@@ -354,14 +364,13 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
     return eval_result
 
 
-def _annotate_memory(result: EvalTestResult, monitor: object | None) -> EvalTestResult:
+def _annotate_memory(result: EvalTestResult, monitor: MemoryMonitor | None) -> EvalTestResult:
     """Stamp memory monitoring info onto an eval result.
 
     Args:
         result: The eval result to annotate.
         monitor: A ``MemoryMonitor`` instance (or None if memory limiting is off).
-                 Typed as ``object`` to avoid importing ``_memory_monitor`` at
-                 module level.
+                 Imported only for type checking to keep runtime loading lazy.
     """
     if monitor is None:
         return result

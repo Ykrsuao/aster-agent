@@ -4,6 +4,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -146,7 +147,7 @@ def test_fork_rejects_corrupt_selected_and_retained_checkpoints(tmp_path, column
         source.save_checkpoint("earlier", agent)
         source.save_checkpoint("selected", agent)
         damaged = "selected" if selected else "earlier"
-        with sqlite3.connect(source_path) as connection:
+        with closing(sqlite3.connect(source_path)) as connection, connection:
             connection.execute(
                 f"UPDATE checkpoints SET {column} = ? WHERE checkpoint_id = ?", (value, damaged)
             )
@@ -170,7 +171,7 @@ def test_fork_rejects_changed_event_payload_before_writing_target(tmp_path):
         agent = ForkAgent(storage=source)
         agent.event_manager.add(UserEvent(content="original"))
         source.save_checkpoint("saved", agent)
-        with sqlite3.connect(source_path) as connection:
+        with closing(sqlite3.connect(source_path)) as connection, connection:
             digest, payload = connection.execute(
                 "SELECT digest, row_data FROM checkpoint_events LIMIT 1"
             ).fetchone()

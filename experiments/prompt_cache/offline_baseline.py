@@ -8,7 +8,6 @@ import argparse
 import asyncio
 import copy
 import json
-import os
 import shlex
 import sys
 import tempfile
@@ -27,6 +26,11 @@ from aster.runtime import context_builder
 from aster.runtime.hooks import get_hooks, set_hooks
 from aster.storage.sqlite import SQLiteStorageManager
 from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+
+if __package__:
+    from ._environment import temporary_environment
+else:
+    from _environment import temporary_environment
 
 
 def _response(name: str, arguments: dict) -> LLMResponse:
@@ -152,7 +156,7 @@ async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
             "LITELLM_LOCAL_MODEL_COST_MAP": "True",
         }
         with (
-            patch.dict(os.environ, environment),
+            temporary_environment(environment),
             patch.object(agent_module, "_auto_tracing_attempted", True),
             patch.object(httpx.Client, "send", no_network),
             patch.object(httpx.AsyncClient, "send", no_network),

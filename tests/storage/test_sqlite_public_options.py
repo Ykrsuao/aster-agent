@@ -157,6 +157,41 @@ def test_journal_mode_rejects_other_values(tmp_path):
     assert not (tmp_path / "x.db").exists()
 
 
+@pytest.mark.parametrize("statement", ["busy_timeout", "journal_mode", "synchronous"])
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, KeyboardInterrupt])
+def test_failed_connection_configuration_closes_connection_and_unlocks(
+    tmp_path, monkeypatch, statement, error
+):
+    path = tmp_path / "failed.db"
+    connect = sqlite3.connect
+    opened = []
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql.startswith(f"PRAGMA {statement}="):
+                raise error("configuration failed")
+            return super().execute(sql, *args, **kwargs)
+
+    def open_connection(*args, **kwargs):
+        connection = connect(*args, **kwargs, factory=FailingConnection)
+        opened.append(connection)
+        return connection
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", open_connection)
+            with pytest.raises(error, match="configuration failed"):
+                SQLiteStorageManager(path, journal_mode="wal")
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            opened[0].execute("SELECT 1")
+        with SQLiteStorageManager(path) as storage:
+            storage.save_snapshot_json("{}")
+    finally:
+        for connection in opened:
+            connection.close()
+
+
 def test_read_lock_owner_is_public_and_reads_the_owner_record(tmp_path):
     import aster.storage
     from aster.storage import read_lock_owner

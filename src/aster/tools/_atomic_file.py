@@ -57,6 +57,9 @@ def _copy_posix_permissions(source: Path, original: os.stat_result, fd: int) -> 
 
 def _windows_open(path: Path, *, share: int = 3) -> int:
     """Pin a named object against replacement, including directory junctions."""
+    if os.name != "nt":
+        raise NotImplementedError("Windows file handles require native Windows.")
+
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -115,6 +118,9 @@ def _directory_fd(path: Path) -> Iterator[int]:
 
 
 def _windows_security(path: Path) -> bytes:
+    if os.name != "nt":
+        raise NotImplementedError("Windows security descriptors require native Windows.")
+
     import ctypes
     from ctypes import wintypes
 
@@ -139,6 +145,9 @@ def _windows_security(path: Path) -> bytes:
 
 def _windows_copy_security(descriptor: bytes, destination: Path) -> None:
     """Give temporary bytes the existing file's access rules before writing them."""
+    if os.name != "nt":
+        raise NotImplementedError("Windows security descriptors require native Windows.")
+
     import ctypes
     from ctypes import wintypes
 
@@ -191,6 +200,9 @@ def _windows_copy_security(descriptor: bytes, destination: Path) -> None:
 
 def _windows_streams(path: Path) -> dict[str, int]:
     """Enumerate named data streams; an incomplete enumeration must abort the edit."""
+    if os.name != "nt":
+        raise NotImplementedError("Windows named data streams require native Windows.")
+
     import ctypes
     from ctypes import wintypes
 

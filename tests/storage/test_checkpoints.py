@@ -3,6 +3,7 @@
 """Durable checkpoints preserve event versions as well as their active order."""
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -66,7 +67,7 @@ def test_unchanged_event_payloads_are_shared_by_checkpoints(tmp_path):
         agent.event_manager.add(UserEvent(content="a large unchanged event" * 100))
         storage.save_checkpoint("one", agent)
         storage.save_checkpoint("two", agent)
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         assert connection.execute("SELECT COUNT(*) FROM checkpoint_events").fetchone() == (1,)
         assert connection.execute("SELECT COUNT(*) FROM checkpoints").fetchone() == (2,)
 

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node --test tests/trace-migration.test.mjs",
+    "test": "node --test tests/*.test.mjs",
     "preview": "vite preview",
     "format": "prettier --write src/",
     "format:check": "prettier --check src/"

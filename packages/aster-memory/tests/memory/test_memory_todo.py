@@ -23,7 +23,11 @@ def agent():
     class MemAgent(MemoryToolsMixin, Agent, llm=FakeLLMClient()):
         pass
 
-    return MemAgent()
+    instance = MemAgent()
+    yield instance
+    manager = getattr(instance, "_memory", None)
+    if manager is not None:
+        manager.uninstall()
 
 
 def _install(agent, **cfg_kw):

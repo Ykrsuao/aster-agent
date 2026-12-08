@@ -13,8 +13,6 @@ Usage:
 import argparse
 import asyncio
 import logging
-import os
-import signal
 import sys
 import threading
 import time
@@ -32,7 +30,7 @@ VALID_STRATEGIES = [
 
 
 class HangWatchdog:
-    """Watchdog that sends SIGUSR2 when no progress is made for a specified duration.
+    """Watchdog that dumps debug info when no progress is made for a specified duration.
 
     Uses a separate thread (not asyncio) to detect hangs even when the event loop
     is blocked by synchronous code like input() or time.sleep().
@@ -68,17 +66,28 @@ class HangWatchdog:
 
             elapsed = time.monotonic() - self._last_ping
             if elapsed > self.timeout:
-                # No progress for too long - send debug signal
+                # No progress for too long - capture diagnostics.
                 if not self.quiet:
                     sys.stderr.write(
-                        f"\n[watchdog] No progress for {elapsed:.0f}s, sending SIGUSR2 for debug dump\n"
+                        f"\n[watchdog] No progress for {elapsed:.0f}s, writing debug dump\n"
                     )
                     sys.stderr.flush()
                 try:
-                    os.kill(os.getpid(), signal.SIGUSR2)
-                except (OSError, AttributeError):
-                    pass  # Signal not available on this platform
-                # Reset timer after sending signal (don't spam)
+                    if sys.platform == "win32":
+                        import faulthandler
+
+                        from aster.runtime.debug_handler import dump_debug_info
+
+                        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+                        dump_debug_info(file=sys.stderr)
+                    else:
+                        import os
+                        import signal
+
+                        os.kill(os.getpid(), signal.SIGUSR2)
+                except (OSError, AttributeError, ValueError):
+                    pass  # Diagnostics must not interrupt the evaluation.
+                # Reset timer after the dump (don't spam).
                 self._last_ping = time.monotonic()
 
     def start(self):
@@ -188,7 +197,7 @@ Examples:
         "--hang-timeout",
         type=float,
         default=None,
-        help="Send SIGUSR2 debug dump if no progress for N seconds (default: disabled)",
+        help="Write a debug dump if no progress for N seconds (default: disabled)",
     )
     parser.add_argument(
         "--default_strategy",

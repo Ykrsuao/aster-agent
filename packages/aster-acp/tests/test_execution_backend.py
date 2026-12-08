@@ -102,7 +102,7 @@ async def _configure(adapter, session, **changes):
 
 async def test_switch_routes_next_prompt_and_disable_restores_native_execution(tmp_path, executors):
     target = tmp_path / "host-only.txt"
-    code = f"open({str(target)!r}, 'w').write('native')"
+    code = f"with open({str(target)!r}, 'w') as output:\n    output.write('native')"
     async with _session(tmp_path, _reply(code), _reply(), _reply(code), _reply()) as (
         adapter,
         session,

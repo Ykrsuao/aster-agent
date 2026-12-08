@@ -31,7 +31,9 @@ def agent():
 
 @pytest.fixture
 def mgr(agent):
-    return MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:"))
+    manager = MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:"))
+    yield manager
+    manager.uninstall()
 
 
 # --------------------------------------------------------------------------

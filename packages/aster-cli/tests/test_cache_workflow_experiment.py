@@ -3,6 +3,11 @@
 """The opt-in live cache experiment is bounded and exercises real request plumbing."""
 
 import json
+import os
+import subprocess
+import sys
+from contextlib import nullcontext
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,11 +15,53 @@ import pytest
 from aster.task_budget import TaskBudgetLimits
 from aster.unifiedllm.unifiedllm import _ClientHttp
 from experiments.prompt_cache import live_workflow
+from experiments.prompt_cache._environment import temporary_environment
+
+
+@pytest.mark.parametrize("name", ["live_workflow.py", "offline_baseline.py"])
+def test_experiment_scripts_can_start_directly(tmp_path, name):
+    script = Path(live_workflow.__file__).with_name(name)
+    result = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=tmp_path,
+        env={**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_temporary_environment_restores_overrides_after_success_and_error(monkeypatch, fail):
+    monkeypatch.setenv("ASTER_CACHE_EXISTING", "original")
+    monkeypatch.delenv("ASTER_CACHE_NEW", raising=False)
+    monkeypatch.delenv("ASTER_CACHE_UNRELATED", raising=False)
+    with pytest.raises(RuntimeError, match="experiment stopped") if fail else nullcontext():
+        with temporary_environment({"ASTER_CACHE_EXISTING": "changed", "ASTER_CACHE_NEW": "new"}):
+            assert os.environ["ASTER_CACHE_EXISTING"] == "changed"
+            assert os.environ["ASTER_CACHE_NEW"] == "new"
+            monkeypatch.setenv("ASTER_CACHE_UNRELATED", "preserved")
+            if fail:
+                raise RuntimeError("experiment stopped")
+    assert os.environ["ASTER_CACHE_EXISTING"] == "original"
+    assert "ASTER_CACHE_NEW" not in os.environ
+    assert os.environ["ASTER_CACHE_UNRELATED"] == "preserved"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call_limit", [1, 8])
 async def test_live_workflow_with_mock_http(tmp_path, monkeypatch, call_limit):
+    monkeypatch.setenv("ASTER_CACHE_UNRELATED", "preserved")
+    unsetenv = os.unsetenv
+    removed = []
+
+    def record_unset(name):
+        removed.append(os.fsdecode(name))
+        unsetenv(name)
+
+    monkeypatch.setattr(os, "unsetenv", record_unset)
     monkeypatch.setattr(
         live_workflow,
         "LIMITS",
@@ -112,6 +159,8 @@ async def test_live_workflow_with_mock_http(tmp_path, monkeypatch, call_limit):
     )
     output = tmp_path / "diagnostics.jsonl"
     report = await live_workflow.run_workflow("cache-probe", output)
+    assert os.environ["ASTER_CACHE_UNRELATED"] == "preserved"
+    assert "ASTER_CACHE_UNRELATED" not in removed
     assert report["status"] == ("completed" if call_limit == 8 else "budget_exhausted"), report
     assert report["calls"] == len(requests) == call_limit
     assert report["completed_stages"] == (["edit", "followup", "resume"] if call_limit == 8 else [])

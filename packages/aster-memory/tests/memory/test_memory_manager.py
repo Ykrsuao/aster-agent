@@ -40,7 +40,11 @@ def agent(fake_llm):
     class MemAgent(MemoryToolsMixin, Agent, llm=fake_llm):
         pass
 
-    return MemAgent()
+    instance = MemAgent()
+    yield instance
+    manager = getattr(instance, "_memory", None)
+    if manager is not None:
+        manager.uninstall()
 
 
 def _install(agent, **cfg_kw):
@@ -138,15 +142,17 @@ def test_pathless_memory_uses_legacy_memory_db_not_agent_storage(tmp_path, fake_
         pass
 
     monkeypatch.chdir(tmp_path)
-    storage = SQLiteStorageManager(tmp_path / "agent.sqlite")
-    agent = StoredAgent(storage=storage)
-    mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True))
-
-    agent.remember("deploy uses make ship", type="skill", importance="HIGH")
-    assert mgr.store.path == str(Path(".aster") / "memory" / "memory.sqlite")
-    assert mgr.store.count() == 1
-    with pytest.raises(Exception, match="no such table: memories"):
-        storage.event_backend._conn.execute("SELECT count(*) FROM memories").fetchone()
+    with SQLiteStorageManager(tmp_path / "agent.sqlite") as storage:
+        agent = StoredAgent(storage=storage)
+        mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True))
+        try:
+            agent.remember("deploy uses make ship", type="skill", importance="HIGH")
+            assert mgr.store.path == str(Path(".aster") / "memory" / "memory.sqlite")
+            assert mgr.store.count() == 1
+            with pytest.raises(Exception, match="no such table: memories"):
+                storage.event_backend._conn.execute("SELECT count(*) FROM memories").fetchone()
+        finally:
+            mgr.uninstall()
 
 
 def test_associate_unknown_relation_raises(agent):

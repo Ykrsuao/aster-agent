@@ -36,7 +36,7 @@ ALL_MODELS = list_models()
 
 
 # Simple test agent that works with any model
-class TestAgent(Agent):
+class ModelProbeAgent(Agent):
     """A simple test agent for validating model connectivity."""
 
     async def multiply(self, a: int, b: int) -> int:
@@ -66,20 +66,20 @@ def test_model_client_creation(model_id: str):
 
 
 @pytest.mark.parametrize("model_id", ALL_MODELS)
-@pytest.mark.slow
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_model_in_agent(model_id: str):
     """Test that a model works with an agent.
 
     This test creates an agent with each model and runs a simple task.
-    Marked as slow because it makes actual API calls.
+    Marked as integration because it makes actual API calls.
     """
     skip_reason = get_skip_reason(model_id)
     if skip_reason:
         pytest.skip(skip_reason)
 
     llm = client(model_id)
-    test_agent = TestAgent(llm=llm)
+    test_agent = ModelProbeAgent(llm=llm)
 
     try:
         result = await test_agent.multiply(3, 4)

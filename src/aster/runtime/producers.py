@@ -15,10 +15,7 @@ Usage::
 """
 
 import asyncio
-import os
-import signal
-
-from aster._platform import is_native_windows
+import sys
 
 
 async def after(delay: float) -> None:
@@ -90,7 +87,7 @@ async def monitor(cmd: str):
     Linux/macOS use the host shell and a process group.
     """
     job = None
-    if is_native_windows():
+    if sys.platform == "win32":
         import base64
         import subprocess
 
@@ -120,6 +117,7 @@ async def monitor(cmd: str):
         )
         try:
             job = WindowsJob(proc.pid)
+            assert proc.stdin is not None
             proc.stdin.write(cmd.encode("utf-8"))
             await proc.stdin.drain()
             proc.stdin.close()
@@ -150,7 +148,12 @@ async def monitor(cmd: str):
             try:
                 if job:
                     job.terminate()
+                elif sys.platform == "win32":
+                    proc.kill()
                 else:
+                    import os
+                    import signal
+
                     os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, OSError):
                 if proc.returncode is None:

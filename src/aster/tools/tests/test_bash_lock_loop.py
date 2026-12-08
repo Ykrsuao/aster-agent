@@ -3,8 +3,6 @@
 """Tests for BashSession asyncio.Lock loop-mismatch fix (gl-212)."""
 
 import asyncio
-import os
-import signal
 
 import pytest
 
@@ -12,19 +10,13 @@ from aster.tools._bash_session import BashSession
 
 
 @pytest.fixture
-def bash_session():
+async def bash_session():
     """Create a BashSession for testing."""
     session = BashSession()
-    yield session
-    # Best-effort cleanup — kill the subprocess if still alive
-    if session._process is not None and session._process.returncode is None:
-        try:
-            os.killpg(os.getpgid(session._process.pid), signal.SIGKILL)
-        except Exception:
-            try:
-                session._process.kill()
-            except Exception:
-                pass
+    try:
+        yield session
+    finally:
+        await session.close()
 
 
 class TestLockLoopMismatch:

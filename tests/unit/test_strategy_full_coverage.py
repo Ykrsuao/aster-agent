@@ -968,26 +968,18 @@ class TestPurePythonHttpxImportError:
         assert isinstance(_HTTPX_TIMEOUT_EXCEPTIONS, tuple)
         assert len(_HTTPX_TIMEOUT_EXCEPTIONS) > 0
 
-    def test_httpx_import_error_fallback(self):
+    def test_httpx_import_error_fallback(self, monkeypatch):
         """When httpx is not available, fallback to (TimeoutError,) (lines 61-63)."""
-        import importlib
+        import runpy
 
         import aster.strategies.pure_python as pp_mod
 
-        # Temporarily make httpx unavailable
-        original_httpx = sys.modules.get("httpx")
-        sys.modules["httpx"] = None  # type: ignore[assignment]  # Causes ImportError on import
-
-        try:
-            importlib.reload(pp_mod)
-            assert pp_mod._HTTPX_TIMEOUT_EXCEPTIONS == (TimeoutError,)
-        finally:
-            # Restore httpx
-            if original_httpx is not None:
-                sys.modules["httpx"] = original_httpx
-            else:
-                sys.modules.pop("httpx", None)
-            importlib.reload(pp_mod)  # Restore normal state
+        original_strategy = pp_mod.PurePythonStrategy
+        monkeypatch.setitem(sys.modules, "httpx", None)
+        # Reloading the shared module invalidates classes already imported by other tests.
+        namespace = runpy.run_path(pp_mod.__file__)
+        assert namespace["_HTTPX_TIMEOUT_EXCEPTIONS"] == (TimeoutError,)
+        assert pp_mod.PurePythonStrategy is original_strategy
 
 
 # ===========================================================================

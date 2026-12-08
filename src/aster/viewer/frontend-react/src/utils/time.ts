@@ -1,7 +1,7 @@
 export function formatRelativeTime(timestamp: string | number): string {
   const date =
     typeof timestamp === "number" || !isNaN(Number(timestamp))
-      ? Number(timestamp) > 1e9
+      ? Math.abs(Number(timestamp)) < 1e12
         ? new Date(Number(timestamp) * 1000)
         : new Date(Number(timestamp))
       : new Date(timestamp);

@@ -178,16 +178,13 @@ async def test_repeated_noncontiguous_search_path_keeps_resolved_path(
             ]
             return "\n".join(json.dumps(record) for record in records), "", 0, False
 
-    async def fake_get_session():
-        return FakeSession()
-
     sh = make_shell(repo)
-    monkeypatch.setattr(sh, "_get_session", fake_get_session)
-
-    matches = await sh._harvest_matches(
-        "grep -rn 'match' .",
-        "a.py:1:match\nb.txt:1:match\na.py:1:match\n",
-    )
+    with monkeypatch.context() as patch:
+        patch.setattr(sh, "_session", FakeSession())
+        matches = await sh._harvest_matches(
+            "grep -rn 'match' .",
+            "a.py:1:match\nb.txt:1:match\na.py:1:match\n",
+        )
 
     assert matches is not None
     assert [match.path for match in matches] == ["a.py", "b.txt", "a.py"]

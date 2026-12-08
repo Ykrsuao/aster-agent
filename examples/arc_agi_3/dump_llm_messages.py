@@ -126,16 +126,17 @@ def write_viewer_messages(run_dir: Path) -> int:
 def _spans(run_dir: Path) -> list[tuple[float, dict, dict]]:
     calls = []
     for t in sorted(run_dir.glob("traces/*.jsonl")):
-        for line in t.open():
-            try:
-                doc = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            for rs in doc.get("resourceSpans", []):
-                for ss in rs.get("scopeSpans", []):
-                    for sp in ss.get("spans", []):
-                        if sp.get("name") in ("aresponses", "responses"):
-                            calls.append((int(sp.get("startTimeUnixNano", 0)), sp, _attrs(sp)))
+        with t.open() as trace:
+            for line in trace:
+                try:
+                    doc = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                for rs in doc.get("resourceSpans", []):
+                    for ss in rs.get("scopeSpans", []):
+                        for sp in ss.get("spans", []):
+                            if sp.get("name") in ("aresponses", "responses"):
+                                calls.append((int(sp.get("startTimeUnixNano", 0)), sp, _attrs(sp)))
     calls.sort(key=lambda c: c[0])
     return calls
 

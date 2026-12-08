@@ -7,33 +7,34 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import pytest
+
 from aster import Agent
 from aster.storage import SQLiteStorageManager
 from aster.unifiedllm import CompletionClient
 
 
-def _make_storage() -> SQLiteStorageManager:
-    return SQLiteStorageManager(":memory:")
+@pytest.fixture
+def storage():
+    with SQLiteStorageManager(":memory:") as storage:
+        yield storage
 
 
 class _SimpleAgent(Agent, llm=CompletionClient(model="openai/gpt-4o-mini", api_key="test")):
     value: int = 0
 
 
-def test_get_latest_snapshot_id_empty():
-    storage = _make_storage()
+def test_get_latest_snapshot_id_empty(storage):
     assert storage.get_latest_snapshot_id() is None
 
 
-def test_restore_latest_snapshot_empty_returns_false():
-    storage = _make_storage()
+def test_restore_latest_snapshot_empty_returns_false(storage):
     agent = _SimpleAgent(storage=storage)
     result = storage.restore_latest_snapshot(agent)
     assert result is False
 
 
-def test_restore_latest_snapshot_returns_true_after_save():
-    storage = _make_storage()
+def test_restore_latest_snapshot_returns_true_after_save(storage):
     agent = _SimpleAgent(storage=storage)
     agent.value = 42
     storage.save_snapshot(agent)
@@ -47,9 +48,8 @@ def test_restore_latest_snapshot_returns_true_after_save():
     assert agent2.value == 42
 
 
-def test_restore_latest_returns_most_recent():
+def test_restore_latest_returns_most_recent(storage):
     """Restoring without a snapshot ID loads the most recently saved agent state."""
-    storage = _make_storage()
     agent = _SimpleAgent(storage=storage)
 
     agent.value = 1

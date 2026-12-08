@@ -5,14 +5,112 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import sys
 from contextlib import contextmanager
 from io import StringIO
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
 
 from aster.tools._powershell_session import PowerShellSession
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unsupported host")
+async def test_start_on_non_windows_host_fails_before_allocating_resources(tmp_path):
+    session = PowerShellSession(cwd=tmp_path)
+    try:
+        with pytest.raises(NotImplementedError, match="only supported on Windows"):
+            await session.start()
+        assert session._process is session._job is session._control_writer is None
+        assert not session._readers
+    finally:
+        await session.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native PowerShell control channel")
+@pytest.mark.parametrize("response", [b"", b"invalid json\n"])
+async def test_broken_control_channel_releases_process_and_recovers(
+    tmp_path, monkeypatch, response
+):
+    session = PowerShellSession(cwd=tmp_path)
+    try:
+        await session.start()
+        process = session._process
+        pipes = [process._transport.get_pipe_transport(fd) for fd in (0, 1, 2)]
+
+        async def broken_response():
+            return response
+
+        with monkeypatch.context() as patch:
+            patch.setattr(session._control_reader, "readline", broken_response)
+            error = json.JSONDecodeError if response else EOFError
+            with pytest.raises(error):
+                await session.run("Write-Output 'interrupted'")
+        assert process.returncode is not None
+        assert all(pipe.is_closing() for pipe in pipes)
+        assert session._job is session._process is None
+        assert not session._readers
+        stdout, stderr, code = await session.run("Write-Output 'recovered'")
+        assert (stdout.splitlines(), stderr, code) == (["recovered"], "", 0)
+    finally:
+        await session.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native PowerShell transports")
+@pytest.mark.parametrize("owner", ["current", "running", "stopped", "closed"])
+async def test_close_releases_pipes_and_readers_from_owner_loop(tmp_path, owner):
+    session = PowerShellSession(cwd=tmp_path)
+    loop = None
+    thread = None
+
+    def start_on_other_loop():
+        nonlocal loop
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(session.run("Write-Output 'ready'"))
+        finally:
+            if owner == "closed":
+                loop.close()
+            asyncio.set_event_loop(None)
+
+    try:
+        if owner == "current":
+            result = await session.run("Write-Output 'ready'")
+        else:
+            result = await asyncio.to_thread(start_on_other_loop)
+            if owner == "running":
+                thread = Thread(target=loop.run_forever)
+                thread.start()
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop))
+        assert result == ("ready\r\n", "", 0)
+        process = session._process
+        pipes = [
+            process._transport.get_pipe_transport(fd).get_extra_info("pipe") for fd in (0, 1, 2)
+        ]
+        control = session._control_writer.get_extra_info("socket")
+        readers = tuple(session._readers)
+        await session.close()
+
+        for pipe in pipes:
+            with pytest.raises(ValueError, match="closed pipe"):
+                pipe.fileno()
+        assert control.fileno() == -1
+        assert all(
+            inspect.getcoroutinestate(reader.get_coro()) == inspect.CORO_CLOSED
+            for reader in readers
+        )
+        assert process._transport.is_closing()
+    finally:
+        await session.close()
+        if thread is not None:
+            loop.call_soon_threadsafe(loop.stop)
+            await asyncio.to_thread(thread.join)
+        if loop is not None and not loop.is_closed():
+            loop.close()
 
 
 @pytest.mark.parametrize("entrypoint", ["run", "run_with_timeout_flag", "run_stream"])
@@ -298,6 +396,7 @@ async def test_keep_close_owns_tree_until_shutdown_finishes(tmp_path, monkeypatc
                 else:
                     await session.close()
             if kill_fails:
+                assert process._transport.is_closing()
                 assert kernel.WaitForSingleObject(handle, 5000) == kernel.WAIT_OBJECT_0
                 await asyncio.wait_for(process.wait(), timeout=5)
             else:
@@ -330,6 +429,26 @@ async def test_timeout_stops_native_background_tree_and_recovers(tmp_path):
             assert (err, code) == ("", 0)
     finally:
         await session.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native PowerShell pipes")
+async def test_cancelled_preserved_readers_release_their_native_pipes(tmp_path):
+    session = PowerShellSession(cwd=tmp_path, keep_background_on_close=True)
+    process = None
+    try:
+        await session.run("Write-Output 'ready'")
+        process = session._process
+        readers = tuple(session._readers)
+        pipes = [process._transport.get_pipe_transport(fd) for fd in (1, 2)]
+        for reader in readers:
+            reader.cancel()
+        await asyncio.gather(*readers, return_exceptions=True)
+        assert all(pipe.is_closing() for pipe in pipes)
+    finally:
+        await session.close()
+        if process is not None:
+            process._transport.close()
+            await asyncio.sleep(0)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native PowerShell")

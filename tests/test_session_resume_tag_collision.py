@@ -16,6 +16,9 @@ available tag regardless of what the snapshot recorded.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
+
+import pytest
 
 from aster import Agent
 from aster.events import EventBase
@@ -106,14 +109,15 @@ def test_next_tag_num_correct_after_resume_with_range_tags(tmp_path):
     storage2.close()
 
 
-def _make_sqlite_backend() -> SQLiteEventBackend:
-    conn = sqlite3.connect(":memory:")
-    conn.execute(
-        "CREATE TABLE events (tag TEXT PRIMARY KEY, event_type TEXT, data TEXT, "
-        "status TEXT DEFAULT 'active', insertion_order INTEGER)"
-    )
-    conn.execute("CREATE TABLE active_tags (tag TEXT PRIMARY KEY, position INTEGER)")
-    return SQLiteEventBackend(conn)
+@pytest.fixture
+def backend():
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute(
+            "CREATE TABLE events (tag TEXT PRIMARY KEY, event_type TEXT, data TEXT, "
+            "status TEXT DEFAULT 'active', insertion_order INTEGER)"
+        )
+        conn.execute("CREATE TABLE active_tags (tag TEXT PRIMARY KEY, position INTEGER)")
+        yield SQLiteEventBackend(conn)
 
 
 def _insert_raw_tag(backend: SQLiteEventBackend, tag: str) -> None:
@@ -124,26 +128,23 @@ def _insert_raw_tag(backend: SQLiteEventBackend, tag: str) -> None:
     )
 
 
-def test_sqlite_max_tag_num_multi_digit_range_tags():
+def test_sqlite_max_tag_num_multi_digit_range_tags(backend):
     """SQLiteEventBackend.max_tag_num() must correctly parse multi-digit range tags.
 
     The SQL uses instr(tag, '..') + 2 to skip past '..'. Verify this is correct
     for tags where both sides are multiple digits (e.g. "12..234", "233..293432").
     """
-    backend = _make_sqlite_backend()
     _insert_raw_tag(backend, "12..234")
     _insert_raw_tag(backend, "233..293432")
     _insert_raw_tag(backend, "500")
     assert backend.max_tag_num() == 293432
 
 
-def test_sqlite_max_tag_num_empty():
-    backend = _make_sqlite_backend()
+def test_sqlite_max_tag_num_empty(backend):
     assert backend.max_tag_num() == 0
 
 
-def test_sqlite_max_tag_num_simple_tags():
-    backend = _make_sqlite_backend()
+def test_sqlite_max_tag_num_simple_tags(backend):
     _insert_raw_tag(backend, "1")
     _insert_raw_tag(backend, "99")
     _insert_raw_tag(backend, "42")

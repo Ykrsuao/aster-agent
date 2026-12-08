@@ -47,9 +47,11 @@ class ScriptedLLM:
         return _Resp()
 
 
-def _install(agent, *, reasoner=None, reconciler=None, **cfg_kw):
+def _install(request, agent, *, reasoner=None, reconciler=None, **cfg_kw):
     cfg = MemoryConfig(enabled=True, path=":memory:", **cfg_kw)
-    return MemoryManager.install(agent, config=cfg, reasoner=reasoner, reconciler=reconciler)
+    manager = MemoryManager.install(agent, config=cfg, reasoner=reasoner, reconciler=reconciler)
+    request.addfinalizer(manager.uninstall)
+    return manager
 
 
 # The user's real dogfooding memories — content AND tags verbatim from the
@@ -95,10 +97,10 @@ def _reconciler_script(prompt: str) -> str:
 # --------------------------------------------------------------------------
 # the dogfooding regression: A1/A2/A3 get consolidated
 # --------------------------------------------------------------------------
-def test_harness_duplicates_are_consolidated_by_reconciler():
+def test_harness_duplicates_are_consolidated_by_reconciler(request):
     agent = MemAgent()
     llm = ScriptedLLM(_reconciler_script)
-    mgr = _install(agent, reconciler=llm_reconciler(lambda: llm))
+    mgr = _install(request, agent, reconciler=llm_reconciler(lambda: llm))
     for title, content in HARNESS_DUPES:
         agent.remember(content, type="info", title=title, tags=HARNESS_TAGS)
     assert mgr.store.count() == 3  # paraphrases: dedup-on-write did NOT fold them
@@ -126,10 +128,10 @@ def test_harness_duplicates_are_consolidated_by_reconciler():
     assert all("duplicate cluster A says" not in m.content for m in found)
 
 
-def test_distinct_facts_survive_reconciliation():
+def test_distinct_facts_survive_reconciliation(request):
     agent = MemAgent()
     llm = ScriptedLLM(lambda prompt: json.dumps({"redundant": False}))
-    mgr = _install(agent, reconciler=llm_reconciler(lambda: llm))
+    mgr = _install(request, agent, reconciler=llm_reconciler(lambda: llm))
     for title, content in HARNESS_DUPES:
         agent.remember(content, type="info", title=title, tags=HARNESS_TAGS)
 
@@ -138,10 +140,10 @@ def test_distinct_facts_survive_reconciliation():
     assert mgr.store.count() == 3  # the model said "distinct" -> nothing archived
 
 
-def test_malformed_llm_response_is_contained():
+def test_malformed_llm_response_is_contained(request):
     agent = MemAgent()
     llm = ScriptedLLM(lambda prompt: "sorry, I can't produce JSON today")
-    mgr = _install(agent, reconciler=llm_reconciler(lambda: llm))
+    mgr = _install(request, agent, reconciler=llm_reconciler(lambda: llm))
     for title, content in HARNESS_DUPES:
         agent.remember(content, type="info", title=title, tags=HARNESS_TAGS)
 
@@ -150,14 +152,14 @@ def test_malformed_llm_response_is_contained():
     assert mgr.store.count() == 3  # cluster skipped, store untouched
 
 
-def test_hallucinated_ids_cannot_archive_unrelated_memories():
+def test_hallucinated_ids_cannot_archive_unrelated_memories(request):
     agent = MemAgent()
     llm = ScriptedLLM(
         lambda prompt: json.dumps(
             {"redundant": True, "consolidated": None, "supersede": ["f" * 32]}
         )
     )
-    mgr = _install(agent, reconciler=llm_reconciler(lambda: llm))
+    mgr = _install(request, agent, reconciler=llm_reconciler(lambda: llm))
     for title, content in HARNESS_DUPES:
         agent.remember(content, type="info", title=title, tags=HARNESS_TAGS)
     victim = agent.remember("an unrelated fact about deployments", type="info")
@@ -166,10 +168,11 @@ def test_hallucinated_ids_cannot_archive_unrelated_memories():
     assert mgr.store.get(victim).archived is False  # ids validated against the cluster
 
 
-def test_cluster_cap_bounds_llm_calls():
+def test_cluster_cap_bounds_llm_calls(request):
     agent = MemAgent()
     llm = ScriptedLLM(lambda prompt: json.dumps({"redundant": False}))
     mgr = _install(
+        request,
         agent,
         reconciler=llm_reconciler(lambda: llm),
         reflection=ReflectionPolicy(max_clusters_per_reflection=1),
@@ -201,10 +204,10 @@ def _reasoner_script(prompt: str) -> str:
     )
 
 
-def test_reasoner_abstracts_episodes_into_reflections():
+def test_reasoner_abstracts_episodes_into_reflections(request):
     agent = MemAgent()
     llm = ScriptedLLM(_reasoner_script)
-    mgr = _install(agent, reasoner=llm_reasoner(lambda: llm))
+    mgr = _install(request, agent, reasoner=llm_reasoner(lambda: llm))
     e1 = mgr.remember("Episode: deploy failed once, retry succeeded", type=MemoryType.EPISODE)
     e2 = mgr.remember(
         "Episode: deploy failed, cache purge then retry worked", type=MemoryType.EPISODE
@@ -222,10 +225,10 @@ def test_reasoner_abstracts_episodes_into_reflections():
     assert derived == {e1, e2}  # provenance back to the episodes it saw
 
 
-def test_reasoner_never_called_without_episodes():
+def test_reasoner_never_called_without_episodes(request):
     agent = MemAgent()
     llm = ScriptedLLM(_reasoner_script)
-    mgr = _install(agent, reasoner=llm_reasoner(lambda: llm))
+    mgr = _install(request, agent, reasoner=llm_reasoner(lambda: llm))
     agent.remember("just an info fact, no episodes here", type="info")
 
     report = mgr.reflect_interruptible(lambda: False, trigger="idle")
@@ -233,12 +236,12 @@ def test_reasoner_never_called_without_episodes():
     assert llm.calls == []  # starved reasoner: no LLM call at all
 
 
-def test_lazy_model_binding_follows_the_getter():
+def test_lazy_model_binding_follows_the_getter(request):
     agent = MemAgent()
     first = ScriptedLLM(lambda prompt: json.dumps({"redundant": False}))
     second = ScriptedLLM(lambda prompt: json.dumps({"redundant": False}))
     current = {"llm": first}
-    mgr = _install(agent, reconciler=llm_reconciler(lambda: current["llm"]))
+    mgr = _install(request, agent, reconciler=llm_reconciler(lambda: current["llm"]))
     for title, content in HARNESS_DUPES:
         agent.remember(content, type="info", title=title, tags=HARNESS_TAGS)
 
@@ -248,10 +251,10 @@ def test_lazy_model_binding_follows_the_getter():
     assert len(first.calls) == 1 and len(second.calls) == 1
 
 
-def test_stop_flag_prevents_reconciler_calls():
+def test_stop_flag_prevents_reconciler_calls(request):
     agent = MemAgent()
     llm = ScriptedLLM(_reconciler_script)
-    mgr = _install(agent, reconciler=llm_reconciler(lambda: llm))
+    mgr = _install(request, agent, reconciler=llm_reconciler(lambda: llm))
     for title, content in HARNESS_DUPES:
         agent.remember(content, type="info", title=title, tags=HARNESS_TAGS)
 

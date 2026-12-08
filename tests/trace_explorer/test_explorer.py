@@ -845,7 +845,8 @@ class TestAgentSpanParsing:
         trace_file = create_trace_file(spans)
 
         try:
-            trace = await TraceExplorer.from_file(trace_file)
+            with pytest.warns(UserWarning, match="Used time-range fallback"):
+                trace = await TraceExplorer.from_file(trace_file)
 
             # Should have 1 session
             assert len(trace.sessions) == 1, f"Expected 1 session, got {len(trace.sessions)}"

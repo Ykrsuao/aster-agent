@@ -29,7 +29,11 @@ class MemAgent(MemoryToolsMixin, Agent, llm=FakeLLMClient()):
 
 @pytest.fixture
 def agent():
-    return MemAgent()
+    instance = MemAgent()
+    yield instance
+    manager = getattr(instance, "_memory", None)
+    if manager is not None:
+        manager.uninstall()
 
 
 def _install(agent, **cfg_kw):

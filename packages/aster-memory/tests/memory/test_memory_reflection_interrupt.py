@@ -66,9 +66,11 @@ def _active_state(store: MemoryStore) -> set[tuple[str, bool]]:
 # --------------------------------------------------------------------------
 # equivalence + interruption
 # --------------------------------------------------------------------------
-def test_never_stopping_matches_plain_consolidate():
+def test_never_stopping_matches_plain_consolidate(request):
     emb = HashingEmbedder(dim=256)
     s1, s2 = MemoryStore(":memory:"), MemoryStore(":memory:")
+    request.addfinalizer(s1.close)
+    request.addfinalizer(s2.close)
     _seed(s1, emb)
     _seed(s2, emb)
 
@@ -82,14 +84,16 @@ def test_never_stopping_matches_plain_consolidate():
 
 
 @pytest.mark.parametrize("n_probes", [0, 1, 2, 5, 10])
-def test_interruption_is_safe_and_resume_converges(n_probes):
+def test_interruption_is_safe_and_resume_converges(request, n_probes):
     """Stop at various depths; a follow-up full pass converges to the baseline."""
     emb = HashingEmbedder(dim=256)
     baseline = MemoryStore(":memory:")
+    request.addfinalizer(baseline.close)
     _seed(baseline, emb)
     _engine(baseline, emb).consolidate()
 
     store = MemoryStore(":memory:")
+    request.addfinalizer(store.close)
     _seed(store, emb)
     engine = _engine(store, emb)
     partial = engine.consolidate_interruptible(should_stop=_stop_after(n_probes))
@@ -109,9 +113,10 @@ def test_interruption_is_safe_and_resume_converges(n_probes):
     assert _active_state(store) == _active_state(baseline)
 
 
-def test_stop_before_anything_commits_nothing():
+def test_stop_before_anything_commits_nothing(request):
     emb = HashingEmbedder(dim=256)
     store = MemoryStore(":memory:")
+    request.addfinalizer(store.close)
     _seed(store, emb)
     before = _active_state(store)
     report = _engine(store, emb).consolidate_interruptible(should_stop=lambda: True)
@@ -123,9 +128,10 @@ def test_stop_before_anything_commits_nothing():
 # --------------------------------------------------------------------------
 # LLM-step gating
 # --------------------------------------------------------------------------
-def test_reasoner_never_starts_when_stopping():
+def test_reasoner_never_starts_when_stopping(request):
     emb = HashingEmbedder(dim=256)
     store = MemoryStore(":memory:")
+    request.addfinalizer(store.close)
     _seed(store, emb)
     calls = []
 
@@ -137,9 +143,10 @@ def test_reasoner_never_starts_when_stopping():
     assert calls == []  # the stop pre-check prevented the LLM call
 
 
-def test_inflight_reasoner_result_is_discarded_on_stop():
+def test_inflight_reasoner_result_is_discarded_on_stop(request):
     emb = HashingEmbedder(dim=256)
     store = MemoryStore(":memory:")
+    request.addfinalizer(store.close)
     _seed(store, emb)
     flag = {"stop": False}
 
@@ -155,9 +162,10 @@ def test_inflight_reasoner_result_is_discarded_on_stop():
     assert report.interrupted is True and report.stopped_in == "abstract"
 
 
-def test_prune_stops_between_items():
+def test_prune_stops_between_items(request):
     emb = HashingEmbedder(dim=256)
     store = MemoryStore(":memory:")
+    request.addfinalizer(store.close)
     old = _now() - 10_000 * 3600
     for i in range(5):
         m = Memory(
@@ -175,9 +183,10 @@ def test_prune_stops_between_items():
 # --------------------------------------------------------------------------
 # manager bookkeeping
 # --------------------------------------------------------------------------
-def test_manager_reflect_interruptible_events_and_maintenance():
+def test_manager_reflect_interruptible_events_and_maintenance(request):
     agent = MemAgent()
     mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:"))
+    request.addfinalizer(mgr.uninstall)
     agent.remember("identical fact", type="info")
     agent.remember("another fact entirely", type="info")
 
@@ -199,9 +208,10 @@ def test_manager_reflect_interruptible_events_and_maintenance():
     assert row["report"]["duration_ms"] >= 0.0
 
 
-def test_manager_interrupted_run_recorded():
+def test_manager_interrupted_run_recorded(request):
     agent = MemAgent()
     mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:"))
+    request.addfinalizer(mgr.uninstall)
     agent.remember("some fact to consolidate", type="info")
     report = mgr.reflect_interruptible(lambda: True, trigger="idle")
     assert report.interrupted is True
@@ -210,9 +220,10 @@ def test_manager_interrupted_run_recorded():
     assert row["report"]["stopped_in"] == report.stopped_in
 
 
-def test_plain_reflect_emits_started_with_manual_trigger():
+def test_plain_reflect_emits_started_with_manual_trigger(request):
     agent = MemAgent()
     mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:"))
+    request.addfinalizer(mgr.uninstall)
     seen = []
     agent.event_manager.on("ReflectionStarted", lambda e: seen.append(e.trigger))
     mgr.reflect()

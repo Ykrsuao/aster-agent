@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes
 import shutil
+import sys
 from ctypes import wintypes
 
 
@@ -21,6 +22,9 @@ class WindowsJob:
     """Own a process tree even after its original parent exits."""
 
     def __init__(self, pid: int) -> None:
+        self._handle = None
+        if sys.platform != "win32":
+            raise NotImplementedError("Windows Job Objects require native Windows.")
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel.CreateJobObjectW.restype = wintypes.HANDLE
@@ -81,6 +85,8 @@ class WindowsJob:
                 kernel.CloseHandle(process)
 
     def keep_alive(self, keep: bool) -> None:
+        if sys.platform != "win32":
+            raise NotImplementedError("Windows Job Objects require native Windows.")
         limits = self._limits_type()
         limits.basic.flags = 0 if keep else 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         if not self._kernel.SetInformationJobObject(
@@ -89,10 +95,14 @@ class WindowsJob:
             raise ctypes.WinError(ctypes.get_last_error())
 
     def terminate(self, code: int = 1) -> None:
+        if sys.platform != "win32":
+            raise NotImplementedError("Windows Job Objects require native Windows.")
         if self._handle and not self._kernel.TerminateJobObject(self._handle, code):
             raise ctypes.WinError(ctypes.get_last_error())
 
     def close(self) -> None:
+        if sys.platform != "win32":
+            return
         if self._handle:
             self._kernel.CloseHandle(self._handle)
             self._handle = None

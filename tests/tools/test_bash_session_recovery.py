@@ -64,6 +64,141 @@ class TestAutoRecoveryFromDeadProcess:
         assert session._start_count == before + 1
 
 
+@pytest.mark.parametrize("streaming", [False, True], ids=["run", "run_stream"])
+async def test_cancellation_while_flushing_stdin_stops_the_command(
+    session, tmp_path, monkeypatch, streaming
+):
+    """Cancellation must stop a command even before its control reader starts."""
+    started = tmp_path / "started"
+    release = tmp_path / "release"
+    late_write = tmp_path / "late-write"
+    command = _python_command(
+        "from pathlib import Path; import time; "
+        "Path('started').write_text('ready'); "
+        "exec('while not Path(\"release\").exists(): time.sleep(0.01)'); "
+        "Path('late-write').write_text('command survived cancellation')"
+    )
+    writer = session._process.stdin
+    drain = writer.drain
+    flushing = asyncio.Event()
+
+    async def blocked_drain():
+        await drain()
+        flushing.set()
+        await asyncio.Event().wait()
+
+    async def execute():
+        if streaming:
+            return [event async for event in session.run_stream(command)]
+        return await session.run(command)
+
+    monkeypatch.setattr(writer, "drain", blocked_drain)
+    running = asyncio.create_task(execute())
+    try:
+        async with asyncio.timeout(10):
+            await flushing.wait()
+            while not started.exists():
+                await asyncio.sleep(0.01)
+        running.cancel("cancel while flushing stdin")
+        with pytest.raises(asyncio.CancelledError, match="cancel while flushing stdin"):
+            await asyncio.wait_for(running, timeout=10)
+        monkeypatch.setattr(writer, "drain", drain)
+        release.write_text("go")
+        for _ in range(100):
+            if late_write.exists():
+                break
+            await asyncio.sleep(0.01)
+        assert not late_write.exists(), "cancelled command still performed a write"
+        stdout, stderr, code = await asyncio.wait_for(session.run("echo recovered"), timeout=10)
+        assert (stdout.splitlines(), stderr, code) == (["recovered"], "", 0)
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        release.touch()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX Bash broken-pipe recovery")
+@pytest.mark.parametrize("streaming", [False, True], ids=["run", "run_stream"])
+@pytest.mark.parametrize("failures", [1, 2])
+async def test_broken_pipe_recovery_is_bounded_and_does_not_repeat_the_command(
+    session, tmp_path, monkeypatch, streaming, failures
+):
+    original = session._process
+    write = asyncio.StreamWriter.write
+    failed = 0
+
+    def fail_write(writer, data):
+        nonlocal failed
+        if data.startswith(b"eval ") and failed < failures:
+            failed += 1
+            raise BrokenPipeError("shell stdin closed")
+        return write(writer, data)
+
+    monkeypatch.setattr(asyncio.StreamWriter, "write", fail_write)
+    command = _python_command(
+        "from pathlib import Path; p = Path('executions'); "
+        "p.write_text(p.read_text() + 'once' if p.exists() else 'once'); print('recovered')"
+    )
+
+    async def execute():
+        if streaming:
+            events = [event async for event in session.run_stream(command)]
+            assert events[-1] == ("__done__", "0,0")
+            return "".join(text for kind, text in events if kind == "stdout").splitlines()
+        stdout, stderr, code = await session.run(command)
+        assert (stderr, code) == ("", 0)
+        return stdout.splitlines()
+
+    if failures == 2:
+        with pytest.raises(RuntimeError, match="Bash session recovery failed"):
+            await execute()
+        assert not (tmp_path / "executions").exists()
+    assert await execute() == ["recovered"]
+    assert (tmp_path / "executions").read_text() == "once"
+    assert failed == failures
+    assert original.returncode is not None
+    assert original.stdin.is_closing()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX Bash broken-pipe recovery")
+@pytest.mark.parametrize("streaming", [False, True], ids=["run", "run_stream"])
+async def test_cancellation_during_pipe_recovery_preserves_cancellation(
+    session, monkeypatch, streaming
+):
+    process = session._process
+    restarting = asyncio.Event()
+
+    def broken_write(data):
+        raise BrokenPipeError("closed shell input")
+
+    async def paused_reset():
+        await session.close()
+        restarting.set()
+        await asyncio.Event().wait()
+
+    async def execute():
+        if streaming:
+            return [event async for event in session.run_stream("echo unreachable")]
+        return await session.run("echo unreachable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(process.stdin, "write", broken_write)
+        patch.setattr(session, "reset", paused_reset)
+        running = asyncio.create_task(execute())
+        try:
+            await asyncio.wait_for(restarting.wait(), timeout=5)
+            running.cancel("cancel during pipe recovery")
+            with pytest.raises(asyncio.CancelledError, match="cancel during pipe recovery"):
+                await asyncio.wait_for(running, timeout=5)
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+    assert process.returncode is not None
+    assert process.stdin.is_closing()
+    stdout, stderr, code = await session.run("echo recovered")
+    assert (stdout.splitlines(), stderr, code) == (["recovered"], "", 0)
+
+
 class TestStdinIsolation:
     """Commands cannot steal from the control pipe."""
 

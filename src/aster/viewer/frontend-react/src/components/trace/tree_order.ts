@@ -60,7 +60,7 @@ export function annotateTreeOrder(events: TraceEvent[]): void {
   for (const e of events) {
     if (e._is_span_event) {
       const owner = e._parent_span_id;
-      if (owner) push(eventsOf, owner, e);
+      push(eventsOf, owner || ROOT_KEY, e);
       continue;
     }
     realSpans.push(e);

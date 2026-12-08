@@ -68,7 +68,7 @@ def test_broker_stdin_wait_catches_keyboardinterrupt():
     """The stdin-wait must swallow KeyboardInterrupt so teardown/close runs. We
     replicate the exact guard and assert a KeyboardInterrupt raised inside does
     NOT escape (the pre-fix ``except Exception`` let it through)."""
-    src = (EXAMPLE_DIR / "scorecard_broker.py").read_text()
+    src = (EXAMPLE_DIR / "scorecard_broker.py").read_text(encoding="utf-8")
     assert "except (Exception, KeyboardInterrupt):" in src, (
         "broker stdin wait must catch KeyboardInterrupt, not just Exception"
     )
@@ -89,7 +89,10 @@ def test_broker_stdin_wait_catches_keyboardinterrupt():
 # --------------------------------------------------------------------------- #
 # uid-drop isolation (root only)
 # --------------------------------------------------------------------------- #
-@pytest.mark.skipif(os.geteuid() != 0, reason="uid-drop isolation needs root (fork+setuid)")
+@pytest.mark.skipif(
+    sys.platform != "linux" or os.geteuid() != 0,
+    reason="uid-drop isolation needs Linux root (fork+setuid)",
+)
 def test_uid_drop_blocks_game_source_read(tmp_path):
     import uid_sandbox
 
@@ -127,7 +130,10 @@ def test_uid_drop_blocks_game_source_read(tmp_path):
     assert "EACCES" in _read_as_uid(), "dropped uid must not read the root:0700 game source"
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="uid-drop carve_own needs root (chown)")
+@pytest.mark.skipif(
+    sys.platform != "linux" or os.geteuid() != 0,
+    reason="uid-drop carve_own needs Linux root (chown)",
+)
 def test_carve_own_gives_uid_its_own_run_dir(tmp_path):
     import uid_sandbox
 

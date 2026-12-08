@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 
 import aster_cli.sessions.tree as tree_module
 import pytest
@@ -421,7 +422,7 @@ def test_legacy_messages_without_snapshot_tables_remain_visible_and_disabled(tmp
     with store.create(session_id="legacy") as session:
         session.record_user_message("old user")
         session.events.add(AgentMessage(content="old answer"))
-    with sqlite3.connect(store.path_for("legacy")) as connection:
+    with closing(sqlite3.connect(store.path_for("legacy"))) as connection, connection:
         rows = connection.execute("SELECT tag, event_type, data FROM events").fetchall()
         legacy_names = {
             "SessionStarted": "TUISessionStart",
@@ -455,7 +456,7 @@ def test_conflicting_shared_messages_fail_without_rewriting_either_branch(tmp_pa
             alternate, _ = _turn(
                 branch, _agent(branch), "different text", completed_checkpoint=False
             )
-            with sqlite3.connect(branch.path) as connection:
+            with closing(sqlite3.connect(branch.path)) as connection, connection:
                 raw = json.loads(
                     connection.execute(
                         "SELECT data FROM events WHERE event_id = ?", (alternate,)
@@ -497,7 +498,7 @@ def test_invalid_checkpoint_name_is_reported_without_losing_branch(tmp_path):
     store = SessionStore(tmp_path)
     with store.create() as session:
         _turn(session, _agent(session), "alpha")
-        with sqlite3.connect(session.path) as connection:
+        with closing(sqlite3.connect(session.path)) as connection, connection:
             connection.execute("INSERT INTO checkpoints VALUES (NULL, '{}', '[]', '[]')")
         with pytest.raises(SessionCheckpointUnavailableError, match="checkpoint names"):
             session.session_tree()
@@ -508,7 +509,7 @@ def test_bad_snapshot_is_reported_and_partial_branch_is_removed(tmp_path):
     store = SessionStore(tmp_path)
     with store.create() as session:
         user, (reply,) = _turn(session, _agent(session), "alpha")
-        with sqlite3.connect(session.path) as connection:
+        with closing(sqlite3.connect(session.path)) as connection, connection:
             connection.execute(
                 "UPDATE checkpoints SET snapshot = 'invalid' WHERE checkpoint_id = 'user:0'"
             )

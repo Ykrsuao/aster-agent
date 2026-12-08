@@ -617,3 +617,22 @@ Evidence: [old per-request counters](litellm-1.109.1-20261205.jsonl),
 [new per-request counters](litellm-1.112.2-20261205.jsonl), and
 [numeric summary](litellm-upgrade-20261205.json). Logs contain counters and
 request IDs, without credentials or prompt contents.
+
+## Environment isolation — December 7, 2026
+
+Both runners restore only the environment variables they override. Clearing and
+rebuilding the whole environment removed inherited empty Git configuration values
+from native Windows child processes, so a later memory-evidence run failed with
+`missing config value GIT_CONFIG_VALUE_0`. The regression checks that unrelated
+variables are never removed, including when a workflow exhausts its call budget.
+
+The cache-workflow and memory-evidence selection passed all 14 tests. The offline
+baseline completed eight scripted calls with all seven prior-prefix and
+prior-request transitions unchanged; it rendered 227,461 total request characters.
+These are local structural checks, with no live provider calls. Both script
+entrypoints also passed direct `--help` subprocess checks.
+
+```powershell
+uv run --no-sync pytest -q packages/aster-cli/tests/test_cache_workflow_experiment.py packages/aster-memory/tests/memory/test_memory_evidence_harness.py
+uv run --no-sync python experiments/prompt_cache/offline_baseline.py
+```

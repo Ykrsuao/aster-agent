@@ -112,12 +112,14 @@ class TestContextManager:
             pass
 
         agent = TestAgent()
-        agent.context.disable("system_prompt", "self", "state")
+        with pytest.warns(DeprecationWarning, match=r"disable\(\) is deprecated"):
+            agent.context.disable("system_prompt", "self", "state")
         assert agent.context.disabled() == {"system_prompt", "self", "state"}
         assert agent.context.is_enabled("self") is False
         assert "self" in agent.context_manager.protected_keys
 
-        agent.context.enable("self")
+        with pytest.warns(DeprecationWarning, match=r"enable\(\) is deprecated"):
+            agent.context.enable("self")
         assert agent.context.disabled() == {"system_prompt", "state"}
         assert agent.context.is_enabled("self") is True
 
@@ -142,7 +144,8 @@ class TestContextManager:
             pass
 
         agent = TestAgent()
-        agent.context.disable("self", "strategy_prompt")
+        with pytest.warns(DeprecationWarning, match=r"disable\(\) is deprecated"):
+            agent.context.disable("self", "strategy_prompt")
         snapshot = AgentSnapshot.from_agent(agent)
 
         restored = TestAgent()

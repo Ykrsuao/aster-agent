@@ -157,6 +157,7 @@ logging.getLogger("uvicorn.access").addFilter(_QuietAccessFilter())
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    db_path = otlp_store.DB_PATH
     log.info("Frontend: %s", FRONTEND_DIR)
     log.info("Initializing SQLite trace store...")
     try:
@@ -191,8 +192,10 @@ async def lifespan(app: FastAPI):
             log.info("Flushing %d pending ingest(s)…", _ingest_queue.qsize())
             await _ingest_queue.join()
         worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
         memory_routes.close_stores()
         _write_executor.shutdown(wait=True)
+        otlp_store.close_db(db_path)
         log.info("Shutdown complete")
 
 

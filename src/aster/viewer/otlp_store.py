@@ -54,7 +54,13 @@ _connections_lock = threading.Lock()
 
 
 class _Connection(sqlite3.Connection):
-    """Allow weak ownership tracking without retaining connections from finished threads."""
+    """Track connections without retaining them after their worker thread exits."""
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except sqlite3.ProgrammingError:
+            pass  # sqlite3.connect() can fail before initializing the connection.
 
 
 def _connect_db() -> sqlite3.Connection:

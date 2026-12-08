@@ -5,6 +5,7 @@
 import asyncio
 import sqlite3
 import threading
+from contextlib import closing
 from unittest.mock import patch
 
 import pytest
@@ -183,7 +184,7 @@ async def test_in_place_span_update_from_another_connection_is_visible(app, real
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         before = await client.get("/api/explorer/errors", params=params)
         assert before.json()["result"] == "No errors found in trace."
-        with sqlite3.connect(real_store.DB_PATH) as writer:
+        with closing(sqlite3.connect(real_store.DB_PATH)) as writer, writer:
             writer.execute(
                 "UPDATE spans SET status_code = 2 WHERE span_id = ?",
                 ("aabbccdd11223344",),

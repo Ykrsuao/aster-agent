@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import closing
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -228,11 +229,17 @@ class TestAutorun:
 # ---------------------------------------------------------------------------
 
 
-def _make_backend():
+@pytest.fixture
+def connection():
+    with closing(sqlite3.connect(":memory:")) as conn:
+        yield conn
+
+
+def _make_backend(connection):
     """Create an in-memory SQLiteEventBackend for testing."""
     from aster.storage.sqlite import SQLiteEventBackend, _ensure_schema
 
-    conn = sqlite3.connect(":memory:")
+    conn = connection
     _ensure_schema(conn)
     return SQLiteEventBackend(conn), conn
 
@@ -240,10 +247,10 @@ def _make_backend():
 class TestEnsureSchema:
     """Tests for _ensure_schema."""
 
-    def test_creates_tables(self):
+    def test_creates_tables(self, connection):
         from aster.storage.sqlite import _ensure_schema
 
-        conn = sqlite3.connect(":memory:")
+        conn = connection
         _ensure_schema(conn)
         tables = {
             r[0]
@@ -254,18 +261,18 @@ class TestEnsureSchema:
         assert "snapshots" in tables
         assert "schema_version" in tables
 
-    def test_inserts_schema_version(self):
+    def test_inserts_schema_version(self, connection):
         from aster.storage.sqlite import _SCHEMA_VERSION, _ensure_schema
 
-        conn = sqlite3.connect(":memory:")
+        conn = connection
         _ensure_schema(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         assert row[0] == _SCHEMA_VERSION
 
-    def test_schema_version_mismatch_raises(self):
+    def test_schema_version_mismatch_raises(self, connection):
         from aster.storage.sqlite import _SCHEMA_VERSION, _ensure_schema
 
-        conn = sqlite3.connect(":memory:")
+        conn = connection
         _ensure_schema(conn)
         # Tamper with the version
         conn.execute("UPDATE schema_version SET version = ?", (_SCHEMA_VERSION + 1,))
@@ -273,11 +280,11 @@ class TestEnsureSchema:
         with pytest.raises(RuntimeError, match="schema version mismatch"):
             _ensure_schema(conn)
 
-    def test_idempotent_on_second_call(self):
+    def test_idempotent_on_second_call(self, connection):
         """Calling _ensure_schema twice on the same DB should not raise."""
         from aster.storage.sqlite import _ensure_schema
 
-        conn = sqlite3.connect(":memory:")
+        conn = connection
         _ensure_schema(conn)
         _ensure_schema(conn)  # should not raise
 
@@ -285,69 +292,69 @@ class TestEnsureSchema:
 class TestSQLiteEventBackendStore:
     """Tests for SQLiteEventBackend.store and get."""
 
-    def test_store_and_get_message(self):
+    def test_store_and_get_message(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="hello world")
         backend.store("tag1", msg)
         result = backend.get("tag1")
         assert result is not None
         assert result.content == "hello world"
 
-    def test_store_adds_to_active_tags(self):
+    def test_store_adds_to_active_tags(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="test")
         backend.store("mytag", msg)
         assert "mytag" in backend.active_tags()
 
-    def test_store_multiple_preserves_order(self):
+    def test_store_multiple_preserves_order(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         for i in range(5):
             backend.store(f"tag{i}", Message(content=f"msg{i}"))
         tags = backend.active_tags()
         assert tags == ["tag0", "tag1", "tag2", "tag3", "tag4"]
 
-    def test_len_counts_events(self):
+    def test_len_counts_events(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         assert len(backend) == 0
         backend.store("t1", Message(content="a"))
         assert len(backend) == 1
         backend.store("t2", Message(content="b"))
         assert len(backend) == 2
 
-    def test_get_returns_none_for_missing(self):
-        backend, _ = _make_backend()
+    def test_get_returns_none_for_missing(self, connection):
+        backend, _ = _make_backend(connection)
         assert backend.get("nonexistent") is None
 
-    def test_get_by_id(self):
+    def test_get_by_id(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="by_id_test")
         backend.store("tag_id", msg)
         result = backend.get_by_id(msg.id)
         assert result is not None
         assert result.content == "by_id_test"
 
-    def test_get_by_id_returns_none_for_missing(self):
-        backend, _ = _make_backend()
+    def test_get_by_id_returns_none_for_missing(self, connection):
+        backend, _ = _make_backend(connection)
         assert backend.get_by_id("nonexistent-id") is None
 
 
 class TestSQLiteEventBackendUpdate:
     """Tests for SQLiteEventBackend.update."""
 
-    def test_update_field(self):
+    def test_update_field(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="original")
         backend.store("tag1", msg)
         ok = backend.update("tag1", content="updated")
@@ -355,10 +362,10 @@ class TestSQLiteEventBackendUpdate:
         result = backend.get("tag1")
         assert result.content == "updated"
 
-    def test_update_metadata(self):
+    def test_update_metadata(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="test")
         backend.store("tag1", msg)
         ok = backend.update("tag1", metadata={"key": "value"})
@@ -366,15 +373,15 @@ class TestSQLiteEventBackendUpdate:
         result = backend.get("tag1")
         assert result.metadata.get("key") == "value"
 
-    def test_update_returns_false_for_missing(self):
-        backend, _ = _make_backend()
+    def test_update_returns_false_for_missing(self, connection):
+        backend, _ = _make_backend(connection)
         assert backend.update("nonexistent", content="x") is False
 
-    def test_update_nonexistent_field_is_ignored(self):
+    def test_update_nonexistent_field_is_ignored(self, connection):
         """Updating a field that doesn't exist on the event is silently ignored."""
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="test")
         backend.store("tag1", msg)
         ok = backend.update("tag1", nonexistent_field="value")
@@ -384,24 +391,24 @@ class TestSQLiteEventBackendUpdate:
 class TestSQLiteEventBackendRemove:
     """Tests for SQLiteEventBackend.remove."""
 
-    def test_remove_existing(self):
+    def test_remove_existing(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         backend.store("tag1", Message(content="test"))
         ok = backend.remove("tag1")
         assert ok is True
         assert backend.get("tag1") is None
         assert "tag1" not in backend.active_tags()
 
-    def test_remove_nonexistent_returns_false(self):
-        backend, _ = _make_backend()
+    def test_remove_nonexistent_returns_false(self, connection):
+        backend, _ = _make_backend(connection)
         assert backend.remove("nonexistent") is False
 
-    def test_remove_decrements_len(self):
+    def test_remove_decrements_len(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         backend.store("t1", Message(content="a"))
         backend.store("t2", Message(content="b"))
         assert len(backend) == 2
@@ -412,11 +419,11 @@ class TestSQLiteEventBackendRemove:
 class TestSQLiteEventBackendSetStatus:
     """Tests for SQLiteEventBackend.set_status."""
 
-    def test_set_status_to_archived(self):
+    def test_set_status_to_archived(self, connection):
         from aster.context_blocks import EventStatus
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="test")
         backend.store("tag1", msg)
         ok = backend.set_status("tag1", EventStatus.ARCHIVED)
@@ -424,24 +431,24 @@ class TestSQLiteEventBackendSetStatus:
         result = backend.get("tag1")
         assert result.status == EventStatus.ARCHIVED
 
-    def test_set_status_returns_false_for_missing(self):
+    def test_set_status_returns_false_for_missing(self, connection):
         from aster.context_blocks import EventStatus
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         assert backend.set_status("nonexistent", EventStatus.ACTIVE) is False
 
 
 class TestSQLiteEventBackendActiveTags:
     """Tests for active_tags, insert_active_tag, remove_active_tag."""
 
-    def test_active_tags_empty(self):
-        backend, _ = _make_backend()
+    def test_active_tags_empty(self, connection):
+        backend, _ = _make_backend(connection)
         assert backend.active_tags() == []
 
-    def test_insert_active_tag_at_position(self):
+    def test_insert_active_tag_at_position(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         backend.store("tag0", Message(content="a"))
         backend.store("tag2", Message(content="b"))
         # Insert a tag at position 1 (between existing positions)
@@ -449,31 +456,31 @@ class TestSQLiteEventBackendActiveTags:
         tags = backend.active_tags()
         assert tags.index("tag1") < tags.index("tag2")
 
-    def test_remove_active_tag_existing(self):
+    def test_remove_active_tag_existing(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         backend.store("tag1", Message(content="x"))
         ok = backend.remove_active_tag("tag1")
         assert ok is True
         assert "tag1" not in backend.active_tags()
 
-    def test_remove_active_tag_nonexistent(self):
-        backend, _ = _make_backend()
+    def test_remove_active_tag_nonexistent(self, connection):
+        backend, _ = _make_backend(connection)
         assert backend.remove_active_tag("nonexistent") is False
 
 
 class TestSQLiteEventBackendAllEvents:
     """Tests for all_events() iterator."""
 
-    def test_all_events_empty(self):
-        backend, _ = _make_backend()
+    def test_all_events_empty(self, connection):
+        backend, _ = _make_backend(connection)
         assert list(backend.all_events()) == []
 
-    def test_all_events_in_insertion_order(self):
+    def test_all_events_in_insertion_order(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msgs = [Message(content=f"msg{i}") for i in range(3)]
         for i, m in enumerate(msgs):
             backend.store(f"tag{i}", m)
@@ -487,38 +494,38 @@ class TestSQLiteEventBackendAllEvents:
 class TestSQLiteEventBackendFindTag:
     """Tests for find_tag()."""
 
-    def test_find_tag_existing(self):
+    def test_find_tag_existing(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         msg = Message(content="test")
         backend.store("mytag", msg)
         assert backend.find_tag(msg) == "mytag"
 
-    def test_find_tag_nonexistent_returns_none(self):
+    def test_find_tag_nonexistent_returns_none(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         assert backend.find_tag(Message(content="x")) is None
 
 
 class TestSQLiteEventBackendClear:
     """Tests for clear()."""
 
-    def test_clear_removes_all_events_and_tags(self):
+    def test_clear_removes_all_events_and_tags(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         for i in range(3):
             backend.store(f"tag{i}", Message(content=f"msg{i}"))
         backend.clear()
         assert len(backend) == 0
         assert backend.active_tags() == []
 
-    def test_clear_resets_insertion_counter(self):
+    def test_clear_resets_insertion_counter(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         backend.store("t1", Message(content="a"))
         backend.clear()
         # After clear, insertion counter resets to 0
@@ -528,10 +535,10 @@ class TestSQLiteEventBackendClear:
 class TestSQLiteEventBackendDeserialization:
     """Tests for _deserialize with unknown event types."""
 
-    def test_unknown_event_type_falls_back_to_metadata(self, caplog):
+    def test_unknown_event_type_falls_back_to_metadata(self, caplog, connection):
         from aster.context_blocks import Metadata
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         import json
 
         raw = json.dumps(
@@ -546,10 +553,10 @@ class TestSQLiteEventBackendDeserialization:
         assert isinstance(event, Metadata)
         assert "Unknown event_type" in caplog.text
 
-    def test_known_event_type_uses_correct_class(self):
+    def test_known_event_type_uses_correct_class(self, connection):
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         import json
 
         raw = json.dumps(
@@ -563,10 +570,10 @@ class TestSQLiteEventBackendDeserialization:
 class TestSQLiteEventBackendRegisterEventType:
     """Tests for register_event_type()."""
 
-    def test_register_new_type(self):
+    def test_register_new_type(self, connection):
         from aster.context_blocks import EventBase
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
 
         class MyEvent(EventBase):
             event_type: str = "my_custom_event"
@@ -575,20 +582,20 @@ class TestSQLiteEventBackendRegisterEventType:
         backend.register_event_type(MyEvent)
         assert backend._registry["my_custom_event"] is MyEvent
 
-    def test_register_same_type_no_warning(self, caplog):
+    def test_register_same_type_no_warning(self, caplog, connection):
         """Re-registering the same class for same key should not warn."""
         from aster.events import Message
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
         with caplog.at_level(logging.WARNING, logger="aster.storage.sqlite"):
             backend.register_event_type(Message)
         assert "overwrites" not in caplog.text
 
-    def test_register_different_class_same_key_warns(self, caplog):
+    def test_register_different_class_same_key_warns(self, caplog, connection):
         """Registering a different class for an existing key should warn."""
         from aster.context_blocks import EventBase
 
-        backend, _ = _make_backend()
+        backend, _ = _make_backend(connection)
 
         class FakeMessage(EventBase):
             event_type: str = "Message"  # Same as Message!

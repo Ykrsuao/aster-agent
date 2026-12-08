@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import numpy as np
 import pytest
@@ -380,7 +381,7 @@ def test_store_survives_foreground_and_reflection_thread_overlap(tmp_path, emb):
             for fut in futures:
                 fut.result(timeout=30)
 
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn, conn:
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             rows = conn.execute("SELECT data FROM memories").fetchall()
         assert rows

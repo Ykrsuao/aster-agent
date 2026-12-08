@@ -46,18 +46,20 @@ class _HostAgent(Agent, llm=FakeLLMClient()):
     pass
 
 
-def _manager(reasoner=None, *, background: bool) -> MemoryManager:
+def _manager(request, reasoner=None, *, background: bool) -> MemoryManager:
     config = MemoryConfig(
         enabled=True,
         path=":memory:",
         reflection=ReflectionPolicy(trigger="manual", background=background),
     )
-    return MemoryManager(
+    manager = MemoryManager(
         _HostAgent(),
         config,
         embedder=HashingEmbedder(dim=256),
         reasoner=reasoner,
     )
+    request.addfinalizer(manager.uninstall)
+    return manager
 
 
 # --------------------------------------------------------------------------- #
@@ -72,8 +74,8 @@ def _slow_reasoner(episodes):
     return []
 
 
-def test_manual_reflect_with_background_true_returns_immediately():
-    mgr = _manager(_slow_reasoner, background=True)
+def test_manual_reflect_with_background_true_returns_immediately(request):
+    mgr = _manager(request, _slow_reasoner, background=True)
     mgr.remember("tried the blue switch, door opened", type=MemoryType.EPISODE)
 
     t0 = time.monotonic()
@@ -93,8 +95,8 @@ def test_manual_reflect_with_background_true_returns_immediately():
     assert mgr.stats.reflections >= 1, "background consolidation never completed"
 
 
-def test_manual_reflect_with_background_false_stays_synchronous():
-    mgr = _manager(_slow_reasoner, background=False)
+def test_manual_reflect_with_background_false_stays_synchronous(request):
+    mgr = _manager(request, _slow_reasoner, background=False)
     mgr.remember("tried the red switch, nothing happened", type=MemoryType.EPISODE)
 
     t0 = time.monotonic()

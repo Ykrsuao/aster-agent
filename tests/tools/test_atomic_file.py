@@ -14,6 +14,20 @@ from aster.tools import _atomic_file
 from aster.tools.shell_tools import ShellTools
 
 
+@pytest.mark.skipif(os.name == "nt", reason="non-Windows platform boundary")
+@pytest.mark.parametrize(
+    "name", ["_windows_open", "_windows_security", "_windows_copy_security", "_windows_streams"]
+)
+def test_windows_file_helpers_reject_other_hosts_before_loading_native_libraries(tmp_path, name):
+    operation = getattr(_atomic_file, name)
+    args = (
+        (b"", tmp_path / "target") if name == "_windows_copy_security" else (tmp_path / "target",)
+    )
+    with pytest.raises(NotImplementedError, match="Windows"):
+        operation(*args)
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("operation", ["write_file", "path", "match"])
 async def test_shell_partial_write_failure_preserves_original(tmp_path, monkeypatch, operation):
     path = tmp_path / "note.txt"

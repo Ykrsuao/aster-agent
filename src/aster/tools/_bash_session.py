@@ -30,7 +30,7 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from pathlib import Path
 from typing import Literal
 
@@ -159,8 +159,9 @@ class BashSession:
             try:
                 # During interpreter shutdown, module globals (os, signal) may
                 # be None, causing TypeError. Broad except handles all cases.
-                if self._keep_background_on_close:
-                    _spawn_output_drainer(proc)
+                if self._keep_background_on_close or sys.platform == "win32":
+                    if self._keep_background_on_close:
+                        _spawn_output_drainer(proc)
                     proc.kill()
                 else:
                     pgid = os.getpgid(proc.pid)
@@ -525,33 +526,7 @@ class BashSession:
         sentinel = f"__CTRL_{secrets.token_hex(8)}__"
         script = self._build_script(command, sentinel, stdin=stdin, cwd=cwd)
 
-        proc = self._process
-        ctrl = self._control_reader
-        if proc is None or proc.stdin is None or ctrl is None or proc.returncode is not None:
-            self._diagnose_death("run_stream_pre_check")
-            await self.reset()
-            proc = self._process
-            ctrl = self._control_reader
-            if proc is None or proc.stdin is None or ctrl is None:
-                raise RuntimeError("Bash session failed to restart")
-
-        try:
-            proc.stdin.write(script.encode())
-            await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError, OSError) as e:
-            self._diagnose_death(f"run_stream_write: {e}")
-            await self.reset()
-            proc = self._process
-            ctrl = self._control_reader
-            if proc is None or proc.stdin is None or ctrl is None:
-                raise RuntimeError("Bash session failed to restart") from None
-            try:
-                proc.stdin.write(script.encode())
-                await proc.stdin.drain()
-            except (BrokenPipeError, ConnectionResetError, OSError) as e2:
-                self._diagnose_death(f"run_stream_retry: {e2}")
-                raise RuntimeError("Bash session recovery failed") from e2
-
+        proc = await self._write_script(script, sentinel, timeout)
         assert proc.stdout is not None and proc.stderr is not None
 
         events: asyncio.Queue[StreamEvent] = asyncio.Queue()
@@ -588,23 +563,25 @@ class BashSession:
             stderr_task.cancel()
             await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
 
+            # Drain even on cancellation before another command can own these streams.
+            streams: list[tuple[asyncio.StreamReader, Literal["stdout", "stderr"]]] = [
+                (proc.stdout, "stdout"),
+                (proc.stderr, "stderr"),
+            ]
+            for stream, name in streams:
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(stream.read(4096), timeout=_DRAIN_TIMEOUT)
+                        if not chunk:
+                            break
+                        events.put_nowait(
+                            StreamEvent(name, chunk.decode("utf-8", errors="replace"))
+                        )
+                    except (TimeoutError, Exception):
+                        break
+
         while not events.empty():
             yield events.get_nowait()
-
-        # Greedy-drain remaining pipe data
-        streams: list[tuple[asyncio.StreamReader, Literal["stdout", "stderr"]]] = [
-            (proc.stdout, "stdout"),
-            (proc.stderr, "stderr"),
-        ]
-        for stream, name in streams:
-            while True:
-                try:
-                    chunk = await asyncio.wait_for(stream.read(4096), timeout=_DRAIN_TIMEOUT)
-                    if not chunk:
-                        break
-                    yield StreamEvent(name, chunk.decode("utf-8", errors="replace"))
-                except (TimeoutError, Exception):
-                    break
 
         # Parse exit code
         exit_code = -1 if not ctrl_lines else 0
@@ -629,17 +606,10 @@ class BashSession:
 
         yield StreamDone("done", exit_code, timed_out)
 
-    async def _send_and_wait(
+    async def _write_script(
         self, script: str, sentinel: str, timeout: float
-    ) -> tuple[list[str], str, str, bool]:
-        """Write script to stdin; drain stdout/stderr while waiting for sentinel.
-
-        Drains stdout and stderr concurrently with reading the control fd to
-        prevent pipe deadlock on commands producing large output (>64KB).
-
-        Returns (control_lines, stdout, stderr, timed_out).
-        Auto-resets on dead process or broken pipe.
-        """
+    ) -> asyncio.subprocess.Process:
+        """Submit a command, recovering broken pipes and cleaning up cancellation."""
         proc = self._process
         ctrl = self._control_reader
         if proc is None or proc.stdin is None or ctrl is None or proc.returncode is not None:
@@ -652,22 +622,51 @@ class BashSession:
                 raise RuntimeError("Bash session failed to restart")
 
         try:
-            proc.stdin.write(script.encode())
-            await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError, OSError) as e:
-            self._diagnose_death(f"send_and_wait_write: {e}")
-            logger.warning("Pipe error writing to bash (%s) — resetting session", e)
-            await self.reset()
-            proc = self._process
-            ctrl = self._control_reader
-            if proc is None or proc.stdin is None or ctrl is None:
-                raise RuntimeError("Bash session failed to restart") from e
             try:
                 proc.stdin.write(script.encode())
                 await proc.stdin.drain()
-            except (BrokenPipeError, ConnectionResetError, OSError) as e2:
-                self._diagnose_death(f"send_and_wait_retry: {e2}")
-                raise RuntimeError("Bash session recovery failed") from e2
+            except (BrokenPipeError, ConnectionResetError, OSError) as e:
+                self._diagnose_death(f"send_and_wait_write: {e}")
+                logger.warning("Pipe error writing to bash (%s) — resetting session", e)
+                await self.reset()
+                proc = self._process
+                ctrl = self._control_reader
+                if proc is None or proc.stdin is None or ctrl is None:
+                    raise RuntimeError("Bash session failed to restart") from e
+                try:
+                    proc.stdin.write(script.encode())
+                    await proc.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError, OSError) as e2:
+                    self._diagnose_death(f"send_and_wait_retry: {e2}")
+                    raise RuntimeError("Bash session recovery failed") from e2
+        except asyncio.CancelledError:
+            if proc is None or proc is not self._process or self._control_reader is None:
+                await self.close()
+            elif not await self._interrupt_and_recover(proc, sentinel, timeout):
+                await self.reset()
+            else:
+                # Drop the cancelled command's output before admitting another caller.
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is None:
+                        continue
+                    with suppress(TimeoutError, OSError):
+                        while await asyncio.wait_for(stream.read(65536), timeout=_DRAIN_TIMEOUT):
+                            pass
+            raise
+        return proc
+
+    async def _send_and_wait(
+        self, script: str, sentinel: str, timeout: float
+    ) -> tuple[list[str], str, str, bool]:
+        """Write script to stdin; drain stdout/stderr while waiting for sentinel.
+
+        Drains stdout and stderr concurrently with reading the control fd to
+        prevent pipe deadlock on commands producing large output (>64KB).
+
+        Returns (control_lines, stdout, stderr, timed_out).
+        Auto-resets on dead process or broken pipe.
+        """
+        proc = await self._write_script(script, sentinel, timeout)
 
         # Drain stdout/stderr concurrently with control fd to prevent deadlock.
         assert proc.stdout is not None and proc.stderr is not None
@@ -698,16 +697,16 @@ class BashSession:
             stderr_task.cancel()
             await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
 
-        # Now greedy-drain remaining output (sole reader per stream, safe).
-        for stream, buf in [(proc.stdout, stdout_buf), (proc.stderr, stderr_buf)]:
-            while True:
-                try:
-                    chunk = await asyncio.wait_for(stream.read(65536), timeout=_DRAIN_TIMEOUT)
-                    if not chunk:
+            # Drain even on cancellation so output cannot spill into the next command.
+            for stream, buf in [(proc.stdout, stdout_buf), (proc.stderr, stderr_buf)]:
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(stream.read(65536), timeout=_DRAIN_TIMEOUT)
+                        if not chunk:
+                            break
+                        buf.append(chunk)
+                    except (TimeoutError, Exception):
                         break
-                    buf.append(chunk)
-                except (TimeoutError, Exception):
-                    break
 
         stdout = b"".join(stdout_buf).decode("utf-8", errors="replace")
         stderr = b"".join(stderr_buf).decode("utf-8", errors="replace")
@@ -853,7 +852,8 @@ class BashSession:
         # Refresh reachable descendants, but retain orphaned original targets.
         for pid, identity in (await snapshot_children()).items():
             targets.setdefault(pid, identity)
-        kill_children(targets, signal.SIGKILL)
+        if sys.platform != "win32":
+            kill_children(targets, signal.SIGKILL)
         if recovered:
             return True
         if await try_drain(_SIGKILL_GRACE):
@@ -884,11 +884,19 @@ class BashSession:
 
     async def close(self) -> None:
         """Terminate the bash session cleanly."""
+        owner = self._started_on_loop
+        same_loop = owner in (None, asyncio.get_running_loop())
+        if self._process is not None and not same_loop and not owner.is_closed():
+            if owner.is_running():
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self.close(), owner))
+            else:
+                await asyncio.to_thread(owner.run_until_complete, self.close())
+            return
         if self._control_transport is not None:
-            try:
+            if same_loop:
                 self._control_transport.close()
-            except Exception:
-                pass  # Transport may be bound to a dead loop (gl-212)
+            else:
+                self._close_dead_pipe(self._control_transport)
             self._control_transport = None
         self._control_reader = None
 
@@ -899,12 +907,14 @@ class BashSession:
         ):
             await self._close_keeping_background(self._process)
         elif self._process is not None and self._process.returncode is None:
-            same_loop = self._started_on_loop is asyncio.get_running_loop()
             if same_loop:
                 # Graceful shutdown: SIGTERM → wait → SIGKILL on timeout
                 try:
-                    pgid = os.getpgid(self._process.pid)
-                    os.killpg(pgid, signal.SIGTERM)
+                    if sys.platform == "win32":
+                        self._process.terminate()
+                    else:
+                        pgid = os.getpgid(self._process.pid)
+                        os.killpg(pgid, signal.SIGTERM)
                 except (ProcessLookupError, OSError):
                     try:
                         self._process.kill()
@@ -914,24 +924,58 @@ class BashSession:
                     await asyncio.wait_for(self._process.wait(), timeout=3.0)
                 except TimeoutError:
                     try:
-                        pgid = os.getpgid(self._process.pid)
-                        os.killpg(pgid, signal.SIGKILL)
+                        if sys.platform == "win32":
+                            self._process.kill()
+                        else:
+                            pgid = os.getpgid(self._process.pid)
+                            os.killpg(pgid, signal.SIGKILL)
                     except (ProcessLookupError, OSError):
                         pass
             else:
                 # Cross-loop (gl-212): transport is dead, just kill immediately.
                 try:
-                    pgid = os.getpgid(self._process.pid)
-                    os.killpg(pgid, signal.SIGKILL)
+                    if sys.platform == "win32":
+                        self._process.kill()
+                    else:
+                        pgid = os.getpgid(self._process.pid)
+                        os.killpg(pgid, signal.SIGKILL)
                 except (ProcessLookupError, OSError):
                     try:
                         self._process.kill()
                     except Exception:
                         pass
+        if self._process is not None:
+            transport = self._process._transport  # type: ignore[attr-defined]
+            if not same_loop:
+                native = transport.get_extra_info("subprocess")
+                if native is not None:
+                    transport._returncode = await asyncio.to_thread(native.wait, timeout=3.0)
+                for fd in (0, 1, 2):
+                    pipe = transport.get_pipe_transport(fd)
+                    if pipe is not None:
+                        self._close_dead_pipe(pipe)
+            transport.close()
+            if same_loop:
+                await asyncio.sleep(0)
         self._process = None
         self._background_pids = frozenset()
         self._started = False
         self._started_on_loop = None
+
+    @staticmethod
+    def _close_dead_pipe(transport) -> None:
+        pipe = transport.get_extra_info("pipe")
+        if pipe is None or pipe.closed:
+            return
+        # A closed loop cannot deliver the callback that releases the file.
+        try:
+            transport.close()
+        except RuntimeError:
+            pass
+        try:
+            transport._call_connection_lost(None)
+        except RuntimeError:
+            pass
 
     async def _close_keeping_background(self, proc: asyncio.subprocess.Process) -> None:
         """End bash only; its background jobs keep running with drained output."""
@@ -946,7 +990,7 @@ class BashSession:
             except (TimeoutError, OSError):
                 pass
         try:
-            os.kill(proc.pid, signal.SIGKILL)
+            proc.kill()
         except (ProcessLookupError, OSError):
             pass
         if same_loop:
@@ -965,7 +1009,7 @@ def _spawn_output_drainer(proc: asyncio.subprocess.Process) -> None:
     try:
         transport = proc._transport  # type: ignore[attr-defined]
         fds = [transport.get_pipe_transport(fd).get_extra_info("pipe").fileno() for fd in (1, 2)]
-        subprocess.Popen(
+        drainer = subprocess.Popen(
             [sys.executable, "-c", _DRAIN_SCRIPT, *map(str, fds)],
             pass_fds=fds,
             stdin=subprocess.DEVNULL,
@@ -973,5 +1017,8 @@ def _spawn_output_drainer(proc: asyncio.subprocess.Process) -> None:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+        from threading import Thread
+
+        Thread(target=drainer.wait, daemon=True).start()
     except Exception:
         logger.warning("Could not start the background-output drainer", exc_info=True)

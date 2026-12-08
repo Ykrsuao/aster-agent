@@ -48,6 +48,7 @@ with hidden:
     from _run_layout import read_log as _read_log
     from PIL import Image as _PILImage  # PNG rendering only
 
+    from aster import Context
     from aster.agentdoc import pformat, spec
     from aster.config import CodeActConfig
     from aster.interactive import SummarizationConfig, install_summarizer
@@ -666,7 +667,7 @@ class ArcSolverBase(InteractiveAgent):
 
         if skill_path is not None:
             self.context["arc_skill"] = Path(skill_path).read_text()
-        self.context.set_dynamic("arc_game", "self.format_game_context()")
+        self.context["arc_game"] = Context(expr="self.format_game_context()")
 
         # Step reasoning_effort down the ladder as a turn runs long (wraps
         # self._llm.acall — must come after super().__init__ set self._llm).

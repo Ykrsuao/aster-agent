@@ -83,3 +83,54 @@ def test_typescript_definition_query_compiles_with_installed_grammar(tmp_path: P
 
     assert symbols is not None
     assert any("class Example" in symbol for symbol in symbols)
+
+
+@pytest.mark.parametrize(
+    ("language", "suffix", "definition", "call", "comment", "literal"),
+    [
+        ("python", "py", "def target(): pass", "target()", "#", 'text = "target()"'),
+        (
+            "go",
+            "go",
+            "package sample\nfunc target() {}",
+            "func invoke() { target() }",
+            "//",
+            'const text = "target()"',
+        ),
+        (
+            "rust",
+            "rs",
+            "fn target() {}",
+            "fn invoke() { target(); }",
+            "//",
+            'const TEXT: &str = "target()";',
+        ),
+        (
+            "tsx",
+            "tsx",
+            "function target() { return <div />; }",
+            "target();",
+            "//",
+            'const text = "target()";',
+        ),
+    ],
+)
+def test_other_installed_grammars_extract_definitions_and_calls(
+    tmp_path: Path, language, suffix, definition, call, comment, literal
+):
+    pytest.importorskip("tree_sitter")
+    grammar_module, _ = backend._GRAMMAR_MODULES[language]
+    pytest.importorskip(grammar_module)
+    parser = backend._get_parser(language)
+    assert parser is not None
+    source = tmp_path / f"sample.{suffix}"
+    source.write_text(f"{definition}\n{call}\n{comment} target() is not a call\n{literal}\n")
+    assert not parser.parse(source.read_bytes()).root_node.has_error
+
+    symbols = backend.ts_extract_symbols(source, language)
+
+    assert symbols is not None
+    assert any("function target" in symbol for symbol in symbols)
+    assert backend.ts_find_references(source, language, "target") == [
+        (len(definition.splitlines()) + 1, call)
+    ]

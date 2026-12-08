@@ -890,89 +890,85 @@ class TestWebPublisherMethods:
         assert ro.event_type == "RichOutput"
         assert ro.payload["kind"] == "html"
 
-    def test_post_stores_event_when_event_manager_present(self):
+    def test_post_stores_event_when_event_manager_present(self, monkeypatch):
         """_post adds a RichOutput event to the event_manager."""
         from aster.tools.web_publisher import WebPublisher
 
         mock_em = MagicMock()
         wp = WebPublisher(event_manager=mock_em)
         # No ASTER_RICH_URL set, so POST is skipped but event is stored
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ASTER_RICH_URL", None)
-            wp._post({"kind": "html", "html": "<p>test</p>"})
+        monkeypatch.delenv("ASTER_RICH_URL", raising=False)
+        wp._post({"kind": "html", "html": "<p>test</p>"})
 
         mock_em.add.assert_called_once()
 
-    def test_post_skips_event_for_clear_kind(self):
+    def test_post_skips_event_for_clear_kind(self, monkeypatch):
         """_post does NOT store events for 'clear' kind."""
         from aster.tools.web_publisher import WebPublisher
 
         mock_em = MagicMock()
         wp = WebPublisher(event_manager=mock_em)
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ASTER_RICH_URL", None)
-            wp._post({"kind": "clear"})
+        monkeypatch.delenv("ASTER_RICH_URL", raising=False)
+        wp._post({"kind": "clear"})
 
         mock_em.add.assert_not_called()
 
-    def test_post_without_event_manager(self):
+    def test_post_without_event_manager(self, monkeypatch):
         """_post works when event_manager is None (no storage)."""
         from aster.tools.web_publisher import WebPublisher
 
         wp = WebPublisher(event_manager=None)
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ASTER_RICH_URL", None)
-            # Should not raise
-            wp._post({"kind": "markdown", "text": "hi"})
+        monkeypatch.delenv("ASTER_RICH_URL", raising=False)
+        # Should not raise
+        wp._post({"kind": "markdown", "text": "hi"})
 
-    def test_post_with_aster_rich_url_httpx(self):
+    def test_post_with_aster_rich_url_httpx(self, monkeypatch):
         """_post sends HTTP POST when ASTER_RICH_URL is set and httpx is available."""
         from aster.tools.web_publisher import WebPublisher
 
         wp = WebPublisher(event_manager=None)
         mock_httpx = MagicMock()
-        with patch.dict(os.environ, {"ASTER_RICH_URL": "http://localhost:1234/rich"}):
-            with patch.dict(sys.modules, {"httpx": mock_httpx}):
-                wp._post({"kind": "json", "data": {"x": 1}})
-                mock_httpx.post.assert_called_once()
+        monkeypatch.setenv("ASTER_RICH_URL", "http://localhost:1234/rich")
+        with patch.dict(sys.modules, {"httpx": mock_httpx}):
+            wp._post({"kind": "json", "data": {"x": 1}})
+            mock_httpx.post.assert_called_once()
 
-    def test_post_without_httpx_logs_warning(self, caplog):
+    def test_post_without_httpx_logs_warning(self, caplog, monkeypatch):
         """_post logs a warning when httpx is not installed."""
         from aster.tools.web_publisher import WebPublisher
 
         wp = WebPublisher(event_manager=None)
-        with patch.dict(os.environ, {"ASTER_RICH_URL": "http://localhost:1234/rich"}):
-            # Make httpx import fail
-            with patch("builtins.__import__", side_effect=_selective_import_error("httpx")):
-                import logging
+        monkeypatch.setenv("ASTER_RICH_URL", "http://localhost:1234/rich")
+        # Make httpx import fail
+        with patch("builtins.__import__", side_effect=_selective_import_error("httpx")):
+            import logging
 
-                with caplog.at_level(logging.WARNING, logger="aster.tools.web_publisher"):
-                    wp._post({"kind": "json", "data": {}})
-                assert any("httpx" in r.message for r in caplog.records)
+            with caplog.at_level(logging.WARNING, logger="aster.tools.web_publisher"):
+                wp._post({"kind": "json", "data": {}})
+            assert any("httpx" in r.message for r in caplog.records)
 
-    def test_post_httpx_exception_logged(self):
+    def test_post_httpx_exception_logged(self, monkeypatch):
         """_post catches and logs httpx POST exceptions."""
         from aster.tools.web_publisher import WebPublisher
 
         wp = WebPublisher(event_manager=None)
         mock_httpx = MagicMock()
         mock_httpx.post.side_effect = ConnectionError("refused")
-        with patch.dict(os.environ, {"ASTER_RICH_URL": "http://localhost:1234/rich"}):
-            with patch.dict(sys.modules, {"httpx": mock_httpx}):
-                # Should not raise
-                wp._post({"kind": "html", "html": "<b>test</b>"})
+        monkeypatch.setenv("ASTER_RICH_URL", "http://localhost:1234/rich")
+        with patch.dict(sys.modules, {"httpx": mock_httpx}):
+            # Should not raise
+            wp._post({"kind": "html", "html": "<b>test</b>"})
 
-    def test_post_event_manager_add_exception_handled(self):
+    def test_post_event_manager_add_exception_handled(self, monkeypatch):
         """_post catches exceptions from event_manager.add."""
         from aster.tools.web_publisher import WebPublisher
 
         mock_em = MagicMock()
         mock_em.add.side_effect = RuntimeError("storage full")
         wp = WebPublisher(event_manager=mock_em)
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ASTER_RICH_URL", None)
-            # Should not raise
-            wp._post({"kind": "html", "html": "<b>test</b>"})
+        monkeypatch.delenv("ASTER_RICH_URL", raising=False)
+        # Should not raise
+        wp._post({"kind": "html", "html": "<b>test</b>"})
 
     def test_plot_method(self):
         """plot() converts figure to JSON and posts."""

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import gc
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -118,6 +119,7 @@ def test_late_self_reference_fails_fast():
     """A cycle after many entries fails in linear time (was seconds on main)."""
     value = {f"k{i}": {"x": [i]} for i in range(2000)}
     value["self"] = value
+    gc.collect()  # Keep collection of earlier tests' cycles outside the measured call.
     start = time.perf_counter()
     with pytest.raises(SerializationError, match=r"<root>\['self'\] refers back to <root>"):
         serialize(value)

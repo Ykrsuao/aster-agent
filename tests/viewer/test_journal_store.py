@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from typing import Any
 
 import pytest
@@ -99,17 +100,17 @@ def store(monkeypatch):
     """
     import aster.viewer.otlp_store as store_mod
 
-    db = _make_db()
-    monkeypatch.setattr(store_mod, "_db", db)
-    # _get_db() and _get_write_db() check thread-local .conn attrs
-    store_mod._read_tls.conn = db
-    store_mod._write_tls.conn = db
-    yield store_mod
-    # Clean up thread-local state
-    if hasattr(store_mod._read_tls, "conn"):
-        del store_mod._read_tls.conn
-    if hasattr(store_mod._write_tls, "conn"):
-        del store_mod._write_tls.conn
+    with closing(_make_db()) as db:
+        monkeypatch.setattr(store_mod, "_db", db)
+        # _get_db() and _get_write_db() check thread-local .conn attrs
+        store_mod._read_tls.conn = db
+        store_mod._write_tls.conn = db
+        yield store_mod
+        # Clean up thread-local state
+        if hasattr(store_mod._read_tls, "conn"):
+            del store_mod._read_tls.conn
+        if hasattr(store_mod._write_tls, "conn"):
+            del store_mod._write_tls.conn
 
 
 # ---------------------------------------------------------------------------
@@ -701,12 +702,13 @@ class TestGetSessionSpansAugment:
 
 
 class TestMigrationSpanId:
-    def test_init_db_adds_span_id_if_missing(self, tmp_path, monkeypatch):
+    def test_init_db_adds_span_id_if_missing(self, tmp_path, monkeypatch, request):
         import aster.viewer.otlp_store as store_mod
 
         db_path = tmp_path / "old.db"
         monkeypatch.setattr(store_mod, "DB_PATH", db_path)
         monkeypatch.setattr(store_mod, "_db", None)
+        request.addfinalizer(lambda: store_mod.close_db(db_path))
 
         # Create an old-style DB without span_id column
         old_db = sqlite3.connect(str(db_path))

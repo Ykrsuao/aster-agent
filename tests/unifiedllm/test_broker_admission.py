@@ -27,6 +27,8 @@ from aster.unifiedllm import (
     broker_admission,
 )
 
+pytestmark = pytest.mark.usefixtures("close_broker_controllers")
+
 
 async def _wait_for_snapshot(
     broker: AdmissionBroker,
@@ -100,7 +102,14 @@ def _run_calls_in_child(
             finally:
                 permit.release()
 
-        outcomes = await asyncio.gather(*(one_call() for _ in range(calls)))
+        try:
+            outcomes = await asyncio.gather(*(one_call() for _ in range(calls)))
+        finally:
+            writers = [connection.writer for connection in controller._idle]
+            controller.close()
+            await asyncio.gather(
+                *(writer.wait_closed() for writer in writers), return_exceptions=True
+            )
         return outcomes.count("ok"), outcomes.count("capped"), outcomes.count("error")
 
     start.wait()
@@ -702,7 +711,15 @@ def test_connection_lease_recovers_after_abrupt_child_exit():
         assert snapshot.active == 0
 
         async def probe() -> None:
-            permit = await broker.controller(queue_timeout=1).acquire(lambda _detail: None)
-            permit.release()
+            controller = broker.controller(queue_timeout=1)
+            try:
+                permit = await controller.acquire(lambda _detail: None)
+                permit.release()
+            finally:
+                writers = [connection.writer for connection in controller._idle]
+                controller.close()
+                await asyncio.gather(
+                    *(writer.wait_closed() for writer in writers), return_exceptions=True
+                )
 
         asyncio.run(probe())

@@ -27,11 +27,12 @@ def shared_path(tmp_path):
     return str(tmp_path / "shared-memory.sqlite")
 
 
-def _mgr(path, owner, **cfg_kw):
+def _mgr(request, path, owner, **cfg_kw):
     agent = MemAgent()
     mgr = MemoryManager.install(
         agent, config=MemoryConfig(enabled=True, path=path, owner=owner, **cfg_kw)
     )
+    request.addfinalizer(mgr.uninstall)
     return agent, mgr
 
 
@@ -66,12 +67,12 @@ def test_owner_validation():
 # --------------------------------------------------------------------------
 # cross-instance knowledge continuity (the point of role scope)
 # --------------------------------------------------------------------------
-def test_instances_share_knowledge_and_curation(shared_path):
-    a1_agent, a1 = _mgr(shared_path, "agentx@aaaa1111")
+def test_instances_share_knowledge_and_curation(request, shared_path):
+    a1_agent, a1 = _mgr(request, shared_path, "agentx@aaaa1111")
     mid = a1_agent.remember("the deploy command is make ship", type="skill")
     assert a1.store.get(mid).owner == "agentx@aaaa1111"  # full-tag write provenance
 
-    a2_agent, a2 = _mgr(shared_path, "agentx@bbbb2222")
+    a2_agent, a2 = _mgr(request, shared_path, "agentx@bbbb2222")
     # default recall: role scope -> yesterday's knowledge is visible
     found = a2_agent.recall("how do we deploy")
     assert any(m.id == mid for m in found)
@@ -80,11 +81,11 @@ def test_instances_share_knowledge_and_curation(shared_path):
     assert a2_agent.forget(mid) is True
 
 
-def test_other_roles_stay_isolated(shared_path):
-    a_agent, _ = _mgr(shared_path, "agentx@aaaa1111")
+def test_other_roles_stay_isolated(request, shared_path):
+    a_agent, _ = _mgr(request, shared_path, "agentx@aaaa1111")
     mid = a_agent.remember("agentx private convention", type="info")
 
-    b_agent, _ = _mgr(shared_path, "other@cccc3333")
+    b_agent, _ = _mgr(request, shared_path, "other@cccc3333")
     assert b_agent.recall("agentx private convention") == []  # role isolation
     found = b_agent.recall("agentx private convention", owner="agentx")  # role read
     assert any(m.id == mid for m in found)
@@ -100,8 +101,8 @@ def test_other_roles_stay_isolated(shared_path):
         ("role%name", "roleXname@other"),
     ],
 )
-def test_sql_owner_scope_matches_literal_roles(shared_path, scope, foreign):
-    _, manager = _mgr(shared_path, "reader")
+def test_sql_owner_scope_matches_literal_roles(request, shared_path, scope, foreign):
+    _, manager = _mgr(request, shared_path, "reader")
     try:
         records = [
             Memory(content="deployment note", owner=owner)
@@ -121,43 +122,43 @@ def test_sql_owner_scope_matches_literal_roles(shared_path, scope, foreign):
         manager.uninstall()
 
 
-def test_exact_instance_read(shared_path):
-    a1_agent, _ = _mgr(shared_path, "agentx@aaaa1111")
+def test_exact_instance_read(request, shared_path):
+    a1_agent, _ = _mgr(request, shared_path, "agentx@aaaa1111")
     a1_agent.remember("written by instance one", type="info")
-    a2_agent, _ = _mgr(shared_path, "agentx@bbbb2222")
+    a2_agent, _ = _mgr(request, shared_path, "agentx@bbbb2222")
     a2_agent.remember("written by instance two", type="info")
 
-    reader_agent, _ = _mgr(shared_path, "other@dddd4444")
+    reader_agent, _ = _mgr(request, shared_path, "other@dddd4444")
     exact = reader_agent.recall("written by instance", owner="agentx@aaaa1111", k=5)
     contents = {m.content for m in exact}
     assert "written by instance one" in contents
     assert "written by instance two" not in contents
 
 
-def test_bare_role_legacy_rows_are_first_class(shared_path):
-    _, seeder = _mgr(shared_path, "agentx")  # library-style bare-role writer
+def test_bare_role_legacy_rows_are_first_class(request, shared_path):
+    _, seeder = _mgr(request, shared_path, "agentx")  # library-style bare-role writer
     legacy = Memory(content="healed legacy convention", owner="agentx")
     seeder.store.add(legacy, seeder.embedder.embed(legacy.embedding_text()))
 
-    a2_agent, _ = _mgr(shared_path, "agentx@bbbb2222")
+    a2_agent, _ = _mgr(request, shared_path, "agentx@bbbb2222")
     assert any(m.id == legacy.id for m in a2_agent.recall("healed legacy convention"))
     assert a2_agent.update_memory(legacy.id, content="healed and refined") is True
 
 
-def test_dedup_reinforces_across_instances(shared_path):
-    a1_agent, a1 = _mgr(shared_path, "agentx@aaaa1111")
+def test_dedup_reinforces_across_instances(request, shared_path):
+    a1_agent, a1 = _mgr(request, shared_path, "agentx@aaaa1111")
     mid1 = a1_agent.remember("identical fact about shipping releases", type="info")
-    a2_agent, _ = _mgr(shared_path, "agentx@bbbb2222")
+    a2_agent, _ = _mgr(request, shared_path, "agentx@bbbb2222")
     mid2 = a2_agent.remember("identical fact about shipping releases", type="info")
     assert mid1 == mid2  # same role: reinforced, not duplicated
     assert a1.store.get(mid1).reinforcement_count == 1
     assert a1.store.get(mid1).owner == "agentx@aaaa1111"  # original writer kept
 
 
-def test_spread_confined_to_role(shared_path):
-    a_agent, a = _mgr(shared_path, "agentx@aaaa1111")
+def test_spread_confined_to_role(request, shared_path):
+    a_agent, a = _mgr(request, shared_path, "agentx@aaaa1111")
     mine = a_agent.remember("the ingest pipeline config lives in configs/", type="info")
-    b_agent, _ = _mgr(shared_path, "other@cccc3333")
+    b_agent, _ = _mgr(request, shared_path, "other@cccc3333")
     theirs = b_agent.remember("other agent's secret analysis", type="info")
     a.store.add_edge(mine, theirs)
 
@@ -165,8 +166,8 @@ def test_spread_confined_to_role(shared_path):
     assert mine in ids and theirs not in ids  # spread must not cross roles
 
 
-def test_reflection_merges_across_instances_of_same_role(shared_path):
-    _, a1 = _mgr(shared_path, "agentx@aaaa1111")
+def test_reflection_merges_across_instances_of_same_role(request, shared_path):
+    _, a1 = _mgr(request, shared_path, "agentx@aaaa1111")
     for inst in ("aaaa1111", "bbbb2222"):
         m = Memory(content="the cache TTL is 300 seconds", owner=f"agentx@{inst}")
         a1.store.add(m, a1.embedder.embed(m.embedding_text()))
@@ -180,11 +181,12 @@ def test_reflection_merges_across_instances_of_same_role(shared_path):
 # the M3 patch-miss regression: open-todo section is role-scoped
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize("own_role, other_role", [("agentx", "other"), ("Planner", "planner")])
-def test_always_todo_section_does_not_leak_other_roles(shared_path, own_role, other_role):
-    b_agent, _ = _mgr(shared_path, f"{other_role}@cccc3333")
+def test_always_todo_section_does_not_leak_other_roles(request, shared_path, own_role, other_role):
+    b_agent, _ = _mgr(request, shared_path, f"{other_role}@cccc3333")
     b_agent.remember("other role's commitment to ship docs", type="todo")
 
     a_agent, a = _mgr(
+        request,
         shared_path,
         f"{own_role}@aaaa1111",
         spontaneous=SpontaneousConfig(inject_open_todos="always"),

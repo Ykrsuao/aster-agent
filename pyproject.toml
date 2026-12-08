@@ -289,6 +289,12 @@ testpaths = [
     "packages/aster-memory/tests",
     "util/eval_pipeline/tests",
     "tests/trace_explorer",
+    "src/aster/agentdoc/tests",
+    "src/aster/strategies/tests",
+    "src/aster/tools/tests",
+    "packages/aster-cli/src/aster_cli/tools/pyp/tests",
+    "examples/arc_agi_3/tests",
+    "examples/cybergym/tests",
 ]
 pythonpath = [
     ".",
@@ -312,7 +318,15 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-source = ["src/aster", "packages/aster-cli/src/aster_cli"]
+branch = true
+source = [
+    "src/aster",
+    "packages/aster-cli/src/aster_cli",
+    "packages/aster-acp/src/aster_acp",
+    "packages/aster-bench/src/aster_bench",
+    "packages/aster-memory/src/aster_memory",
+    "util/eval_pipeline/src/eval_pipeline",
+]
 omit = [
     "*/tests/*",
     "*/__pycache__/*",

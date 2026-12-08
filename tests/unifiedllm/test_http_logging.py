@@ -129,6 +129,7 @@ def secret_header_server() -> Iterator[ThreadingHTTPServer]:
     finally:
         server.shutdown()
         thread.join(timeout=5)
+        server.server_close()
 
 
 def _post_to_server(server: ThreadingHTTPServer) -> httpx.Response:

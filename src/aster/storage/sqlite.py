@@ -402,11 +402,16 @@ class SQLiteEventBackend:
                 self._on_io_error()
                 # Retry once after reconnect. If the original write partially
                 # committed before the I/O error, the retry hits IntegrityError
-                # on the UNIQUE constraint — that means the data IS stored, so
-                # we treat it as success.
+                # on the UNIQUE constraint; verify the persisted payload before
+                # treating that conflict as a successful write.
                 try:
                     self._do_store(tag, event, data, order)
                 except sqlite3.IntegrityError:
+                    row = self._conn.execute(
+                        "SELECT data FROM events WHERE tag = ?", (tag,)
+                    ).fetchone()
+                    if row is None or row[0] != data:
+                        raise
                     logger.info("store(%s): row already persisted before I/O error", tag)
                 except sqlite3.DatabaseError as retry_exc:
                     # A double failure (I/O error then corruption on the
@@ -936,7 +941,7 @@ class SQLiteStorageManager:
             _ensure_schema(self._conn)
             self._backend = SQLiteEventBackend(self._conn, lock=self._db_lock)
             self._backend._on_io_error = self._reconnect
-        except Exception:
+        except BaseException:
             self.close()
             raise
 
@@ -947,28 +952,32 @@ class SQLiteStorageManager:
             conn = sqlite3.connect(uri, uri=True, check_same_thread=self._check_same_thread)
         else:
             conn = sqlite3.connect(self._db_path, check_same_thread=self._check_same_thread)
-        # Retry up to 5 s on SQLITE_BUSY before raising, giving concurrent
-        # readers time to release shared locks on virtiofs/FUSE mounts.
-        conn.execute("PRAGMA busy_timeout=5000")
-        journal_mode = self._journal_mode
-        if journal_mode is None:
-            # virtiofs (Docker Desktop file sharing) has weak fsync semantics.
-            # Avoid WAL there: its checkpoint step can lose pages on crash,
-            # producing zeroed pages. DELETE journal + FULL sync preserves the
-            # original page until the replacement is durably committed.
-            journal_mode = "delete" if _is_virtiofs(self._db_path) else "wal"
-            if journal_mode == "delete":
-                logger.info(
-                    "Detected virtiofs at %s — using journal_mode=DELETE + synchronous=FULL",
-                    self._db_path,
-                )
-        conn.execute(f"PRAGMA journal_mode={journal_mode.upper()}")
-        # synchronous=FULL in every mode: with the default NORMAL, a disk-full
-        # (ENOSPC) during a WAL commit/checkpoint can persist partially-written
-        # or zeroed pages, surfacing later as "database disk image is
-        # malformed". FULL fsyncs before the commit is acknowledged, so an
-        # interrupted write rolls back cleanly.
-        conn.execute("PRAGMA synchronous=FULL")
+        try:
+            # Retry up to 5 s on SQLITE_BUSY before raising, giving concurrent
+            # readers time to release shared locks on virtiofs/FUSE mounts.
+            conn.execute("PRAGMA busy_timeout=5000")
+            journal_mode = self._journal_mode
+            if journal_mode is None:
+                # virtiofs (Docker Desktop file sharing) has weak fsync semantics.
+                # Avoid WAL there: its checkpoint step can lose pages on crash,
+                # producing zeroed pages. DELETE journal + FULL sync preserves the
+                # original page until the replacement is durably committed.
+                journal_mode = "delete" if _is_virtiofs(self._db_path) else "wal"
+                if journal_mode == "delete":
+                    logger.info(
+                        "Detected virtiofs at %s — using journal_mode=DELETE + synchronous=FULL",
+                        self._db_path,
+                    )
+            conn.execute(f"PRAGMA journal_mode={journal_mode.upper()}")
+            # synchronous=FULL in every mode: with the default NORMAL, a disk-full
+            # (ENOSPC) during a WAL commit/checkpoint can persist partially-written
+            # or zeroed pages, surfacing later as "database disk image is
+            # malformed". FULL fsyncs before the commit is acknowledged, so an
+            # interrupted write rolls back cleanly.
+            conn.execute("PRAGMA synchronous=FULL")
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _reconnect(self) -> None:
@@ -985,10 +994,10 @@ class SQLiteStorageManager:
             pass
         try:
             new_conn = self._open_connection()
-        except Exception:
-            # Reconnect failed — mark as closed so callers get a clear error
-            # rather than "cannot operate on a closed database".
-            self._closed = True
+        except BaseException:
+            # The old connection is closed; release ownership without committing it.
+            self._backend._transaction_failed = True
+            self.close()
             raise
         self._conn = new_conn
         self._backend._conn = self._conn

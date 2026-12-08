@@ -14,11 +14,14 @@ def temp_db(tmp_path):
     """Create a temporary SQLite DB with trace data."""
     db_path = tmp_path / "test_traces.db"
     with patch.object(otlp_store, "DB_PATH", db_path):
-        otlp_store.init_db()
-        # Ingest a sample trace
-        body = _make_sample_trace()
-        otlp_store.ingest(body)
-        yield db_path
+        try:
+            otlp_store.init_db()
+            # Ingest a sample trace
+            body = _make_sample_trace()
+            otlp_store.ingest(body)
+            yield db_path
+        finally:
+            otlp_store.close_db(db_path)
 
 
 def _make_sample_trace():

@@ -16,6 +16,12 @@ class _DiagnosticOutput:
     def __init__(self, stream: Any) -> None:
         self._stream = stream
 
+    def write(self, text: str) -> int:
+        return self._stream.write(text)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
 
@@ -33,7 +39,7 @@ class _BoundStdoutWriter(asyncio.StreamWriter):
         self._writer = writer
         self._output = output
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes | bytearray | memoryview) -> None:
         # The SDK's Windows transport also writes synchronously, but looks up
         # sys.stdout for every message. That lookup is unsafe after redirection.
         self._output.write(data)

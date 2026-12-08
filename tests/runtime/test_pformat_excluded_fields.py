@@ -148,7 +148,7 @@ def test_exact_regression_real_execution_result():
     )
 
     # Verify the model has the same exclude=True contract
-    assert result.model_fields["captured_locals"].exclude is True
+    assert type(result).model_fields["captured_locals"].exclude is True
 
     def timeout_handler(signum, frame):
         raise TimeoutError(

@@ -92,6 +92,15 @@ Viewer main routes, journal and OTLP stores, OTLP ingest, stress coverage, image
 
 ## Running Tests
 
+The default Python collection includes the core framework, all five workspace
+packages, regression tests alongside library code, and the ARC/CyberGym example
+tests. It excludes tests marked `integration`, `stress`, or `sandbox`. Live model
+calls and real microVM checks must be selected explicitly.
+
+Use `monkeypatch.setenv()` and `monkeypatch.delenv()` for environment overrides.
+Restoring the whole `os.environ` can drop inherited empty values from Windows
+child processes, breaking Git configuration in tests that run afterward.
+
 ### Prerequisites
 
 - `ripgrep` (`rg`) and `grep` must be on `PATH`. The 145 tests in
@@ -101,9 +110,36 @@ Viewer main routes, journal and OTLP stores, OTLP ingest, stress coverage, image
   macOS.
 
 ```bash
-uv run pytest                          # all tests
+uv sync --locked --all-extras --no-extra sandbox
+uv run pytest                          # full local Python regression suite
 uv run pytest tests/runtime/ -v        # single directory
 uv run pytest tests/runtime/sandbox/   # nested runtime area
 uv run pytest tests/test_metaclass.py  # single file
 uv run pytest -k "test_codeact" -v     # by name pattern
 ```
+
+Coverage includes the core, CLI, ACP, bench, memory, and evaluation pipeline, with
+line and branch measurements. The HTML report includes unexecuted modules:
+
+```bash
+uv run pytest --cov --cov-report=term --cov-report=html --junitxml=tmp/python-tests.xml
+```
+
+The viewer frontend and Rust terminal use their existing test runners:
+
+```bash
+npm --prefix src/aster/viewer/frontend-react ci
+npm --prefix src/aster/viewer/frontend-react test
+npm --prefix src/aster/viewer/frontend-react run build
+cargo test --locked --manifest-path packages/aster-tui/Cargo.toml
+```
+
+Frontend tests bundle the actual TypeScript modules with the existing `esbuild`
+dependency and run under Node's built-in test runner. They exercise trace
+conversion and tree ordering, API error and authorization handling, evaluation
+filters, and time formatting without a server or browser.
+
+Run viewer ingestion pressure separately with
+`uv run pytest -m stress tests/viewer`. Real provider and microVM instructions
+are in [CONTRIBUTING.md](../CONTRIBUTING.md). Skips reflect optional services,
+dependencies, and platform requirements; they are not executed coverage.

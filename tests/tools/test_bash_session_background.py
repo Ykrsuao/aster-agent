@@ -83,8 +83,13 @@ async def test_timeout_spares_earlier_background_jobs(tmp_path, reap):
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["run", "run_stream"])
+@pytest.mark.parametrize(
+    "deferred_stream",
+    [None, "stdout", "stderr"],
+    ids=["normal", "deferred-stdout", "deferred-stderr"],
+)
 async def test_external_cancellation_cleans_command_and_preserves_earlier_job(
-    tmp_path, reap, streaming
+    tmp_path, reap, streaming, deferred_stream, monkeypatch
 ):
     session = BashSession(cwd=tmp_path)
     pid_file = tmp_path / "command.pid"
@@ -112,6 +117,21 @@ async def test_external_cancellation_cleans_command_and_preserves_earlier_job(
     try:
         earlier = await _start_job(session, "sleep 60")
         reap.append(earlier)
+        if deferred_stream:
+            assert session._process is not None
+            reader = getattr(session._process, deferred_stream)
+            read = reader.read
+            first_read = True
+
+            async def deferred_read(size):
+                nonlocal first_read
+                if first_read:
+                    first_read = False
+                    # Model pipe data arriving after the control sentinel is consumed.
+                    await asyncio.Future()
+                return await read(size)
+
+            monkeypatch.setattr(reader, "read", deferred_read)
         running = asyncio.create_task(consume())
         async with asyncio.timeout(5):
             while not (pid_file.exists() and pid_file.read_text().strip()):
@@ -203,6 +223,26 @@ async def test_close_can_keep_background_jobs(tmp_path, reap):
 
     assert await _wait_dead(bash_pid)
     assert _alive(pid)
+
+
+async def test_close_after_owner_loop_exits_keeps_background_jobs(tmp_path, reap):
+    session = BashSession(cwd=tmp_path, keep_background_on_close=True)
+
+    def start_on_other_loop():
+        return asyncio.run(_start_job(session, "sleep 60"))
+
+    try:
+        pid = await asyncio.to_thread(start_on_other_loop)
+        reap.append(pid)
+        bash_pid = session._process.pid
+        assert session._started_on_loop.is_closed()
+
+        await session.close()
+
+        assert await _wait_dead(bash_pid)
+        assert _alive(pid)
+    finally:
+        await session.close()
 
 
 def test_kept_job_can_write_after_owner_exits(tmp_path):

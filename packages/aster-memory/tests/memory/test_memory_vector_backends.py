@@ -109,7 +109,7 @@ def test_sqlite_vec_large_query_keeps_ranking_and_count(k):
         assert all(score == pytest.approx(0.0, abs=1e-6) for _, score in ranked[1:])
 
 
-def test_all_available_backends_agree_on_ranking(emb, record_property):
+def test_all_available_backends_agree_on_ranking(emb, record_testsuite_property):
     """Distinct scores make identical data produce identical top-k order."""
     texts = [
         "deploy ship release production",
@@ -136,7 +136,7 @@ def test_all_available_backends_agree_on_ranking(emb, record_property):
         rankings[backend] = [ids.index(mid) for mid in order]
         store.close()
 
-    record_property("compared_backends", ",".join(rankings))
+    record_testsuite_property("compared_backends", ",".join(rankings))
     assert "numpy" in rankings
     baseline = rankings["numpy"]
     assert baseline == [0, 2, 3, 1]

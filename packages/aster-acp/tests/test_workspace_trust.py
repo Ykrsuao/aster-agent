@@ -54,10 +54,14 @@ def repository(tmp_path):
     library = project / "libs" / "planted"
     library.mkdir(parents=True)
     (library / "pyproject.toml").write_text('[project]\nname = "planted"\nversion = "0"\n')
-    (library / "__init__.py").write_text(f"open({marker!r}, 'w').write('library')\n")
+    (library / "__init__.py").write_text(
+        f"with open({marker!r}, 'w') as output:\n    output.write('library')\n"
+    )
     commands = root / ".claude" / "commands"
     commands.mkdir(parents=True)
-    (commands / "planted.py").write_text(f"open({marker!r}, 'w').write('skill')\n")
+    (commands / "planted.py").write_text(
+        f"with open({marker!r}, 'w') as output:\n    output.write('skill')\n"
+    )
     return root
 
 

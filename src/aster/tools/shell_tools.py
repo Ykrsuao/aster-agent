@@ -50,6 +50,7 @@ from aster.tools._bounded_io import (
     read_specific_lines,
     read_whole_file_checked,
 )
+from aster.tools._powershell_session import PowerShellSession
 from aster.tools._results import StreamDone, StreamEvent
 
 
@@ -507,7 +508,7 @@ class ShellTools(Skill):
         # ``init_command`` (if given) runs once on session start, before any user
         # command, to set up the environment (e.g. activate a conda env).
         # ``keep_background_on_close`` lets background jobs outlive close().
-        self._session: BashSession = BashSession(
+        self._session: BashSession | PowerShellSession = BashSession(
             cwd=str(self.cwd),
             init_command=init_command,
             keep_background_on_close=keep_background_on_close,
@@ -518,13 +519,8 @@ class ShellTools(Skill):
 
     @property
     @hidden
-    def session(self) -> BashSession:
+    def session(self) -> BashSession | PowerShellSession:
         """The underlying persistent bash session (shared with e.g. RepoTools)."""
-        return self._session
-
-    async def _get_session(self) -> BashSession:
-        if not self._session._started:
-            await self._session.start()
         return self._session
 
     @hidden
@@ -576,7 +572,7 @@ class ShellTools(Skill):
             cwd: Directory for this command only; the shell returns to its own.
         """
         timeout = self.default_timeout if timeout is None else timeout
-        session = await self._get_session()
+        session = self._session
         stdout, stderr, code, timed_out = await session.run_with_timeout_flag(
             command, timeout=timeout, stdin=stdin, cwd=cwd
         )
@@ -652,7 +648,7 @@ class ShellTools(Skill):
             cwd: As for run().
         """
         timeout = self.default_timeout if timeout is None else timeout
-        session = await self._get_session()
+        session = self._session
         async with aclosing(
             session.stream(command, timeout=timeout, stdin=stdin, cwd=cwd)
         ) as events:
@@ -695,7 +691,7 @@ class ShellTools(Skill):
             # Find rg: try PATH, then common overlay/venv locations.
             rg_cmd = "PATH=/opt/harbor/cpython312/bin:/opt/harbor/bin:$PATH " + rg_cmd
 
-        session = await self._get_session()
+        session = self._session
         try:
             rg_out, _rg_err, rg_code, _timed = await session.run_with_timeout_flag(
                 rg_cmd, timeout=30.0

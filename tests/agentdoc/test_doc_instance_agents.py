@@ -40,7 +40,8 @@ def _referenced_types_count(output: str) -> int:
 
 class TestRouterTestWrapper:
     @pytest.fixture(scope="class")
-    def output(self):
+    @staticmethod
+    def output():
         from capability.agents.router import RouterTestWrapper  # type: ignore[import]
 
         return _doc_instance(RouterTestWrapper)
@@ -75,7 +76,8 @@ class TestRouterTestWrapper:
 
 class TestEmployeeSalaryAgent:
     @pytest.fixture(scope="class")
-    def output(self):
+    @staticmethod
+    def output():
         from capability.agents.employee_lookup import EmployeeSalaryAgent  # type: ignore[import]
 
         return _doc_instance(EmployeeSalaryAgent)
@@ -98,7 +100,8 @@ class TestEmployeeSalaryAgent:
 
 class TestOrderTestWrapper:
     @pytest.fixture(scope="class")
-    def output(self):
+    @staticmethod
+    def output():
         from capability.agents.order import OrderTestWrapper  # type: ignore[import]
 
         return _doc_instance(OrderTestWrapper)

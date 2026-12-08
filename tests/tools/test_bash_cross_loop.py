@@ -15,22 +15,40 @@ The bug triggers specifically when:
 import asyncio
 import threading
 
+import pytest
+
 from aster.tools._bash_session import BashSession
 from aster.tools.shell_tools import ShellTools
+
+
+@pytest.fixture
+async def session(tmp_path):
+    session = BashSession(cwd=tmp_path)
+    try:
+        yield session
+    finally:
+        await session.close()
+
+
+@pytest.fixture
+async def shell(tmp_path):
+    shell = ShellTools(cwd=tmp_path)
+    try:
+        yield shell
+    finally:
+        await shell.close()
 
 
 class TestCrossLoopLockContention:
     """Reproduce: Lock contends on loop A, then contends on loop B -> RuntimeError."""
 
-    async def test_lock_survives_loop_restart_under_contention(self, tmp_path):
+    async def test_lock_survives_loop_restart_under_contention(self, session):
         """BashSession Lock contends on loop A, loop closed, contends on loop B.
 
         This is the exact TUI failure mode: agent loop processes concurrent
         shell commands, then crashes/restarts, then processes concurrent
         commands again on a new loop.
         """
-        session = BashSession(cwd=tmp_path)
-
         # Phase 1: contend the Lock on loop A (simulates first agent session)
         phase1_done = threading.Event()
         phase1_error = [None]
@@ -167,10 +185,8 @@ class TestCrossLoopLockContention:
         assert not entered_during_reset
         assert results == [("", "", 0), ("", "", 0)]
 
-    async def test_shell_tools_survives_loop_restart(self, tmp_path):
+    async def test_shell_tools_survives_loop_restart(self, shell):
         """ShellTools concurrent usage survives loop restart."""
-        shell = ShellTools(cwd=tmp_path)
-
         # Phase 1: concurrent usage on loop A
         phase1_done = threading.Event()
         phase1_error = [None]
@@ -203,6 +219,7 @@ class TestCrossLoopLockContention:
         assert not timed_out, "Phase 1 thread timed out (> 15 s)"
         assert not t1.is_alive(), "Phase 1 thread still running after join"
         assert phase1_error[0] is None, f"Phase 1: {phase1_error[0]}"
+        assert shell.session._start_count == 1
 
         # Phase 2: concurrent usage on loop B
         phase2_done = threading.Event()
@@ -236,3 +253,4 @@ class TestCrossLoopLockContention:
         assert not timed_out, "Phase 2 thread timed out (> 15 s)"
         assert not t2.is_alive(), "Phase 2 thread still running after join"
         assert phase2_error[0] is None, f"Phase 2: {phase2_error[0]}"
+        assert shell.session._start_count == 2

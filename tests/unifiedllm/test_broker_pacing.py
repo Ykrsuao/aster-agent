@@ -9,7 +9,7 @@ import json
 import multiprocessing
 import os
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -21,33 +21,10 @@ from aster.unifiedllm import (
     AdmissionTimeoutError,
     AdmissionUnavailableError,
     BrokerAdmissionConfig,
-    BrokerAdmissionController,
     broker_admission,
 )
 
-
-@pytest.fixture(autouse=True)
-async def _close_test_controllers(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    """Close convenience clients before pytest shuts their short-lived event loop."""
-    controllers: list[BrokerAdmissionController] = []
-    original = BrokerAdmissionConfig.controller
-
-    def tracked(config: BrokerAdmissionConfig) -> BrokerAdmissionController:
-        """Keep ownership even when a test only retains the acquired permit."""
-        controller = original(config)
-        controllers.append(controller)
-        return controller
-
-    monkeypatch.setattr(BrokerAdmissionConfig, "controller", tracked)
-    try:
-        yield
-    finally:
-        for controller in controllers:
-            controller.close()
-        # close() intentionally stays synchronous. Allow transport-close callbacks to
-        # complete before pytest destroys the loop instead of waiting for idle expiry.
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+pytestmark = pytest.mark.usefixtures("close_broker_controllers")
 
 
 async def _snapshot_when(
@@ -78,7 +55,11 @@ def _paced_child(config: BrokerAdmissionConfig, start: Any, results: Any) -> Non
                 permit.release()
             return times
         finally:
+            writers = [connection.writer for connection in controller._idle]
             controller.close()
+            await asyncio.gather(
+                *(writer.wait_closed() for writer in writers), return_exceptions=True
+            )
 
     start.wait(timeout=30)
     results.put(asyncio.run(run()))
@@ -129,14 +110,12 @@ def test_broker_rejects_nonfinite_interval_from_tiny_positive_rate():
 
 
 @pytest.mark.asyncio
-async def test_broker_paces_fifo_without_reserving_concurrency_for_waiters():
+async def test_broker_paces_fifo_without_reserving_concurrency_for_waiters(monkeypatch):
     """One FIFO gate separates starts even when several concurrency slots are free."""
     with AdmissionBroker(max_in_flight=4, requests_per_second=20) as broker:
         controller = broker.controller(queue_timeout=2)
         first = await controller.acquire(lambda _detail: None)
         started = time.monotonic()
-        first.release()
-        await _snapshot_when(broker, lambda snapshot: snapshot.active == 0)
         order = []
         times = [started]
         observations = []
@@ -149,12 +128,20 @@ async def test_broker_paces_fifo_without_reserving_concurrency_for_waiters():
             permit.release()
 
         tasks = []
-        for index in range(3):
-            tasks.append(asyncio.create_task(attempt(index)))
-            snapshot = await _snapshot_when(
-                broker, lambda current, depth=index + 1: current.queued == depth
-            )
-            assert snapshot.active == 0
+        server = broker._server
+        frozen = server.state._not_before - 0.001
+        # Queue setup must not depend on three network round trips fitting a 50 ms window.
+        with monkeypatch.context() as timing:
+            timing.setattr(server._loop, "time", lambda: frozen)
+            first.release()
+            await _snapshot_when(broker, lambda snapshot: snapshot.active == 0)
+            for index in range(3):
+                tasks.append(asyncio.create_task(attempt(index)))
+                snapshot = await _snapshot_when(
+                    broker, lambda current, depth=index + 1: current.queued == depth
+                )
+                assert snapshot.active == 0
+        server._loop.call_soon_threadsafe(lambda: None)
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
         snapshot = await _snapshot_when(broker, lambda current: current.active == 0)
         controller.close()

@@ -58,10 +58,11 @@ def test_unattached_skill_raises():
         skill.remember("x")
 
 
-def test_verbal_importance_is_enforced():
+def test_verbal_importance_is_enforced(request):
     agent = _bare_agent()
     skill = _skill()
     skill.attach(agent)
+    request.addfinalizer(skill.detach)
     with pytest.raises(ValueError):  # unknown band -> raise, no fallback
         skill.remember("x", importance="VERY-HIGH")
 

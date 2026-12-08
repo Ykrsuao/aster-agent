@@ -9,6 +9,7 @@ Verifies that:
 - The SubprocessEngine properly orchestrates Popen workers
 """
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -271,8 +272,12 @@ class TestPersistentWorker:
             for r in results:
                 assert r["passed"] is True
         finally:
-            proc.stdin.close()
-            proc.wait(timeout=5)
+            with proc:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
     def test_stdout_redirect_protects_protocol(self, tmp_path):
         """Agent print() goes to stderr, not stdout, so JSON protocol is safe."""
@@ -317,8 +322,9 @@ class TestPersistentWorker:
             # The print output should be on stderr and identify the owning task.
             assert b"[test_001] NOISE FROM AGENT" in stderr
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            with proc:
+                if proc.poll() is None:
+                    proc.kill()
 
     def test_output_prefixer_supports_writelines(self):
         """Stream wrapper preserves writelines() and prefixes each line."""
@@ -380,12 +386,146 @@ class TestPersistentWorker:
             r2 = json.loads(line2)
             assert r2["passed"] is True
         finally:
-            proc.stdin.close()
-            proc.wait(timeout=5)
+            with proc:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
 
 class TestSubprocessEngine:
     """Test the SubprocessEngine orchestration."""
+
+    @pytest.mark.parametrize("replacement_fails", [False, True])
+    async def test_worker_crash_preserves_other_tasks(
+        self, tmp_path, monkeypatch, replacement_fails
+    ):
+        from eval_pipeline.concurrency import _WorkerPool
+
+        pool = _WorkerPool(max_workers=2 if replacement_fails else 1)
+        crashed = pool._workers[0]
+        crashed.kill()
+        crashed.wait(timeout=10)
+        if replacement_fails:
+
+            def fail_spawn():
+                raise OSError("replacement unavailable")
+
+            monkeypatch.setattr(pool, "_spawn_worker", fail_spawn)
+        completed = []
+
+        def complete(task_id, result):
+            completed.append(task_id)
+            raise ValueError("a progress callback cannot replace a result")
+
+        task = json.dumps(_build_task_input(trace_dir=str(tmp_path)))
+        try:
+            results = await asyncio.wait_for(
+                pool.map([(task_id, task) for task_id in ("crashed", "next", "last")], complete),
+                timeout=30,
+            )
+            assert isinstance(results[0], Exception)
+            assert all(result.passed for result in results[1:])
+            assert sorted(completed) == ["crashed", "last", "next"]
+            assert crashed not in pool._workers
+            assert crashed.stdin.closed and crashed.stdout.closed
+        finally:
+            pool.shutdown()
+        assert all(worker.returncode is not None for worker in pool._workers)
+
+    async def test_one_shot_result_survives_failed_replacement(self, tmp_path, monkeypatch):
+        from eval_pipeline.concurrency import _WorkerPool
+
+        pool = _WorkerPool(max_workers=1, one_shot=True)
+        worker = pool._workers[0]
+
+        def fail_spawn():
+            raise OSError("replacement unavailable")
+
+        monkeypatch.setattr(pool, "_spawn_worker", fail_spawn)
+        task = json.dumps(_build_task_input(trace_dir=str(tmp_path), memory_limit_mb=4096))
+        try:
+            results = await asyncio.wait_for(
+                pool.map([("finished", task), ("queued", task)]), timeout=30
+            )
+            assert results[0].passed
+            assert isinstance(results[1], OSError)
+            assert str(results[1]) == "replacement unavailable"
+        finally:
+            pool.shutdown()
+        assert worker.returncode is not None
+        assert worker.stdin.closed and worker.stdout.closed
+
+    def test_partial_pool_startup_reaps_already_started_workers(self, monkeypatch):
+        from eval_pipeline.concurrency import _WorkerPool
+
+        popen = subprocess.Popen
+        started = []
+
+        def fail_second_spawn(*args, **kwargs):
+            if started:
+                raise OSError("second worker unavailable")
+            process = popen(*args, **kwargs)
+            started.append(process)
+            return process
+
+        monkeypatch.setattr(subprocess, "Popen", fail_second_spawn)
+        with pytest.raises(OSError, match="second worker unavailable"):
+            _WorkerPool(max_workers=2)
+        assert len(started) == 1
+        assert started[0].returncode is not None
+        assert started[0].stdin.closed and started[0].stdout.closed
+
+    async def test_failed_replacement_does_not_strand_queued_tasks(self, monkeypatch):
+        from eval_pipeline.concurrency import _WorkerPool
+
+        pool = _WorkerPool(max_workers=1)
+        worker = pool._workers[0]
+        worker.kill()
+        worker.wait(timeout=10)
+        failure = OSError("worker process limit reached")
+
+        def fail_spawn():
+            raise failure
+
+        monkeypatch.setattr(pool, "_spawn_worker", fail_spawn)
+        completed = []
+        try:
+            results = await asyncio.wait_for(
+                pool.map(
+                    [("crashed", "{}"), ("queued-1", "{}"), ("queued-2", "{}")],
+                    on_task_complete=lambda task_id, result: completed.append((task_id, result)),
+                ),
+                timeout=2,
+            )
+            assert len(results) == 3
+            assert all(isinstance(result, Exception) for result in results)
+            assert all("worker process limit reached" in str(result) for result in results[1:])
+            assert [task_id for task_id, _ in completed] == ["crashed", "queued-1", "queued-2"]
+        finally:
+            pool.shutdown()
+        assert worker.stdin.closed and worker.stdout.closed
+
+    @pytest.mark.parametrize("already_exited", [False, True])
+    def test_replacing_worker_closes_pipes_and_reaps_process(self, already_exited):
+        from eval_pipeline.concurrency import _WorkerPool
+
+        pool = _WorkerPool(max_workers=1)
+        original = pool._free.get_nowait()
+        try:
+            if already_exited:
+                original.stdin.close()
+                original.wait(timeout=30)
+            pool._replace_dead_worker(original)
+            assert original.returncode is not None
+            assert original.stdin.closed
+            assert original.stdout.closed
+        finally:
+            pool.shutdown()
+            for worker in (original, *pool._workers):
+                with worker:
+                    pass
 
     @pytest.mark.asyncio
     async def test_run_tasks(self, tmp_path):

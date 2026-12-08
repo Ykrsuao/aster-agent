@@ -205,7 +205,8 @@ def test_class_and_instance_context_preserve_optional():
 
 def test_set_static_expr_lands_in_static_partition():
     ctx = _ctx()
-    ctx.set_static("live", expr="1 + 1")
+    with pytest.warns(DeprecationWarning, match=r"set_static\(\) is deprecated"):
+        ctx.set_static("live", expr="1 + 1")
     # Re-evaluated (DynamicContext marker) yet in the static/cacheable partition.
     assert ctx._context.is_static("live") is True
     assert isinstance(ctx._context._blocks["live"], DynamicContext)
@@ -214,13 +215,19 @@ def test_set_static_expr_lands_in_static_partition():
 
 def test_set_static_rejects_both_value_and_expr():
     ctx = _ctx()
-    with pytest.raises(TypeError, match="both"):
+    with (
+        pytest.warns(DeprecationWarning, match=r"set_static\(\) is deprecated"),
+        pytest.raises(TypeError, match="both"),
+    ):
         ctx.set_static("k", "v", expr="1")
 
 
 def test_set_static_rejects_neither():
     ctx = _ctx()
-    with pytest.raises(TypeError, match="requires"):
+    with (
+        pytest.warns(DeprecationWarning, match=r"set_static\(\) is deprecated"),
+        pytest.raises(TypeError, match="requires"),
+    ):
         ctx.set_static("k")
 
 
@@ -235,14 +242,16 @@ def test_getitem_raises_for_missing_key():
 
 def test_getitem_dynamic_raises_before_resolve():
     ctx = _ctx()
-    ctx.set_dynamic("dyn", "'hello'")
+    with pytest.warns(DeprecationWarning, match=r"set_dynamic\(\) is deprecated"):
+        ctx.set_dynamic("dyn", "'hello'")
     with pytest.raises(DynamicNotResolvedError):
         _ = ctx["dyn"]
 
 
 def test_getitem_dynamic_returns_after_resolve():
     ctx = _ctx()
-    ctx.set_dynamic("dyn", "'hello'")
+    with pytest.warns(DeprecationWarning, match=r"set_dynamic\(\) is deprecated"):
+        ctx.set_dynamic("dyn", "'hello'")
     ctx._context._update_resolved({"dyn": "hello"})
     assert ctx["dyn"] == "hello"
 
@@ -252,7 +261,10 @@ def test_getitem_dynamic_returns_after_resolve():
 
 def test_set_dynamic_raises_on_protected_key():
     ctx = _ctx()
-    with pytest.raises(ProtectedBlockError):
+    with (
+        pytest.warns(DeprecationWarning, match=r"set_dynamic\(\) is deprecated"),
+        pytest.raises(ProtectedBlockError),
+    ):
         ctx.set_dynamic("system_prompt", "'expr'")
 
 

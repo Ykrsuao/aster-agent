@@ -20,6 +20,7 @@ jobs:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -58,3 +59,21 @@ jobs:
         with:
           name: native-tests-${{ matrix.os }}
           path: test-results.xml
+      - uses: actions/setup-node@v4
+        id: node
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        with:
+          node-version: "22.23.2"
+      - name: Test the viewer frontend
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        shell: bash
+        working-directory: src/aster/viewer/frontend-react
+        run: |
+          npm ci --ignore-scripts
+          npm test
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      - name: Test the Rust terminal
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked --manifest-path packages/aster-tui/Cargo.toml

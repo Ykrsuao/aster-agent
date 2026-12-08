@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from aster import Agent, strategy
+from aster import Agent, Context, strategy
 from aster.config import CodeActConfig
 from aster.context_blocks.models import ContextWindowStats
 from aster.context_blocks.renderer import RenderResult
@@ -587,8 +587,7 @@ class TestDynamicContextEvalFailure:
         agent = _Agent()
         runtime = agent.runtime
 
-        # Use set_dynamic to add a DynamicContext with a broken expression
-        agent.context.set_dynamic("bad_block", "1 / 0")
+        agent.context["bad_block"] = Context(expr="1 / 0")
 
         # Now call _prepare_context which resolves DynamicContext blocks
         method = type(agent).task
@@ -633,7 +632,7 @@ class TestDynamicContextResultNone:
         agent = _Agent()
         runtime = agent.runtime
 
-        agent.context.set_dynamic("none_block", "None")
+        agent.context["none_block"] = Context(expr="None")
 
         method = type(agent).task
         blocks = await runtime._prepare_context(method)
@@ -675,7 +674,7 @@ class TestDynamicContextNonStringResult:
         agent.my_list = [1, 2, 3]
         runtime = agent.runtime
 
-        agent.context.set_dynamic("list_block", "self.my_list")
+        agent.context["list_block"] = Context(expr="self.my_list")
 
         method = type(agent).task
         blocks = await runtime._prepare_context(method)

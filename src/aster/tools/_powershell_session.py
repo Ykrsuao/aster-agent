@@ -10,6 +10,7 @@ import codecs
 import json
 import secrets
 import subprocess
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
@@ -178,6 +179,8 @@ class PowerShellSession:
 
     async def _start_unlocked(self) -> None:
         """Start or restart the shell while the caller holds the command lock."""
+        if sys.platform != "win32":
+            raise NotImplementedError("PowerShellSession is only supported on Windows")
         loop = asyncio.get_running_loop()
         if self._started_on_loop is not None and self._started_on_loop is not loop:
             await self._stop_unlocked(False)
@@ -249,13 +252,21 @@ class PowerShellSession:
 
     async def _drain(self, name: str, reader: Any) -> None:
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        while chunk := await reader.read(8192):
-            text = decoder.decode(chunk)
-            if self._process is None or reader is not getattr(self._process, name):
-                continue  # Drain preserved children without mixing old output into a new shell.
-            self._buffers[name].write(text)
-            if self._events is not None:
-                await self._events.put((name, text))
+        try:
+            while chunk := await reader.read(8192):
+                text = decoder.decode(chunk)
+                if self._process is None or reader is not getattr(self._process, name):
+                    continue  # Drain preserved children without mixing old output into a new shell.
+                self._buffers[name].write(text)
+                if self._events is not None:
+                    await self._events.put((name, text))
+        finally:
+            # Loop shutdown cancels preserved readers before their pipes reach EOF.
+            if reader._transport is not None:
+                if reader._loop.is_closed():
+                    self._close_dead_transport(reader._transport)
+                else:
+                    reader._transport.close()
 
     def _ensure_lock_on_current_loop(self) -> None:
         """Adopt the new loop's lock before awaiting shell startup or cleanup.
@@ -408,7 +419,16 @@ class PowerShellSession:
 
     async def _stop_unlocked(self, keep: bool) -> None:
         """Release process resources without replacing the caller's lock."""
-        same_loop = self._started_on_loop in (None, asyncio.get_running_loop())
+        owner = self._started_on_loop
+        same_loop = owner in (None, asyncio.get_running_loop())
+        if not same_loop and not owner.is_closed():
+            if owner.is_running():
+                await asyncio.wrap_future(
+                    asyncio.run_coroutine_threadsafe(self._stop_unlocked(keep), owner)
+                )
+            else:
+                await asyncio.to_thread(owner.run_until_complete, self._stop_unlocked(keep))
+            return
         process, job = self._process, self._job
         self._process = self._job = None
         self._started = False
@@ -452,6 +472,11 @@ class PowerShellSession:
                                     await asyncio.sleep(0.01)
                     else:
                         await asyncio.wait_for(process.wait(), 5)
+                else:
+                    transport = process._transport
+                    native = transport.get_extra_info("subprocess")
+                    if native is not None:
+                        transport._returncode = await asyncio.to_thread(native.wait, timeout=5)
             if job and keep:
                 job.keep_alive(True)
             preserved = keep
@@ -460,20 +485,52 @@ class PowerShellSession:
             if job:
                 job.close()
             if self._control_writer:
-                try:
+                if same_loop:
                     self._control_writer.close()
-                except RuntimeError:
-                    if same_loop:
-                        raise
+                    try:
+                        await self._control_writer.wait_closed()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                else:
+                    self._close_dead_transport(self._control_writer.transport)
                 self._control_writer = None
             self._control_reader = None
             if not preserved or not same_loop:
                 for reader in self._readers:
                     if not reader.get_loop().is_closed():
                         reader.cancel()
+                    elif not reader.done():
+                        # A closed loop cannot deliver cancellation; terminate its coroutine.
+                        coroutine = reader.get_coro()
+                        if coroutine is not None:
+                            coroutine.close()
+                        reader._log_destroy_pending = False  # pyright: ignore[reportAttributeAccessIssue]
                 if same_loop:
                     await asyncio.gather(*self._readers, return_exceptions=True)
                 self._readers.clear()
+            if process is not None and (not preserved or not same_loop):
+                transport = process._transport
+                if not same_loop:
+                    for fd in (0, 1, 2):
+                        pipe = transport.get_pipe_transport(fd)
+                        if pipe is not None:
+                            self._close_dead_transport(pipe)
+                transport.close()
+                if same_loop:
+                    await asyncio.wait_for(process.wait(), 5)
+                    await asyncio.sleep(0)
+
+    @staticmethod
+    def _close_dead_transport(transport: Any) -> None:
+        # Proactor.close() schedules the handle release on a loop that no longer runs.
+        try:
+            transport.close()
+        except RuntimeError:
+            pass
+        try:
+            transport._call_connection_lost(None)
+        except RuntimeError:
+            pass
 
     async def close(self) -> None:
         self._ensure_lock_on_current_loop()

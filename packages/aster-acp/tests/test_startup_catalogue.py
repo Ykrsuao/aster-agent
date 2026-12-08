@@ -11,15 +11,25 @@ import pytest
 
 _STARTUP_PROBE = """
 import json
-import httpx
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 downloads = []
 
-def unavailable_catalogue(url, *args, **kwargs):
-    downloads.append(str(url))
-    raise httpx.ConnectError('Synthetic unavailable pricing catalogue')
+class UnavailableCatalogue(BaseHTTPRequestHandler):
+    def do_GET(self):
+        downloads.append(self.path)
+        self.send_error(503, 'Synthetic unavailable pricing catalogue')
 
-httpx.get = unavailable_catalogue
+    def log_message(self, *args):
+        pass
+
+catalogue = ThreadingHTTPServer(('127.0.0.1', 0), UnavailableCatalogue)
+Thread(target=catalogue.serve_forever, daemon=True).start()
+os.environ['LITELLM_MODEL_COST_MAP_URL'] = (
+    f'http://127.0.0.1:{catalogue.server_port}/model_prices_and_context_window.json'
+)
 
 from click.testing import CliRunner
 from aster_acp import server
@@ -42,6 +52,8 @@ print(json.dumps({
     ),
     'prepared_models': len(clients),
 }))
+catalogue.shutdown()
+catalogue.server_close()
 """
 
 

@@ -6,7 +6,10 @@ Tests are isolated via tmp_path: each test gets its own SQLite file so
 there is no shared state between test functions.
 """
 
+import gc
 import sqlite3
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -23,11 +26,43 @@ def isolated_db(tmp_path, monkeypatch):
     db_path = tmp_path / "test_traces.db"
     monkeypatch.setattr(store, "DB_PATH", db_path)
     monkeypatch.setattr(store, "_db", None)
-    store.init_db()
-    yield
-    if store._db:
-        store._db.close()
-    monkeypatch.setattr(store, "_db", None)
+    try:
+        store.init_db()
+        yield
+    finally:
+        store.close_db(db_path)
+
+
+@pytest.mark.parametrize("getter", [store._get_db, store._get_write_db])
+def test_worker_exit_closes_connection_without_retaining_it(monkeypatch, getter):
+    connect = sqlite3.connect
+    closed = []
+
+    class Connection(store._Connection):
+        def close(self):
+            super().close()
+            closed.append(True)
+
+    def tracked_connect(*args, **kwargs):
+        kwargs["factory"] = Connection
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        reference = executor.submit(lambda: weakref.ref(getter())).result()
+    gc.collect()
+
+    assert reference() is None
+    assert closed == [True]
+
+
+def test_failed_connection_can_be_collected_without_cleanup_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "missing" / "traces.db")
+    before = set(store._connections)
+    with pytest.raises(sqlite3.OperationalError, match="unable to open database"):
+        store._connect_db()
+    gc.collect()
+    assert set(store._connections) == before
 
 
 # ---------------------------------------------------------------------------

@@ -76,9 +76,7 @@ class ConcurrencyEngine:
                     if on_task_complete:
                         on_task_complete(task_id, result)
                     return result
-                except BaseException as e:
-                    if isinstance(e, KeyboardInterrupt):
-                        raise
+                except Exception as e:
                     if on_task_complete:
                         on_task_complete(task_id, e)
                     raise
@@ -208,16 +206,21 @@ class _WorkerPool:
 
         async def run_one(task_id: str, json_input: str) -> Any:
             worker = await self._free.get()
-            try:
-                result = await loop.run_in_executor(None, _send_to_worker, worker, json_input)
-            except Exception as e:
-                self._replace_dead_worker(worker)
-                result = e
+            if isinstance(worker, Exception):
+                # Wake every waiter when no worker can be replaced.
+                self._free.put_nowait(worker)
+                result = worker
             else:
-                if not self._one_shot and worker.poll() is None:
-                    self._free.put_nowait(worker)
-                else:
+                try:
+                    result = await loop.run_in_executor(None, _send_to_worker, worker, json_input)
+                except Exception as e:
                     self._replace_dead_worker(worker)
+                    result = e
+                else:
+                    if not self._one_shot and worker.poll() is None:
+                        self._free.put_nowait(worker)
+                    else:
+                        self._replace_dead_worker(worker)
 
             if on_task_complete:
                 try:
@@ -232,27 +235,34 @@ class _WorkerPool:
     def _replace_dead_worker(self, dead: Any) -> None:
         """Kill a dead/broken worker and spawn a replacement."""
         try:
-            dead.kill()
-        except Exception:
-            pass
+            with dead:
+                try:
+                    dead.kill()
+                except Exception:
+                    pass
+        except OSError:
+            pass  # Closing buffered stdin can fail after the worker has exited.
         if dead in self._workers:
             self._workers.remove(dead)
         try:
             self._spawn_worker()
-        except Exception:
+        except Exception as error:
             import logging
 
             logging.getLogger(__name__).warning("Failed to spawn replacement worker", exc_info=True)
+            if not self._workers:
+                self._free.put_nowait(error)
 
     def shutdown(self) -> None:
         """Close stdin on all workers and wait for them to exit."""
         for proc in self._workers:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-                proc.wait(timeout=5)
-            except Exception:
-                proc.kill()
+            with proc:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
 
 
 def _send_to_worker(worker, json_input: str) -> Any:

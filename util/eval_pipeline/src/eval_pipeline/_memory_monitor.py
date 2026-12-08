@@ -23,6 +23,7 @@ import traceback
 import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 
 def enable_tracking() -> None:
@@ -172,7 +173,7 @@ class MemoryMonitor:
         limit_mb: int,
         trace_dir: str,
         sample_id: str,
-        proto_out: object | None = None,
+        proto_out: BinaryIO | None = None,
         task_meta: dict | None = None,
         soft_pct: float = 0.85,
         poll_interval: float = 2.0,

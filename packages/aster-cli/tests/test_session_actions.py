@@ -590,7 +590,7 @@ def test_unreadable_journal_does_not_turn_into_an_empty_pending_list(tmp_path):
     store = SessionStore(tmp_path)
     with store.create(session_id="damaged") as handle:
         _begin(handle)
-    with sqlite3.connect(store.path_for("damaged")) as connection:
+    with closing(sqlite3.connect(store.path_for("damaged"))) as connection, connection:
         connection.execute(
             "UPDATE events SET data = ? WHERE event_type = ?", ("{}", "SessionActionIntent")
         )

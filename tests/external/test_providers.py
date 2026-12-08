@@ -17,32 +17,32 @@ import pytest
 class TestProviderConfiguration:
     """Test provider configuration logic."""
 
-    def test_openai_provider_config(self):
+    def test_openai_provider_config(self, monkeypatch):
         """OpenAI provider should use OPENAI_API_KEY and default endpoint."""
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}):
-            api_key = os.getenv("OPENAI_API_KEY")
-            api_base = ""  # OpenAI uses default endpoint
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+        api_key = os.getenv("OPENAI_API_KEY")
+        api_base = ""  # OpenAI uses default endpoint
 
-            assert api_key == "sk-test-key"
-            assert api_base == ""
+        assert api_key == "sk-test-key"
+        assert api_base == ""
 
-    def test_nvidia_nim_provider_config(self):
+    def test_nvidia_nim_provider_config(self, monkeypatch):
         """NVIDIA NIM provider should use NVIDIA_API_KEY and integrate.api endpoint."""
-        with patch.dict(os.environ, {"NVIDIA_API_KEY": "nvapi-test-key"}):
-            api_key = os.getenv("NVIDIA_API_KEY")
-            api_base = "https://integrate.api.nvidia.com/v1"
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-key")
+        api_key = os.getenv("NVIDIA_API_KEY")
+        api_base = "https://integrate.api.nvidia.com/v1"
 
-            assert api_key == "nvapi-test-key"
-            assert api_base == "https://integrate.api.nvidia.com/v1"
+        assert api_key == "nvapi-test-key"
+        assert api_base == "https://integrate.api.nvidia.com/v1"
 
-    def test_nvidia_internal_provider_config(self):
+    def test_nvidia_internal_provider_config(self, monkeypatch):
         """NVIDIA internal provider should use NVIDIA_INFERENCE_API_KEY and inference-api endpoint."""
-        with patch.dict(os.environ, {"NVIDIA_INFERENCE_API_KEY": "sk-test-internal-key"}):
-            api_key = os.getenv("NVIDIA_INFERENCE_API_KEY")
-            api_base = "https://inference-api.nvidia.com/v1"
+        monkeypatch.setenv("NVIDIA_INFERENCE_API_KEY", "sk-test-internal-key")
+        api_key = os.getenv("NVIDIA_INFERENCE_API_KEY")
+        api_base = "https://inference-api.nvidia.com/v1"
 
-            assert api_key == "sk-test-internal-key"
-            assert api_base == "https://inference-api.nvidia.com/v1"
+        assert api_key == "sk-test-internal-key"
+        assert api_base == "https://inference-api.nvidia.com/v1"
 
     def test_nvidia_internal_model_prefix(self):
         """NVIDIA internal models should be prefixed with 'openai/' for litellm."""
@@ -68,27 +68,23 @@ class TestProviderConfiguration:
 class TestProviderEnvValidation:
     """Test that providers correctly validate environment variables."""
 
-    def test_openai_missing_key(self):
+    def test_openai_missing_key(self, monkeypatch):
         """Should fail when OPENAI_API_KEY is not set."""
-        with patch.dict(os.environ, {}, clear=True):
-            # Remove key if it exists
-            os.environ.pop("OPENAI_API_KEY", None)
-            api_key = os.getenv("OPENAI_API_KEY")
-            assert api_key is None
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        api_key = os.getenv("OPENAI_API_KEY")
+        assert api_key is None
 
-    def test_nvidia_missing_key(self):
+    def test_nvidia_missing_key(self, monkeypatch):
         """Should fail when NVIDIA_API_KEY is not set."""
-        with patch.dict(os.environ, {}, clear=True):
-            os.environ.pop("NVIDIA_API_KEY", None)
-            api_key = os.getenv("NVIDIA_API_KEY")
-            assert api_key is None
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+        api_key = os.getenv("NVIDIA_API_KEY")
+        assert api_key is None
 
-    def test_nvidia_internal_missing_key(self):
+    def test_nvidia_internal_missing_key(self, monkeypatch):
         """Should fail when NVIDIA_INFERENCE_API_KEY is not set."""
-        with patch.dict(os.environ, {}, clear=True):
-            os.environ.pop("NVIDIA_INFERENCE_API_KEY", None)
-            api_key = os.getenv("NVIDIA_INFERENCE_API_KEY")
-            assert api_key is None
+        monkeypatch.delenv("NVIDIA_INFERENCE_API_KEY", raising=False)
+        api_key = os.getenv("NVIDIA_INFERENCE_API_KEY")
+        assert api_key is None
 
 
 class TestLLMConfig:

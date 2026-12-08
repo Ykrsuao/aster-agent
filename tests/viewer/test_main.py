@@ -141,6 +141,28 @@ def _remote_client() -> TestClient:
     return TestClient(app, base_url="http://localhost", client=("10.9.9.9", 54321))
 
 
+async def test_lifespan_closes_schema_read_and_write_connections(tmp_path, monkeypatch):
+    path = tmp_path / "shutdown.db"
+    monkeypatch.setattr(otlp_store, "DB_PATH", path)
+    monkeypatch.setattr(otlp_store, "_db", None)
+    monkeypatch.setattr(main_module, "_ingest_queue", asyncio.Queue())
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        monkeypatch.setattr(main_module, "_write_executor", executor)
+        try:
+            async with main_module.lifespan(app):
+                loop = asyncio.get_running_loop()
+                connections = [
+                    otlp_store._db,
+                    await asyncio.to_thread(otlp_store._get_db),
+                    await loop.run_in_executor(executor, otlp_store._get_write_db),
+                ]
+            for connection in connections:
+                with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                    connection.execute("SELECT 1")
+        finally:
+            otlp_store.close_db(path)
+
+
 def test_loopback_is_allowed_without_a_token(client, monkeypatch):
     monkeypatch.delenv("ASTER_VIEWER_AUTH_TOKEN", raising=False)
     assert client.get("/api/version").status_code == 200

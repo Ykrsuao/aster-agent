@@ -26,6 +26,11 @@ from aster.task_budget import TaskBudgetError, TaskBudgetExceeded, TaskBudgetLim
 from aster.unifiedllm import RetryConfig, registry
 from aster.unifiedllm.cache_diagnostics import CacheDiagnostics
 
+if __package__:
+    from ._environment import temporary_environment
+else:
+    from _environment import temporary_environment
+
 LIMITS = TaskBudgetLimits(calls=8, tokens=120_000, time_seconds=300)
 REPLY_TOKENS = 2048
 
@@ -90,7 +95,7 @@ async def run_workflow(model: str, output: Path) -> dict:
     diagnostics = CacheDiagnostics(output)
     try:
         # Resolve routes and credentials before isolating the benchmark's config.
-        with patch.dict(os.environ, {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}):
+        with temporary_environment({"LITELLM_LOCAL_MODEL_COST_MAP": "True"}):
             for _ in range(2):
                 clients.append(
                     registry.get_llm_client(
@@ -117,7 +122,7 @@ async def run_workflow(model: str, output: Path) -> dict:
                 "LITELLM_LOCAL_MODEL_COST_MAP": "True",
             }
             with (
-                patch.dict(os.environ, environment),
+                temporary_environment(environment),
                 patch.object(agent_module, "_auto_tracing_attempted", True),
             ):
                 for resumed, client in enumerate(clients):

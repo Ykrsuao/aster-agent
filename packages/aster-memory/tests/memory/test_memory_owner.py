@@ -24,32 +24,36 @@ def shared_path(tmp_path):
     return str(tmp_path / "shared-memory.sqlite")
 
 
-def _pair(shared_path):
+def _pair(request, shared_path):
     """Two agents (alice, bob) sharing one memory store."""
     alice, bob = MemAgent(), MemAgent()
     mgr_a = MemoryManager.install(
         alice, config=MemoryConfig(enabled=True, path=shared_path, owner="alice")
     )
+    request.addfinalizer(mgr_a.uninstall)
     mgr_b = MemoryManager.install(
         bob, config=MemoryConfig(enabled=True, path=shared_path, owner="bob")
     )
+    request.addfinalizer(mgr_b.uninstall)
     return alice, mgr_a, bob, mgr_b
 
 
 # --------------------------------------------------------------------------
 # identity resolution + stamping
 # --------------------------------------------------------------------------
-def test_default_owner_is_class_name():
+def test_default_owner_is_class_name(request):
     agent = MemAgent()
     mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:"))
+    request.addfinalizer(mgr.uninstall)
     assert mgr.owner == "MemAgent"
     mid = agent.remember("a fact", type="info")
     assert mgr.store.get(mid).owner == "MemAgent"
 
 
-def test_explicit_empty_owner_writes_unowned():
+def test_explicit_empty_owner_writes_unowned(request):
     agent = MemAgent()
     mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:", owner=""))
+    request.addfinalizer(mgr.uninstall)
     assert mgr.owner == ""
     mid = agent.remember("a shared convention", type="info")
     assert mgr.store.get(mid).owner == ""
@@ -58,8 +62,8 @@ def test_explicit_empty_owner_writes_unowned():
 # --------------------------------------------------------------------------
 # scoped reads on a shared store
 # --------------------------------------------------------------------------
-def test_default_scope_isolates_owners(shared_path):
-    alice, mgr_a, bob, _ = _pair(shared_path)
+def test_default_scope_isolates_owners(request, shared_path):
+    alice, mgr_a, bob, _ = _pair(request, shared_path)
     alice.remember("the deploy password hint is stored in vault X", type="info")
 
     assert bob.recall("deploy password hint") == []  # default: own scope only
@@ -69,8 +73,8 @@ def test_default_scope_isolates_owners(shared_path):
     assert named and named[0].owner == "alice"
 
 
-def test_unowned_memories_visible_to_everyone(shared_path):
-    alice, mgr_a, bob, mgr_b = _pair(shared_path)
+def test_unowned_memories_visible_to_everyone(request, shared_path):
+    alice, mgr_a, bob, mgr_b = _pair(request, shared_path)
     emb = mgr_a.embedder.embed("team convention: always squash-merge to main")
     mgr_a.store.add(Memory(content="team convention: always squash-merge to main"), emb)  # owner=""
 
@@ -78,8 +82,8 @@ def test_unowned_memories_visible_to_everyone(shared_path):
     assert bob.recall("squash-merge convention")
 
 
-def test_dedup_never_reinforces_foreign_memory(shared_path):
-    alice, mgr_a, bob, mgr_b = _pair(shared_path)
+def test_dedup_never_reinforces_foreign_memory(request, shared_path):
+    alice, mgr_a, bob, mgr_b = _pair(request, shared_path)
     aid = alice.remember("identical fact about shipping releases", type="info")
     bid = bob.remember("identical fact about shipping releases", type="info")
     assert aid != bid  # bob got his own copy, alice's was not touched
@@ -90,8 +94,8 @@ def test_dedup_never_reinforces_foreign_memory(shared_path):
 # --------------------------------------------------------------------------
 # write policy
 # --------------------------------------------------------------------------
-def test_cross_owner_update_and_forget_raise(shared_path):
-    alice, _, bob, _ = _pair(shared_path)
+def test_cross_owner_update_and_forget_raise(request, shared_path):
+    alice, _, bob, _ = _pair(request, shared_path)
     aid = alice.remember("alice's private note", type="info")
 
     with pytest.raises(PermissionError, match="belongs to 'alice'"):
@@ -102,8 +106,8 @@ def test_cross_owner_update_and_forget_raise(shared_path):
     assert alice.update_memory(aid, content="alice's corrected note") is True
 
 
-def test_cross_owner_associate_raises(shared_path):
-    alice, _, bob, _ = _pair(shared_path)
+def test_cross_owner_associate_raises(request, shared_path):
+    alice, _, bob, _ = _pair(request, shared_path)
     aid = alice.remember("alice's fact", type="info")
     bid = bob.remember("bob's fact", type="info")
 
@@ -115,16 +119,16 @@ def test_cross_owner_associate_raises(shared_path):
 # --------------------------------------------------------------------------
 # spontaneous injection + spread confinement
 # --------------------------------------------------------------------------
-def test_spontaneous_injection_is_own_scope(shared_path):
-    alice, mgr_a, bob, _ = _pair(shared_path)
+def test_spontaneous_injection_is_own_scope(request, shared_path):
+    alice, mgr_a, bob, _ = _pair(request, shared_path)
     bob.remember("rollback uses make undeploy", type="skill")
     alice.event_manager.add(Task(prompt="we need to rollback the release"))
     assert "undeploy" not in mgr_a.recall_for_context()
     assert alice.recall("rollback release", owner="*")  # explicit cross-owner works
 
 
-def test_spread_does_not_leak_foreign_memories(shared_path):
-    alice, mgr_a, bob, mgr_b = _pair(shared_path)
+def test_spread_does_not_leak_foreign_memories(request, shared_path):
+    alice, mgr_a, bob, mgr_b = _pair(request, shared_path)
     aid = alice.remember("the ingest pipeline config lives in configs/ingest.yaml", type="info")
     bid = bob.remember("bob's secret analysis of quarterly numbers", type="info")
     mgr_a.store.add_edge(aid, bid)  # graph link across owners (store-level)
@@ -140,8 +144,8 @@ def test_spread_does_not_leak_foreign_memories(shared_path):
 # --------------------------------------------------------------------------
 # reflection stays in its lane
 # --------------------------------------------------------------------------
-def test_reflection_never_merges_foreign_duplicates(shared_path):
-    alice, mgr_a, bob, mgr_b = _pair(shared_path)
+def test_reflection_never_merges_foreign_duplicates(request, shared_path):
+    alice, mgr_a, bob, mgr_b = _pair(request, shared_path)
     # two near-identical bob memories, written via the store to bypass dedup
     for _ in range(2):
         content = "bob learned that the cache TTL is 300 seconds"
@@ -156,7 +160,7 @@ def test_reflection_never_merges_foreign_duplicates(shared_path):
     assert len(bob_active) == 1
 
 
-def test_spread_does_not_relay_through_foreign_memories(shared_path):
+def test_spread_does_not_relay_through_foreign_memories(request, shared_path):
     """A foreign memory must not relay activation between two visible ones.
 
     Graph: alice_a -> bob -> alice_c. The only path from alice_a to alice_c
@@ -169,7 +173,7 @@ def test_spread_does_not_relay_through_foreign_memories(shared_path):
     directly regardless of the graph. What a relay would change is activation,
     and therefore ranking.
     """
-    alice, mgr_a, bob, mgr_b = _pair(shared_path)
+    alice, mgr_a, bob, mgr_b = _pair(request, shared_path)
     aid = alice.remember("the ingest pipeline config lives in configs/ingest.yaml", type="info")
     bid = bob.remember("bob's secret analysis of quarterly numbers", type="info")
     cid = alice.remember("the office coffee machine needs descaling monthly", type="info")

@@ -109,7 +109,7 @@ async def extension(adapter, session, method, **params):
 
 async def test_clients_without_aster_capabilities_are_asked_before_execution(tmp_path):
     target = tmp_path / "legacy.txt"
-    source = f"open({str(target)!r}, 'w').write('legacy')"
+    source = f"with open({str(target)!r}, 'w') as output:\n    output.write('legacy')"
     async with session_for(
         tmp_path, reply("write", source=source), reply("done"), enabled=False
     ) as (adapter, session, client, llm, handshake, new):
@@ -125,7 +125,7 @@ async def test_clients_without_aster_capabilities_are_asked_before_execution(tmp
 
 async def test_clients_without_aster_capabilities_can_refuse_execution(tmp_path):
     target = tmp_path / "legacy.txt"
-    source = f"open({str(target)!r}, 'w').write('legacy')"
+    source = f"with open({str(target)!r}, 'w') as output:\n    output.write('legacy')"
     async with session_for(
         tmp_path, reply("write", source=source), reply("done"), enabled=False
     ) as (adapter, session, client, llm, handshake, new):
@@ -147,7 +147,7 @@ async def test_execution_policy_is_enforced_through_prompt(
     tmp_path, mode, choice, written, permissions
 ):
     target = tmp_path / "effect.txt"
-    source = f"open({str(target)!r}, 'w').write('allowed')"
+    source = f"with open({str(target)!r}, 'w') as output:\n    output.write('allowed')"
     async with session_for(tmp_path, reply("write", source=source), reply("done")) as (
         adapter,
         session,
@@ -176,7 +176,8 @@ async def test_execution_policy_is_enforced_through_prompt(
 async def test_pending_approval_can_be_cancelled_and_settings_do_not_race_turn(tmp_path):
     target = tmp_path / "never.txt"
     async with session_for(
-        tmp_path, reply("write", source=f"open({str(target)!r}, 'w').write('x')")
+        tmp_path,
+        reply("write", source=f"with open({str(target)!r}, 'w') as output:\n    output.write('x')"),
     ) as (adapter, session, client, llm, handshake, new):
         client.release = asyncio.Event()
         turn = asyncio.create_task(
