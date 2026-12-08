@@ -1,0 +1,60 @@
+name: Native offline tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    env:
+      ASTER_MODEL_METADATA_REFRESH: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install Linux ripgrep
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Install macOS ripgrep
+        if: runner.os == 'macOS'
+        run: command -v rg || brew install ripgrep
+      - name: Install Windows ripgrep
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command rg -ErrorAction SilentlyContinue) { return }
+          $distribution = 'ripgrep-15.2.0-x86_64-pc-windows-msvc'
+          $archive = Join-Path $env:RUNNER_TEMP "$distribution.zip"
+          Invoke-WebRequest -Uri "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/$distribution.zip" -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ine '71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5') {
+            throw 'ripgrep archive SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP $distribution >> $env:GITHUB_PATH
+      - name: Sync without sandbox
+        run: uv sync --locked --all-extras --no-extra sandbox
+      - name: Run the repository offline suite
+        run: >-
+          uv run --no-sync pytest -q
+          -m "not integration and not stress and not sandbox"
+          --junitxml=test-results.xml
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-tests-${{ matrix.os }}
+          path: test-results.xml
