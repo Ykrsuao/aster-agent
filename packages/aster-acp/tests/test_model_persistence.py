@@ -94,13 +94,15 @@ def environment(tmp_path, monkeypatch):
 
 
 @asynccontextmanager
-async def _adapter(models: _Models, *, model: str | None = "alpha"):
+async def _adapter(models: _Models, *, model: str | None = "alpha", save_model: bool = True):
     def initial_model():
         if model is None:
             raise ValueError("Choose a model before starting a conversation")
         return models(model)
 
-    adapter = CodingACPAdapter(initial_model, model_factory=models, model=model)
+    adapter = CodingACPAdapter(
+        initial_model, model_factory=models, model=model, save_model=save_model
+    )
     client = _Client()
     adapter.on_connect(client)  # type: ignore[arg-type]
     await adapter.initialize(1, aster={"runtimeControls": True})
@@ -346,6 +348,23 @@ async def test_initial_picker_remembers_only_after_session_preparation(environme
             session_id = previous_id
         assert (await _runtime(adapter, session_id))["model"] == "beta"
         assert resolve_tui_model(workspace) == "beta"
+
+
+async def test_desktop_model_selection_leaves_saved_defaults_untouched(environment):
+    workspace, settings, models = environment
+    before_file = settings.read_bytes()
+    async with _adapter(models, model=None, save_model=False) as (adapter, _):
+        await adapter.ext_method("aster/models/select", {"model": "beta"})
+        session = await adapter.new_session(str(workspace), aster={"prepare": True})
+        assert (await _runtime(adapter, session.session_id))["model"] == "beta"
+        assert settings.read_bytes() == before_file
+
+        await _configure(adapter, session.session_id, model="alpha")
+        assert (await _runtime(adapter, session.session_id))["model"] == "alpha"
+        await _configure(adapter, session.session_id, model="beta")
+        assert (await _runtime(adapter, session.session_id))["model"] == "beta"
+        assert settings.read_bytes() == before_file
+        assert resolve_tui_model(workspace) == "alpha"
 
 
 async def test_failed_initial_model_preparation_does_not_save_the_pending_alias(environment):

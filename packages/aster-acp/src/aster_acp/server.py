@@ -168,6 +168,7 @@ class CodingACPAdapter:
         model_factory: Callable[[str], UnifiedLLM] | None = None,
         model: str | None = None,
         sandbox: bool = False,
+        save_model: bool = True,
         sandbox_config: SandboxConfig | None = None,
         prepare_model: Callable[[], Awaitable[Callable[[], None] | None]] | None = None,
     ) -> None:
@@ -179,6 +180,7 @@ class CodingACPAdapter:
         self._startup_model = model
         self._pending_model: str | None = None
         self._workspace_models: dict[Path, str] = {}
+        self._save_model = save_model
         self._sandbox = sandbox
         self._sandbox_config = sandbox_config or SandboxConfig()
         self._client: Client | None = None
@@ -883,14 +885,15 @@ class CodingACPAdapter:
         return self._llm_factory(), self._startup_model
 
     def _remember_model(self, root: Path, model: str) -> None:
-        from aster_cli._tui_model import save_tui_model
+        if self._save_model:
+            from aster_cli._tui_model import save_tui_model
 
-        try:
-            save_tui_model(root, model)
-        except OSError:
-            raise ValueError(
-                "Could not save the default model. Check permissions for Aster's settings directory."
-            ) from None
+            try:
+                save_tui_model(root, model)
+            except OSError:
+                raise ValueError(
+                    "Could not save the default model. Check permissions for Aster's settings directory."
+                ) from None
         # New and loaded sessions in this workspace follow the last confirmed
         # choice. Other workspaces retain their own startup selection.
         self._workspace_models[root] = model
@@ -982,11 +985,9 @@ class CodingACPAdapter:
         if warnings:
             details = "\n".join(f"- {warning}" for warning in warnings)
             session.bridge.publish_best_effort(
-                update_agent_message(
-                    text_block(
-                        "Aster started without one or more MCP servers. The session is still "
-                        f"usable.\n\n{details}"
-                    )
+                _startup_diagnostic(
+                    "Aster started without one or more MCP servers. The session is still "
+                    f"usable.\n\n{details}"
                 )
             )
 
@@ -1137,21 +1138,17 @@ class CodingACPAdapter:
                 self._start_mcp_startup(session)
                 session.bootstrap_ready.set()
                 if session.trust_notice:
-                    session.bridge.publish_best_effort(
-                        update_agent_message(text_block(session.trust_notice))
-                    )
+                    session.bridge.publish_best_effort(_startup_diagnostic(session.trust_notice))
                 if session.handle.actions.pending():
                     session.bridge.publish_best_effort(
-                        update_agent_message(
-                            text_block(
-                                "Actions from an interrupted session need review before execution "
-                                "can continue. Use /recovery to inspect them."
-                            )
+                        _startup_diagnostic(
+                            "Actions from an interrupted session need review before execution "
+                            "can continue. Use /recovery to inspect them."
                         )
                     )
                 if session.startup_warnings:
                     session.bridge.publish_best_effort(
-                        update_agent_message(text_block("\n".join(session.startup_warnings)))
+                        _startup_diagnostic("\n".join(session.startup_warnings))
                     )
                 await session.bridge.flush()
             finally:
@@ -1255,6 +1252,7 @@ async def serve(
     model_factory: Callable[[str], UnifiedLLM] | None = None,
     model: str | None = None,
     sandbox: bool = False,
+    save_model: bool = True,
     prepare_model: Callable[[], Awaitable[Callable[[], None] | None]] | None = None,
 ) -> None:
     reader, writer = await protocol_streams()
@@ -1264,6 +1262,7 @@ async def serve(
             model_factory=model_factory,
             model=model,
             sandbox=sandbox,
+            save_model=save_model,
             prepare_model=prepare_model,
         )
         try:
@@ -1280,6 +1279,13 @@ async def serve(
         finally:
             with suppress(Exception):
                 await adapter.close()
+
+
+def _startup_diagnostic(text: str):
+    # Mark diagnostics separately from turn output while retaining standard ACP message rendering.
+    update = update_agent_message(text_block(text))
+    update.field_meta = {"aster": {"startupDiagnostic": True}}
+    return update
 
 
 def _available_commands_update(commands: tuple[CodingSlashCommand, ...]):

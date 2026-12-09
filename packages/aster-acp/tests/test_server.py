@@ -1668,6 +1668,7 @@ async def test_bootstrap_keeps_memory_and_recovery_warnings_during_mcp_discovery
     started = asyncio.Event()
     release = asyncio.Event()
     memory_warning = "Project memory is unavailable; configure an embedding model."
+    trust_warning = "Project configuration is skipped until the workspace is trusted."
 
     def block_memory(memory):
         memory.state = "unavailable"
@@ -1683,6 +1684,7 @@ async def test_bootstrap_keeps_memory_and_recovery_warnings_during_mcp_discovery
         with (
             patch("aster_acp.server.ProjectMemory.reload", autospec=True, side_effect=block_memory),
             patch("aster_acp._mcp.MCPManager.create_stdio_server", side_effect=discover),
+            patch("aster_acp.server.workspace_trust.restricted_notice", return_value=trust_warning),
         ):
             created = await adapter.new_session(str(tmp_path), mcp_servers=[server])
             runtime = await _session(adapter, created.session_id)
@@ -1699,6 +1701,7 @@ async def test_bootstrap_keeps_memory_and_recovery_warnings_during_mcp_discovery
                 and isinstance(update.content, TextContentBlock)
             )
             assert memory_warning in rendered
+            assert trust_warning in rendered
             assert "Use /recovery to inspect them" in rendered
             assert any(isinstance(update, UsageUpdate) for update in client.updates)
             assert runtime.startup_warnings == (memory_warning,)
@@ -1718,6 +1721,11 @@ async def test_bootstrap_keeps_memory_and_recovery_warnings_during_mcp_discovery
             ]
             assert sum(memory_warning in message for message in messages) == 1
             assert any("lookup" in message for message in messages)
+            assert all(
+                (update.field_meta or {}).get("aster", {}).get("startupDiagnostic") is True
+                for update in client.updates
+                if isinstance(update, AgentMessageChunk)
+            )
     finally:
         release.set()
         await adapter.close()

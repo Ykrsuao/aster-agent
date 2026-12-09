@@ -351,14 +351,20 @@ usage report displays `context n/a`; it does not imply an empty context.
 foreground request. Colors identify used input categories, blue-gray marks output
 reserve, and dark gray marks free space. The legend lists system prompts, tool
 descriptions and schemas, repository instructions, skills, messages and runtime context,
-followed by output reserve and free space. Each cell represents 1% of the model's
-context window. A planning reserve is labelled when no explicit output cap is known.
+followed by output reserve and free space. Cell allocations start from shares of the
+model's context window, with at least one cell for every nonzero input category.
+The grid is approximate: minimum cells can exaggerate small categories; the displayed
+token counts and percentages are unaffected. A planning reserve is labelled when no
+explicit output cap is known.
 
 When the terminal reports Sixel support and cell pixel dimensions (including Windows
 Terminal 1.24+), the grid uses filled rounded squares with equal pixel width and height
 and tight gaps on both axes. It scales with the terminal font and fits the available
 panel width. Terminals without complete graphics reports, very small windows and
 monochrome mode use a compact character grid without spaces between cells.
+Each cell has one color. Below it, **Used input breakdown** lists counts and percentages
+using the reported input total as 100%. **Window capacity** keeps reserve and free-space
+percentages relative to the full context window.
 
 The total comes from provider usage. Category and block counts carry `~` because
 they are attributed by text size; they are not separate provider measurements.

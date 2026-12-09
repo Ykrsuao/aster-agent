@@ -1243,7 +1243,7 @@ fn native_context_grid_preserves_notes_scroll_bounds_and_draft_on_close() {
         let text = screen_text(&complete, columns);
         if columns >= 40 {
             assert!(text.contains("20,000 / 100,000 tokens"), "{text}");
-            assert!(text.contains("Usage by category"), "{text}");
+            assert!(text.contains("Used input breakdown"), "{text}");
         }
         assert!(
             state.terminal_image.take_request().is_none(),

@@ -295,8 +295,8 @@ fn main() {
             }
             state.open(Overlay::Models);
         }
-        "context" | "context-all" | "context-pending" | "context-system" | "context-messages"
-        | "context-output" => {
+        "context" | "context-small" | "context-all" | "context-pending" | "context-system"
+        | "context-messages" | "context-output" => {
             state.phase = Phase::Ready;
             state.status = "Ready".into();
             state.started = None;
@@ -601,7 +601,7 @@ fn main() {
             "cost": {"amount": 0.0024, "currency": "USD"}
         });
         match mode {
-            "context" | "context-all" | "context-system" | "context-messages"
+            "context" | "context-small" | "context-all" | "context-system" | "context-messages"
             | "context-output" => {
                 update["used"] = json!(32000);
                 update["size"] = json!(200000);
@@ -645,6 +645,27 @@ fn main() {
                     }))
                 })
                 .collect::<Vec<_>>());
+                if mode == "context-small" {
+                    update["used"] = json!(6577);
+                    update["size"] = json!(1_048_576);
+                    let context = &mut update["_meta"]["aster"]["context"];
+                    context["model"] = json!("deepseek/deepseek-flash");
+                    context["windowTokens"] = json!(1_048_576);
+                    context["reservedOutputTokens"] = json!(32768);
+                    context["categories"] = json!([
+                        {"id":"system_prompt","tokens":1196},
+                        {"id":"system_tools","tokens":3571},
+                        {"id":"skills","tokens":361},
+                        {"id":"messages","tokens":266},
+                        {"id":"runtime_context","tokens":1095},
+                        {"id":"other","tokens":88}
+                    ]);
+                    context["items"] = Value::Null;
+                    context["contentItems"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|item| item["category"] != "memory_files");
+                }
             }
             "usage-unknown-window" => update["size"] = json!(0),
             "usage-no-price" => update["cost"] = Value::Null,

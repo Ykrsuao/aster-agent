@@ -38,7 +38,14 @@ if TYPE_CHECKING:
     default=False,
     help="Execute CodeAct Python in a microsandbox microVM.",
 )
-def command(model: str | None, client_type: str | None, sandbox: bool, select_model: bool) -> None:
+@click.option(
+    "--save-model/--no-save-model",
+    default=True,
+    help="Remember selected models in settings, or keep choices local to this process.",
+)
+def command(
+    model: str | None, client_type: str | None, sandbox: bool, select_model: bool, save_model: bool
+) -> None:
     """Serve the ASTER coding agent over ACP on standard input/output."""
     if model is None and not select_model:
         raise click.UsageError("Missing option '--model'.")
@@ -87,6 +94,7 @@ def command(model: str | None, client_type: str | None, sandbox: bool, select_mo
         model_factory=model_factory,
         model=model,
         sandbox=sandbox,
+        save_model=save_model,
         prepare_model=prepare_model,
     )
     mark("server_start")

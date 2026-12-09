@@ -277,6 +277,9 @@ layer, or creates project settings if none exists. The terminal launcher still
 gives `--model` and `ASTER_MODEL` priority over this saved default.
 The initial `_aster/models/select` picker remains lazy: it saves only after
 `session/new` or `session/load` has prepared the selected model successfully.
+Clients that keep model selection scoped to a running process can launch ACP
+with `--no-save-model`. Model choices then update live sessions without writing
+the saved default. Embedding hosts can pass `save_model=False` to the adapter.
 Embedding hosts can pass the startup alias with `CodingACPAdapter(..., model=alias)`;
 without it, the initial client's wire ID is used for display only and is not saved.
 

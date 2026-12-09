@@ -182,6 +182,15 @@ fn band_groups_real_values_and_expands_complete_details() {
     state.hud.configure("details").unwrap();
     let expanded = text(&state, 160);
     for value in [
+        "Tokens in 12.0k",
+        "out 2400",
+        "hit 66.7%",
+        "$1.5000",
+        "$4.0000",
+    ] {
+        assert_eq!(expanded.matches(value).count(), 1, "{value}: {expanded}");
+    }
+    for value in [
         "reasoning 300",
         "Cache (session) read 8000",
         "write 0",
@@ -220,8 +229,8 @@ fn band_hides_missing_fields_but_preserves_measured_zeroes() {
     state.hud.telemetry.tokens.cache_write = Some(0);
     state.hud.host.daily_cost = Some(0.0);
     let zeroes = text(&state, 160);
-    for value in ["Tokens in 0", "Today $0.0000", "write 0"] {
-        assert!(zeroes.contains(value), "{value}: {zeroes}");
+    for value in ["Tokens in 0", "today $0.0000", "write 0"] {
+        assert_eq!(zeroes.matches(value).count(), 1, "{value}: {zeroes}");
     }
     assert!(!zeroes.contains("out n/a") && !zeroes.contains("week n/a"));
 }

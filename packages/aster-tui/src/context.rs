@@ -502,7 +502,12 @@ impl ContextSnapshot {
             return None;
         };
         let occupied =
-            ((used.min(window) as u128 * CELLS as u128).div_ceil(window as u128)) as usize;
+            (((used.min(window) as u128 * CELLS as u128).div_ceil(window as u128)) as usize).max(
+                self.categories
+                    .iter()
+                    .filter(|item| item.tokens > 0)
+                    .count(),
+            );
         let reserve = self.reserved.unwrap_or(0).min(window.saturating_sub(used));
         let reserved = ((reserve as u128 * CELLS as u128).div_ceil(window as u128) as usize)
             .min(CELLS - occupied);
@@ -527,6 +532,19 @@ impl ContextSnapshot {
             order.sort_by_key(|index| (std::cmp::Reverse(allocations[*index].1), *index));
             for index in order.into_iter().take(remainder) {
                 counts[index] += 1;
+            }
+            // Keep small categories visible without adding cells to a full grid.
+            for index in 0..counts.len() {
+                if self.categories[index].tokens > 0 && counts[index] == 0 {
+                    let (donor, _) = counts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, count)| **count > 1)
+                        .max_by_key(|(_, count)| **count)
+                        .expect("occupied cells cover every nonzero category");
+                    counts[donor] -= 1;
+                    counts[index] = 1;
+                }
             }
             for (category, count) in self.categories.iter().zip(counts) {
                 cells.extend(std::iter::repeat_n(
@@ -653,10 +671,7 @@ pub fn lines(
             .native
             .map_or(grid_columns, |grid| usize::from(grid.columns));
         let alongside = columns >= grid_width + 29;
-        let per_cell = format!(
-            "Each cell ≈ {} tokens",
-            number(snapshot.window.unwrap_or(1).div_ceil(CELLS as u64))
-        );
+        let per_cell = "Cells rounded; min 1/category".to_owned();
         let percent = format!(
             "{:.1}% of total window",
             snapshot.used.unwrap_or(0) as f64 / snapshot.window.unwrap_or(1) as f64 * 100.0
@@ -712,14 +727,21 @@ pub fn lines(
         ));
     }
     rows.push(Line::styled("", base));
-    rows.push(Line::styled("Usage by category", heading));
+    let used = snapshot.used.filter(|used| *used > 0);
+    rows.push(Line::styled(
+        match used.filter(|_| !snapshot.categories.is_empty()) {
+            Some(used) => format!("Used input breakdown · 100% = {} tokens", number(used)),
+            None => "Used input breakdown".into(),
+        },
+        heading,
+    ));
     for category in &snapshot.categories {
         selectable(
             statistic(
                 category.category.label(),
                 category.tokens,
                 true,
-                snapshot.window,
+                used,
                 columns,
                 category.category.style(base, monochrome),
             ),
@@ -770,6 +792,12 @@ pub fn lines(
                 );
             }
         }
+    }
+    if snapshot.reserved.is_some_and(|reserve| reserve > 0)
+        || snapshot.used.zip(snapshot.window).is_some()
+    {
+        rows.push(Line::styled("", base));
+        rows.push(Line::styled("Window capacity", heading));
     }
     if let Some(reserve) = snapshot.reserved.filter(|reserve| *reserve > 0) {
         rows.push(statistic(
@@ -965,6 +993,179 @@ mod tests {
             5
         );
         assert_eq!(grid.iter().filter(|cell| **cell == Cell::Free).count(), 75);
+    }
+
+    fn small_input_snapshot() -> ContextSnapshot {
+        ContextSnapshot::from_usage_update(&json!({
+            "used": 6577, "size": 1_048_576,
+            "_meta": {"aster": {"context": {
+                "version": 1, "windowTokens": 1_048_576,
+                "reservedOutputTokens": 32768, "attribution": "characters",
+                "categories": [
+                    {"id": "system_prompt", "tokens": 1196},
+                    {"id": "system_tools", "tokens": 3571},
+                    {"id": "skills", "tokens": 361},
+                    {"id": "messages", "tokens": 266},
+                    {"id": "runtime_context", "tokens": 1095},
+                    {"id": "other", "tokens": 88}
+                ]
+            }}}
+        }))
+    }
+
+    #[test]
+    fn native_grid_shows_every_small_category_in_its_own_solid_cell() {
+        let snapshot = small_input_snapshot();
+        let layout = GridLayout::fit(68, 18, CellPixels::new(10, 23).unwrap()).unwrap();
+        let mut cache = GridRasterCache::default();
+        let Attachment::Image { data, .. } = cache
+            .get(
+                &snapshot,
+                layout,
+                Style::default(),
+                Style::default(),
+                [32; 3],
+            )
+            .unwrap()
+        else {
+            panic!("expected internal PNG")
+        };
+        let raster = crate::image_preview::decode_png_pixels(data, 318, 78, [32; 3]).unwrap();
+        for index in 0..CELLS {
+            let expected = match index {
+                0 => [184, 157, 205],
+                1 => [129, 170, 215],
+                2 => [122, 186, 186],
+                3 => [147, 186, 133],
+                4 => [205, 165, 129],
+                5 => [200; 3],
+                6..=9 => [156, 168, 184],
+                _ => [98; 3],
+            };
+            for y in 3..layout.side - 3 {
+                for x in 3..layout.side - 3 {
+                    let pixel_x = index % 20 * 16 + x;
+                    let pixel_y = index / 20 * 16 + y;
+                    assert_eq!(
+                        raster.pixels[pixel_y * raster.width + pixel_x],
+                        expected,
+                        "cell {index}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn used_input_breakdown_keeps_counts_without_bars_and_explains_grid_rounding() {
+        let snapshot = small_input_snapshot();
+        let rendered = lines(
+            Some(&snapshot),
+            "test",
+            Browser {
+                expanded: false,
+                selected: 0,
+            },
+            Viewport::new(80, 30, Some(&snapshot), None),
+            false,
+            Style::default(),
+            Style::default(),
+        );
+        let text = rendered
+            .lines
+            .iter()
+            .map(Line::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Used input breakdown · 100% = 6,577 tokens"),
+            "{text}"
+        );
+        assert!(text.contains("0.6% of total window"), "{text}");
+        assert!(text.contains("Cells rounded; min 1/category"), "{text}");
+        assert!(
+            !text.contains("Each cell ≈") && !text.contains('━'),
+            "{text}"
+        );
+        assert!(text.contains("Window capacity"), "{text}");
+        for (category, share) in snapshot
+            .categories
+            .iter()
+            .zip(["18.2%", "54.3%", "5.5%", "4.0%", "16.6%", "1.3%"])
+        {
+            let line = rendered
+                .lines
+                .iter()
+                .find(|line| line.to_string().contains(category.category.label()))
+                .unwrap();
+            assert!(line.to_string().contains(share), "{line}");
+            assert!(line
+                .spans
+                .iter()
+                .all(|span| span.style.fg == category.category.style(Style::default(), false).fg));
+            assert!(line.width() <= 80);
+        }
+    }
+
+    #[test]
+    fn used_input_counts_handle_zero_tiny_and_large_totals_without_bars() {
+        for used in [0, 1, u64::MAX] {
+            let snapshot = snapshot(used, u64::MAX, 0);
+            for columns in [24, 40, 43, 80] {
+                let rendered = lines(
+                    Some(&snapshot),
+                    "test",
+                    Browser {
+                        expanded: false,
+                        selected: 0,
+                    },
+                    Viewport::new(columns, 30, Some(&snapshot), None),
+                    false,
+                    Style::default(),
+                    Style::default(),
+                );
+                assert!(rendered.lines.iter().all(
+                    |line| !line.to_string().contains("NaN") && !line.to_string().contains('━')
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn grid_keeps_small_categories_visible_when_empty_nearly_full_or_over_capacity() {
+        for (used, window, reserve) in [
+            (6, 1_048_576, 32768),
+            (990_000, 1_000_000, 10000),
+            (1_000_000, 1_000_000, 10000),
+            (2_000_000, 1_000_000, 10000),
+            (u64::MAX, u64::MAX, u64::MAX),
+        ] {
+            let mut snapshot = small_input_snapshot();
+            snapshot.used = Some(used);
+            snapshot.window = Some(window);
+            snapshot.reserved = Some(reserve);
+            for item in &mut snapshot.categories {
+                item.tokens = 1;
+            }
+            snapshot.categories[1].tokens = used - 5;
+            snapshot.categories.push(CategoryUsage {
+                category: Category::MemoryFiles,
+                tokens: 0,
+            });
+            let cells = snapshot.grid().unwrap();
+            assert_eq!(cells.len(), CELLS);
+            for item in &snapshot.categories {
+                assert_eq!(
+                    cells.contains(&Cell::Used(Some(item.category))),
+                    item.tokens > 0,
+                    "{:?}: used={used}",
+                    item.category
+                );
+            }
+            if used >= window {
+                assert!(cells.iter().all(|cell| matches!(cell, Cell::Used(_))));
+            }
+        }
     }
 
     #[test]

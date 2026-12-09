@@ -85,14 +85,20 @@ def test_sandbox_flag_reaches_server(monkeypatch, stubbed_serve):
     monkeypatch.delenv("ASTER_SANDBOX", raising=False)
     result = click.testing.CliRunner().invoke(command, ["--model", "fake-model", "--sandbox"])
     assert result.exit_code == 0, result.output
-    assert stubbed_serve["options"] == {"sandbox": True}
+    assert stubbed_serve["options"] == {"sandbox": True, "save_model": True}
 
 
 def test_no_sandbox_overrides_environment(monkeypatch, stubbed_serve):
     monkeypatch.setenv("ASTER_SANDBOX", "true")
     result = click.testing.CliRunner().invoke(command, ["--model", "fake-model", "--no-sandbox"])
     assert result.exit_code == 0, result.output
-    assert stubbed_serve["options"] == {"sandbox": False}
+    assert stubbed_serve["options"] == {"sandbox": False, "save_model": True}
+
+
+def test_session_model_choices_can_disable_persistence(stubbed_serve):
+    result = click.testing.CliRunner().invoke(command, ["--select-model", "--no-save-model"])
+    assert result.exit_code == 0, result.output
+    assert stubbed_serve["options"]["save_model"] is False
 
 
 @pytest.mark.parametrize("client_type", [None, "completion", "responses"])

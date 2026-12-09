@@ -1240,7 +1240,7 @@ fn band_rows(
             );
         }
     }
-    if !summary.is_empty() {
+    if !state.hud.details_open && !summary.is_empty() {
         rows.extend(wrap_row(
             Row {
                 element: "tokens",
