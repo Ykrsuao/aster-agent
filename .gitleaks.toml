@@ -20,3 +20,11 @@ condition = "AND"
 paths = ['''^experiments/memory_evidence/results/offline-windows-20261123\.json$''']
 regexTarget = "line"
 regexes = ['''^\s*"util/eval_pipeline/tests/test_token_usage\.py":\s*"[a-f0-9]{64}",?\s*$''']
+
+# tiktoken names this cache entry with the SHA1 of its public encoding URL.
+[[rules.allowlists]]
+description = "Public cl100k_base encoding URL cache key in tokenizer tests"
+condition = "AND"
+paths = ['''^tests/unifiedllm/test_bundled_tokenizer\.py$''']
+regexTarget = "line"
+regexes = ['''^\s*CACHE_KEY = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"\s*$''']
