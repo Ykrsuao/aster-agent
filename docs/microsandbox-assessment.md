@@ -109,7 +109,7 @@ Ruff lint、format、SPDX 和 `git diff --check` 通过。Windows 安装包 smok
 
 ## macOS CI 与实际 VM 验证
 
-当前正式支持范围为 Linux 和原生 Windows，macOS 暂不支持。保留现有兼容代码，以及手动 `workflow_dispatch` 的 `macos_native` 选项：在 `macos-15` 的 Apple Silicon 运行机上分别验证 Python 3.12 和 3.13 的原生 CodeAct、shell、存储与 ACP。该检查不在普通 push 或 pull request 中自动运行。
+当前正式支持范围为 Linux 和原生 Windows，macOS 暂不支持。保留现有兼容代码，并在每次 CI 运行中使用 `macos-15` 的 Apple Silicon 运行机，分别验证 Python 3.12 和 3.13 的原生 CodeAct、shell、存储与 ACP。普通 push、pull request 和手动运行均执行这两组检查，无需额外开关。
 
 [GitHub 托管 macOS 运行机不支持嵌套虚拟化](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。初次实测中 SDK 安装和 doctor 检查通过，但创建 VM 失败于 `VmSetup(VmCreate)`，尚未进入 Aster guest。真实 VM 和 ACP 沙箱验证保留为手动 `workflow_dispatch` 的 `macos_sandbox` 选项，要求仓库已有能创建 VM 的 `[self-hosted, macOS, ARM64]` 运行机；没有运行机时保持未验证状态。
 

@@ -11,10 +11,6 @@ on:
         description: Run native microVM tests on a Windows runner with WHP enabled
         type: boolean
         default: false
-      macos_native:
-        description: Run experimental native macOS tests (not currently supported)
-        type: boolean
-        default: false
       macos_sandbox:
         description: Run experimental microVM tests on a self-hosted Apple Silicon Mac
         type: boolean
@@ -255,8 +251,7 @@ jobs:
 
   macos-native:
     name: macOS native Python ${{ matrix.python-version }}
-    # Compatibility code is retained, but macOS is outside current support.
-    if: github.event_name == 'workflow_dispatch' && inputs.macos_native
+    # Exercise retained macOS compatibility on every run.
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
