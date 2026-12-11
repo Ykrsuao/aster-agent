@@ -86,19 +86,15 @@ def command(port: int, host: str, db_path_opt: str | None):
 
     from aster.paths import get_user_dir
 
-    # Resolve the DB path with --db winning, then $ASTER_TRACE_DB, then the
-    # legacy $ASTER_TRACE_DB, then the user-dir default. Set both env vars
-    # unconditionally so the viewer module picks it up at import time.
+    # Resolve the DB path with --db winning, then nonblank $ASTER_TRACE_DB, then the default.
+    trace_db_env = os.environ.get("ASTER_TRACE_DB", "")
     if db_path_opt:
         db_path = Path(db_path_opt).expanduser().resolve()
-    elif "ASTER_TRACE_DB" in os.environ:
-        db_path = Path(os.environ["ASTER_TRACE_DB"]).expanduser().resolve()
-    elif "ASTER_TRACE_DB" in os.environ:
-        db_path = Path(os.environ["ASTER_TRACE_DB"]).expanduser().resolve()
+    elif trace_db_env.strip():
+        db_path = Path(trace_db_env).expanduser().resolve()
     else:
         db_path = get_user_dir("traces.db")
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    os.environ["ASTER_TRACE_DB"] = str(db_path)
     os.environ["ASTER_TRACE_DB"] = str(db_path)
 
     try:

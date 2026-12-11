@@ -7,9 +7,11 @@ there is no shared state between test functions.
 """
 
 import gc
+import runpy
 import sqlite3
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -31,6 +33,27 @@ def isolated_db(tmp_path, monkeypatch):
         yield
     finally:
         store.close_db(db_path)
+
+
+@pytest.mark.parametrize("trace_db", ["", "  \t "])
+def test_blank_trace_db_env_uses_default_path(tmp_path, monkeypatch, trace_db):
+    module_path = Path(__file__).resolve().parents[2] / "src" / "aster" / "viewer" / "otlp_store.py"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ASTER_TRACE_DB", trace_db)
+
+    namespace = runpy.run_path(str(module_path))
+
+    assert namespace["DB_PATH"] == tmp_path / "traces.db"
+
+
+def test_nonblank_trace_db_env_preserves_leading_path_space(tmp_path, monkeypatch):
+    module_path = Path(__file__).resolve().parents[2] / "src" / "aster" / "viewer" / "otlp_store.py"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ASTER_TRACE_DB", " traces.db")
+
+    namespace = runpy.run_path(str(module_path))
+
+    assert namespace["DB_PATH"].resolve() == tmp_path / " traces.db"
 
 
 @pytest.mark.parametrize("getter", [store._get_db, store._get_write_db])

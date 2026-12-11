@@ -4974,6 +4974,17 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     } else {
         Color::Rgb(41, 41, 41)
     });
+    let composer_input_style = if !state.monochrome
+        && state
+            .editor
+            .lines()
+            .first()
+            .is_some_and(|line| line.trim_start().starts_with('/'))
+    {
+        composer_style.fg(p.suggestion)
+    } else {
+        composer_style
+    };
     frame.render_widget(Block::default().style(composer_style), composer);
     let mut band_source = Vec::new();
     for (index, row) in hud_rows.into_iter().enumerate() {
@@ -5005,11 +5016,11 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             .push(text_region(state, 100, area, &band_source, 0, 0, None));
     }
     state.editor.set_block(Block::default());
-    state.editor.set_style(composer_style);
+    state.editor.set_style(composer_input_style);
     state
         .editor
         .set_selection_style(p.selection().fg(composer_foreground));
-    state.editor.set_cursor_line_style(composer_style);
+    state.editor.set_cursor_line_style(composer_input_style);
     state
         .editor
         .set_placeholder_text(if state.started.is_some() || waiting_messages {
@@ -8013,6 +8024,25 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn slash_commands_use_the_command_color_in_the_composer() {
+        for (draft, expected) in [
+            ("/help", Color::Rgb(99, 168, 248)),
+            ("ordinary message", Color::Rgb(238, 238, 238)),
+        ] {
+            let mut state = State::new("workspace".into(), "model".into(), false);
+            state.phase = Phase::Ready;
+            state.monochrome = false;
+            state.editor.insert_str(draft);
+            let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+            let hits = render(&mut terminal, &mut state).unwrap();
+            assert_eq!(
+                terminal.backend().buffer()[(hits.composer_text.x, hits.composer_text.y)].fg,
+                expected
+            );
         }
     }
 

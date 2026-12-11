@@ -486,9 +486,11 @@ Background preparation leaves the welcome screen and composer available. Esc
 recalls the first waiting message into an empty composer and pauses any remaining
 queue. If the composer already has text or attachments, both are kept and the paused queue
 opens for editing. Preparation continues; a recalled message is never sent unless
-you submit it again. Input history and conversation messages are recorded only
-when a prompt is dispatched. Unused prepared sessions are cleaned up on normal
-close. Preparation errors remain visible and preserve pending input.
+you submit it again. Input history records dispatched prompts, submitted built-in
+commands, and steering corrections after the backend acknowledges them.
+Conversation messages are recorded only when a prompt is dispatched. Unused
+prepared sessions are cleaned up on normal close. Preparation errors remain
+visible and preserve pending input.
 
 Esc cancels the running task from the main conversation and keeps any draft you
 are editing. With a panel or slash suggestions open, Esc closes that view first.

@@ -53,6 +53,7 @@ pub enum Pending {
         turn_id: String,
         message_id: String,
         text: String,
+        history_text: String,
         draft: String,
     },
     Runtime {
@@ -1677,6 +1678,15 @@ impl Controller {
             .split_once(char::is_whitespace)
             .unwrap_or((trimmed, ""));
         let argument = argument.trim();
+        if command.starts_with('/')
+            && command != "/steer"
+            && (matches!(command, "/" | "/quit")
+                || default_commands()
+                    .iter()
+                    .any(|builtin| builtin.name == command))
+        {
+            self.record_history(&text);
+        }
         match command {
             "/model" => {
                 if self.state.model.is_empty() && self.state.model_selection.supported {
@@ -1799,7 +1809,7 @@ impl Controller {
                     self.insert_command("/steer");
                     return vec![];
                 }
-                return self.steer(payload.to_owned());
+                return self.steer(payload.to_owned(), trimmed.to_owned());
             }
             "/exit" | "/quit" => return self.quit(),
             "/help" | "/" => {
@@ -2349,13 +2359,7 @@ impl Controller {
                 );
             }
         }
-        if let Some(store) = &self.history_store {
-            if let Err(error) = store.append(text) {
-                self.state
-                    .notice(format!("Could not save input history: {error}"), true);
-            }
-        }
-        self.history.push(text.clone());
+        self.record_history(text);
         self.state.entries.push(Entry::user(&draft));
         self.state.scroll = 0;
         self.state.focus_entry = None;
@@ -3464,7 +3468,7 @@ impl Controller {
 
     /// Steering is an independent acknowledged request; it never owns the
     /// foreground prompt's deadline, cancellation state or completion.
-    fn steer(&mut self, text: String) -> Vec<Action> {
+    fn steer(&mut self, text: String, history_text: String) -> Vec<Action> {
         if text.trim().is_empty() {
             return vec![];
         }
@@ -3521,6 +3525,7 @@ impl Controller {
                 turn_id,
                 message_id,
                 text,
+                history_text,
                 draft: self.state.editor.lines().join("\n"),
             },
         )]
@@ -3622,7 +3627,8 @@ impl Controller {
             generation,
             turn_id,
             message_id,
-            text,
+            text: _,
+            history_text,
             draft,
         } = pending
         else {
@@ -3658,13 +3664,7 @@ impl Controller {
                 self.history_draft = None;
                 self.state.composer.reset_navigation();
             }
-            if let Some(store) = &self.history_store {
-                if let Err(error) = store.append(&text) {
-                    self.state
-                        .notice(format!("Could not save input history: {error}"), true);
-                }
-            }
-            self.history.push(text);
+            self.record_history(&history_text);
         } else {
             let reason = value["error"]["message"]
                 .as_str()
@@ -5080,7 +5080,8 @@ impl Controller {
             KeyCode::Char('f') if ctrl => self.state.open(Overlay::Search),
             KeyCode::Char('s') if ctrl => return self.continue_queue(),
             KeyCode::Char('s' | 'S') if alt => {
-                return self.steer(self.state.editor.lines().join("\n"));
+                let text = self.state.editor.lines().join("\n");
+                return self.steer(text.clone(), text);
             }
             KeyCode::Char('r') if ctrl => {
                 self.state.open(Overlay::Sessions);
@@ -5163,7 +5164,7 @@ impl Controller {
                     && self.state.attachments.is_empty()
                     && !text.trim_start().starts_with('/')
                 {
-                    return self.steer(text);
+                    return self.steer(text.clone(), text);
                 }
                 return self.send_editor(text);
             }
@@ -5318,7 +5319,7 @@ impl Controller {
                 self.set_draft("/steer ");
                 return vec![];
             }
-            return self.steer(payload.to_owned());
+            return self.steer(payload.to_owned(), text);
         }
         if self
             .pending
@@ -5413,6 +5414,16 @@ impl Controller {
         self.set_draft(&self.history[index].clone());
         // Recalling a slash command must not steal Up/Down for suggestions.
         self.state.slash_dismissed = true;
+    }
+
+    fn record_history(&mut self, text: &str) {
+        if let Some(store) = &self.history_store {
+            if let Err(error) = store.append(text) {
+                self.state
+                    .notice(format!("Could not save input history: {error}"), true);
+            }
+        }
+        self.history.push(text.to_owned());
     }
 
     fn set_draft(&mut self, text: &str) {
@@ -6479,6 +6490,31 @@ mod tests {
         );
         assert_eq!(c.state.steering_messages[0].state, SteeringState::Applied);
         assert_eq!(c.state.queued.len(), 1);
+    }
+
+    #[test]
+    fn only_acknowledged_steering_is_saved_to_persistent_history() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = InputHistory::for_workspace(workspace.path());
+        let mut accepted = running_with_steering();
+        accepted.attach_history(store.clone());
+        accepted.paste("/steer keep this change".into());
+        let actions = accepted.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let params = register_steer(&mut accepted, actions);
+        assert!(store.load().unwrap().is_empty());
+        accepted.message(json!({"id":91,"result":{
+            "turnId":params["turnId"],"messageId":params["messageId"],"state":"accepted"
+        }}));
+        assert_eq!(store.load().unwrap(), ["/steer keep this change"]);
+
+        let mut rejected = running_with_steering();
+        rejected.attach_history(store.clone());
+        rejected.paste("/steer rejected change".into());
+        let actions = rejected.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let params = register_steer(&mut rejected, actions);
+        rejected.message(json!({"id":91,"error":{"code":-32000,"message":"rejected"}}));
+        assert_eq!(store.load().unwrap(), ["/steer keep this change"]);
+        assert_eq!(params["text"], "rejected change");
     }
 
     #[test]
@@ -8276,6 +8312,22 @@ mod tests {
         );
         assert!(restarted.state.entries.is_empty());
         assert!(restarted.state.session_id.is_none());
+    }
+
+    #[test]
+    fn builtin_commands_are_persisted_and_recalled_after_restart() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = InputHistory::for_workspace(workspace.path());
+        let mut first = ready();
+        first.attach_history(store.clone());
+
+        assert!(first.input("/help".into()).is_empty());
+        assert_eq!(store.load().unwrap(), ["/help"]);
+
+        let mut restarted = ready();
+        restarted.attach_history(store);
+        restarted.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(restarted.state.editor.lines(), &["/help"]);
     }
 
     #[test]

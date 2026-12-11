@@ -3,6 +3,7 @@
 """Startup links must authorize the browser on an address the viewer binds."""
 
 import logging
+import os
 import sys
 from types import ModuleType
 from unittest.mock import Mock
@@ -76,6 +77,31 @@ def test_no_token_keeps_an_ordinary_local_url(viewer_start, monkeypatch):
     assert "URL:  http://[::1]:5001" in result.output
     assert "?token=" not in result.output
     assert "Share:" not in result.output
+
+
+@pytest.mark.parametrize("trace_db", ["", "  \t "])
+def test_blank_trace_db_env_uses_default(monkeypatch, tmp_path, viewer_start, trace_db):
+    default_db = tmp_path / "config" / "traces.db"
+    monkeypatch.setenv("ASTER_TRACE_DB", trace_db)
+    monkeypatch.setattr("aster.paths.get_user_dir", lambda _: default_db)
+
+    result = CliRunner().invoke(start_dev.command)
+
+    assert result.exit_code == 0, result.output
+    assert f"DB:   {default_db}" in result.output
+    assert os.environ["ASTER_TRACE_DB"] == str(default_db)
+
+
+def test_trace_db_env_preserves_leading_path_space(monkeypatch, tmp_path, viewer_start):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ASTER_TRACE_DB", " traces.db")
+
+    result = CliRunner().invoke(start_dev.command)
+
+    expected_db = tmp_path / " traces.db"
+    assert result.exit_code == 0, result.output
+    assert f"DB:   {expected_db}" in result.output
+    assert os.environ["ASTER_TRACE_DB"] == str(expected_db)
 
 
 def test_ipv6_public_host_is_bracketed(viewer_start, monkeypatch):
