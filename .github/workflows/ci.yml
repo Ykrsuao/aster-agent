@@ -158,6 +158,8 @@ jobs:
       - name: Check Linux sandbox runtimes
         run: |
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          # Ubuntu 24.04 restricts unprivileged user namespaces by default, which blocks Bubblewrap/slirp4netns.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           uv run --no-sync msb doctor
           uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']"
       # The executor tests use real microVMs; legacy guard-helper tests remain
