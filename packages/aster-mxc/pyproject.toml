@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "aster-mxc"
+dynamic = ["version"]
+description = "Python bindings for Microsoft eXecution Container (MXC)"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12,<3.14"
+
+[tool.maturin]
+python-source = "python"
+module-name = "aster_mxc._aster_mxc"
+features = ["pyo3/extension-module"]

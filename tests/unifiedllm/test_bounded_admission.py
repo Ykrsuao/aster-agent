@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -541,7 +542,8 @@ async def test_nested_queue_full_is_terminal_but_cell_errors_recover(
         assert agent._execution_observations
         for pid, platform, marker in agent._execution_observations:
             if execution == "sandbox":
-                assert platform == "linux"
+                assert platform == sys.platform
+                assert pid != os.getpid()
                 assert marker is None
             else:
                 assert pid == os.getpid()

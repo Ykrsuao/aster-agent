@@ -49,7 +49,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       - name: Ruff lint
         run: uv run ruff check .
       - name: Ruff format check
@@ -67,7 +67,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       # tests/tools/test_shell_tools_modern.py skipif-drops 145 tests when `rg`
       # is not on PATH. ubuntu-latest does not ship ripgrep, so without this
       # step those tests silently skip and the job passes vacuously. See #65.
@@ -143,12 +143,23 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Install microsandbox runtime
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install Bubblewrap and build/network helpers for MXC
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap slirp4netns iptables pkg-config libssl-dev
+      - name: Install sandbox runtimes
         run: uv sync --all-extras
-      - name: Check Linux microVM runtime
+      - name: Check aster-mxc Rust crate
+        run: |
+          cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
+          uv run --no-sync cargo clippy --locked --manifest-path packages/aster-mxc/Cargo.toml --all-targets -- -D warnings
+      - name: Check Linux sandbox runtimes
         run: |
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
           uv run --no-sync msb doctor
+          uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']"
       # The executor tests use real microVMs; legacy guard-helper tests remain
       # separate checks of the compatibility utilities. No provider keys are used.
       - name: Sandbox containment tests
@@ -188,7 +199,9 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
-      - name: Install microsandbox runtime
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install sandbox runtimes
         run: uv sync --locked --all-extras
       - name: Check native Windows microVM runtime
         run: |
@@ -234,7 +247,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       # Traceback source markers differ between supported CPython releases.
       # Keep the formatter, delivery strategies, and DTO boundary compatible
       # without duplicating the entire Python 3.12 suite.
@@ -273,7 +286,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Sync without sandbox
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       - name: Install ripgrep
         run: brew install ripgrep
       - name: Native CodeAct, shell, storage and ACP
@@ -320,6 +333,8 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
       - name: Sync
         run: uv sync --all-extras
       - name: Check Apple Silicon and microVM runtime

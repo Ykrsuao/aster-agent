@@ -33,7 +33,9 @@ from aster.runtime.sandbox.protocol import frame
 )
 async def test_guest_signal_exit_cause(signum, cpu_seconds, cpu_limit, error_type):
     executor = SandboxedExecutor(
-        object(), SandboxConfig(max_cpu_seconds=cpu_limit), cell_timeout=None
+        object(),
+        SandboxConfig(backend="microsandbox", max_cpu_seconds=cpu_limit),
+        cell_timeout=None,
     )
     ready = {"type": "ready", "cpu_limit": 2 if cpu_limit else 0}
     payload = msgpack.packb({"type": "worker_exit", "signal": signum, "cpu_seconds": cpu_seconds})
@@ -84,11 +86,14 @@ def test_guest_reports_installed_cpu_limit(monkeypatch, baseline, budget):
 
 @pytest.mark.parametrize("batch_exit", [False, True], ids=["after-ready", "same-frame-batch"])
 async def test_cpu_exit_uses_installed_limit_when_ready_crosses_cpu_second(monkeypatch, batch_exit):
+    from aster.runtime.sandbox import executor as executor_mod
     from aster.runtime.sandbox import microsandbox_executor as backend
 
     executor = SandboxedExecutor(
         object(),
-        SandboxConfig(max_cpu_seconds=1, prepare_environment=False, rss_poll_s=60),
+        SandboxConfig(
+            backend="microsandbox", max_cpu_seconds=1, prepare_environment=False, rss_poll_s=60
+        ),
         cell_timeout=None,
     )
     ready = {"type": "ready", "pid": 123, "cpu_baseline": 2.00001, "cpu_limit": 3}
@@ -131,7 +136,7 @@ async def test_cpu_exit_uses_installed_limit_when_ready_crosses_cpu_second(monke
     monkeypatch.setattr(executor, "_mounts", Mock(return_value=[]))
     monkeypatch.setattr(executor, "_bootstrap", Mock(return_value={}))
     monkeypatch.setattr(executor, "_modules", Mock(return_value=[]))
-    monkeypatch.setattr(backend, "dumps_namespace", Mock(return_value=b"init"))
+    monkeypatch.setattr(executor_mod, "dumps_namespace", Mock(return_value=b"init"))
     executor._cpu_limit = 99
     executor._resource_error = CellMemoryError("previous worker memory limit")
     try:
@@ -160,7 +165,9 @@ def test_guest_does_not_report_a_limit_that_failed_to_install(monkeypatch):
 
 @pytest.mark.parametrize("limit", [None, True, -1, 0, 3.0, "3", float("nan"), float("inf")])
 async def test_invalid_cpu_limit_is_a_malformed_message(limit):
-    executor = SandboxedExecutor(object(), SandboxConfig(max_cpu_seconds=1), cell_timeout=None)
+    executor = SandboxedExecutor(
+        object(), SandboxConfig(backend="microsandbox", max_cpu_seconds=1), cell_timeout=None
+    )
 
     async def events():
         yield SimpleNamespace(
@@ -182,7 +189,9 @@ async def test_invalid_cpu_limit_is_a_malformed_message(limit):
     "cpu", [pytest.param(None, id="missing"), True, -1, "3", float("nan"), float("inf")]
 )
 async def test_invalid_exit_cpu_is_a_malformed_message(cpu):
-    executor = SandboxedExecutor(object(), SandboxConfig(max_cpu_seconds=1), cell_timeout=None)
+    executor = SandboxedExecutor(
+        object(), SandboxConfig(backend="microsandbox", max_cpu_seconds=1), cell_timeout=None
+    )
 
     async def events():
         for message in (
@@ -208,7 +217,9 @@ async def test_invalid_exit_cpu_is_a_malformed_message(cpu):
 @pytest.mark.parametrize("cpu_seconds", [2.0, None])
 async def test_signal_exit_preserves_observed_memory_failure(cpu_seconds):
     executor = SandboxedExecutor(
-        object(), SandboxConfig(max_cpu_seconds=1, max_memory_mb=32), cell_timeout=None
+        object(),
+        SandboxConfig(backend="microsandbox", max_cpu_seconds=1, max_memory_mb=32),
+        cell_timeout=None,
     )
     memory_error = CellMemoryError("cell exceeded the worker memory budget")
     executor._resource_error = memory_error

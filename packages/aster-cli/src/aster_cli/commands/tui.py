@@ -38,7 +38,7 @@ import click
     "--sandbox/--no-sandbox",
     envvar="ASTER_SANDBOX",
     default=False,
-    help="Execute CodeAct Python in a microsandbox microVM.",
+    help="Execute CodeAct Python in an isolated sandbox (MXC by default).",
 )
 @click.option("--resume", metavar="ID", help="Reopen a saved session by ID or unique prefix.")
 @click.option("--continue", "continue_last", is_flag=True, help="Reopen the most recent session.")

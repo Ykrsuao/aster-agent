@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     "--sandbox/--no-sandbox",
     envvar="ASTER_SANDBOX",
     default=False,
-    help="Execute CodeAct Python in a microsandbox microVM.",
+    help="Execute CodeAct Python in an isolated sandbox (MXC by default).",
 )
 @click.option(
     "--save-model/--no-save-model",

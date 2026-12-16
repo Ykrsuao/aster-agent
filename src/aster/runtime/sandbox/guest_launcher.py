@@ -28,17 +28,22 @@ def main() -> None:
             "from aster.runtime.sandbox.guest import main; main(protocol_fd=fd)",
         ]
     ) as worker:
-        os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT)
         cpu_seconds = None
-        try:
-            # Linux CPUCLOCK_PROF matches RLIMIT_CPU; wait4 reports adjusted CPU time.
-            cpu_seconds = time.clock_gettime_ns((~worker.pid) << 3) / 1_000_000_000
-        except OSError:
-            # Unknown usage must not turn an unrelated signal into a CPU timeout.
-            pass
-        finally:
-            _, status, _ = os.wait4(worker.pid, 0)
+        if getattr(sys, "platform", None) == "darwin":
+            _, status, rusage = os.wait4(worker.pid, 0)
             worker.returncode = os.waitstatus_to_exitcode(status)
+            cpu_seconds = rusage.ru_utime + rusage.ru_stime
+        else:
+            os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT)
+            try:
+                # Linux CPUCLOCK_PROF matches RLIMIT_CPU; wait4 reports adjusted CPU time.
+                cpu_seconds = time.clock_gettime_ns((~worker.pid) << 3) / 1_000_000_000
+            except OSError:
+                # Unknown usage must not turn an unrelated signal into a CPU timeout.
+                pass
+            finally:
+                _, status, _ = os.wait4(worker.pid, 0)
+                worker.returncode = os.waitstatus_to_exitcode(status)
         if os.WIFSIGNALED(status):
             payload = msgpack.packb(
                 {

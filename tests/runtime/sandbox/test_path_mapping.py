@@ -17,7 +17,9 @@ from aster.runtime.sandbox.executor import SandboxedExecutor
 
 def test_guest_workspace_file_resolves_before_vm_start(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "sys", SimpleNamespace(platform="win32"))
-    executor = SandboxedExecutor(object(), SandboxConfig(workspace=str(tmp_path)), cell_timeout=5)
+    executor = SandboxedExecutor(
+        object(), SandboxConfig(backend="microsandbox", workspace=str(tmp_path)), cell_timeout=5
+    )
 
     assert PureWindowsPath(executor.host_path("/workspace/src/main.py")) == (
         PureWindowsPath(str(tmp_path)) / "src" / "main.py"
@@ -30,6 +32,7 @@ def windows_executor(tmp_path, monkeypatch):
     return SandboxedExecutor(
         object(),
         SandboxConfig(
+            backend="microsandbox",
             workspace=str(tmp_path / "work"),
             allow=(
                 FileRule(path=str(tmp_path / "reference")),
@@ -88,6 +91,7 @@ def test_non_windows_hosts_keep_existing_path_spellings(tmp_path, monkeypatch, p
     executor = SandboxedExecutor(
         object(),
         SandboxConfig(
+            backend="microsandbox",
             workspace=str(tmp_path),
             allow=(FileRule(path=str(tmp_path / "reference")),),
         ),
@@ -117,7 +121,7 @@ def test_path_resolution_does_not_import_sdk_or_require_existing_mounts(tmp_path
     missing = tmp_path / "not-created"
     executor = SandboxedExecutor(
         object(),
-        SandboxConfig(allow=(FileRule(path=str(missing)),)),
+        SandboxConfig(backend="microsandbox", allow=(FileRule(path=str(missing)),)),
         cell_timeout=5,
     )
 
@@ -125,3 +129,14 @@ def test_path_resolution_does_not_import_sdk_or_require_existing_mounts(tmp_path
         PureWindowsPath(str(missing)) / "readme.md"
     )
     assert not missing.exists()
+
+
+def test_mxc_backend_keeps_host_paths_unmapped(tmp_path):
+    executor = SandboxedExecutor(
+        object(),
+        SandboxConfig(backend="mxc", workspace=str(tmp_path)),
+        cell_timeout=5,
+    )
+    target = str(tmp_path / "src" / "main.py")
+    assert executor.host_path(target) == target
+    assert executor.host_path("/workspace/src/main.py") == "/workspace/src/main.py"

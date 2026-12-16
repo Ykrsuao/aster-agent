@@ -35,6 +35,7 @@ members = [
     "aster-bench",
     "aster-cli",
     "aster-memory",
+    "aster-mxc",
     "eval-pipeline",
 ]
 constraints = [
@@ -283,12 +284,16 @@ mcp = [
 memory = [
     { name = "aster-memory" },
 ]
+microsandbox = [
+    { name = "cloudpickle" },
+    { name = "microsandbox" },
+]
 nemo-relay = [
     { name = "nemo-relay" },
 ]
 sandbox = [
+    { name = "aster-mxc" },
     { name = "cloudpickle" },
-    { name = "microsandbox" },
 ]
 tracing = [
     { name = "openinference-instrumentation" },
@@ -353,6 +358,8 @@ requires-dist = [
     { name = "aster-cli", marker = "extra == 'cli'", editable = "packages/aster-cli" },
     { name = "aster-cli", extras = ["tui"], marker = "extra == 'tui'", editable = "packages/aster-cli" },
     { name = "aster-memory", marker = "extra == 'memory'", editable = "packages/aster-memory" },
+    { name = "aster-mxc", marker = "extra == 'sandbox'", editable = "packages/aster-mxc" },
+    { name = "cloudpickle", marker = "extra == 'microsandbox'", specifier = ">=3.1,<4" },
     { name = "cloudpickle", marker = "extra == 'sandbox'", specifier = ">=3.1,<4" },
     { name = "cryptography", marker = "extra == 'mcp'", specifier = ">=50.0.2" },
     { name = "fastapi", marker = "extra == 'viewer'", specifier = ">=0.100.0" },
@@ -360,7 +367,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "litellm", specifier = ">=1.112.2" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.30,<2" },
-    { name = "microsandbox", marker = "extra == 'sandbox'", specifier = "==0.7.15" },
+    { name = "microsandbox", marker = "extra == 'microsandbox'", specifier = "==0.7.15" },
     { name = "msgpack", specifier = ">=1.2.1" },
     { name = "nemo-relay", marker = "extra == 'nemo-relay'", specifier = ">=0.6,<0.7" },
     { name = "openinference-instrumentation", marker = "extra == 'tracing'", specifier = ">=0.1.42" },
@@ -378,7 +385,7 @@ requires-dist = [
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'viewer'", specifier = ">=0.20.0" },
 ]
-provides-extras = ["acp", "arc", "bench", "cli", "mcp", "memory", "nemo-relay", "sandbox", "tracing", "tui", "viewer"]
+provides-extras = ["acp", "arc", "bench", "cli", "mcp", "memory", "microsandbox", "nemo-relay", "sandbox", "tracing", "tui", "viewer"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -518,6 +525,10 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24.0" },
     { name = "pydantic", specifier = ">=2.14.2" },
 ]
+
+[[package]]
+name = "aster-mxc"
+source = { editable = "packages/aster-mxc" }
 
 [[package]]
 name = "attrs"

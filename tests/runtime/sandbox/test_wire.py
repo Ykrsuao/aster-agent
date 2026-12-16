@@ -348,7 +348,9 @@ class _Target:
 
 
 def _bare_executor() -> SandboxedExecutor:
-    ex = SandboxedExecutor(_Target(), SandboxConfig(require=False), cell_timeout=None)
+    ex = SandboxedExecutor(
+        _Target(), SandboxConfig(backend="microsandbox", require=False), cell_timeout=None
+    )
     ex._codec = wire.Codec()
     return ex
 
@@ -390,7 +392,9 @@ async def test_kernel_cpu_limit_uses_final_guest_usage(signum, cpu, exceeded):
             data=frame(CODEC.dumps({"type": "worker_exit", "signal": signum, "cpu_seconds": cpu})),
         )
 
-    ex = SandboxedExecutor(_Target(), SandboxConfig(max_cpu_seconds=1), cell_timeout=None)
+    ex = SandboxedExecutor(
+        _Target(), SandboxConfig(backend="microsandbox", max_cpu_seconds=1), cell_timeout=None
+    )
     ex._stream = events()
     ex._messages = asyncio.Queue()
     try:

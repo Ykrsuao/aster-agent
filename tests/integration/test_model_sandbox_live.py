@@ -126,6 +126,7 @@ async def _exercise(client, workspace, monkeypatch, progress):
         config=CodeActConfig(
             execution_backend="sandbox",
             sandbox=SandboxConfig(
+                backend="microsandbox",
                 workspace=str(workspace),
                 network=False,
                 require=True,

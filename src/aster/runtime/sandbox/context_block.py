@@ -18,8 +18,9 @@ def render_sandbox_block(config: SandboxConfig, *, cell_timeout: float | None, d
     The context formatter wraps this in a ``<sandbox>...</sandbox>`` envelope, so
     this returns just the inner text.
     """
+    isolation_label = "microVM" if config.backend == "microsandbox" else "OS sandbox"
     lines: list[str] = [
-        "Your code runs in a persistent Python interpreter inside an isolated microVM.",
+        f"Your code runs in a persistent Python interpreter inside an isolated {isolation_label}.",
     ]
 
     if cell_timeout:
@@ -39,22 +40,24 @@ def render_sandbox_block(config: SandboxConfig, *, cell_timeout: float | None, d
     if config.filesystem and "filesystem" not in degraded:
         from aster._platform import is_native_windows
 
-        windows = is_native_windows()
-        writable = ("/workspace" if windows else config.workspace) if config.workspace else "(none)"
+        remap_windows = config.backend == "microsandbox" and is_native_windows()
+        writable = (
+            ("/workspace" if remap_windows else config.workspace) if config.workspace else "(none)"
+        )
         rw = [
-            (f"/allowed/{i}" if windows else r.path)
+            (f"/allowed/{i}" if remap_windows else r.path)
             for i, r in enumerate(config.allow)
             if r.access == "read_write"
         ]
         ro = [
-            (f"/allowed/{i}" if windows else r.path)
+            (f"/allowed/{i}" if remap_windows else r.path)
             for i, r in enumerate(config.allow)
             if r.access == "read"
         ]
         lines.append(
             f"- Filesystem: writable path(s): {writable}"
             + (f", {', '.join(rw)}" if rw else "")
-            + ". Other guest files are read-only or inaccessible"
+            + ". Other files are read-only or inaccessible"
             + (f" (extra readable: {', '.join(ro)})" if ro else "")
             + "."
         )
@@ -67,7 +70,7 @@ def render_sandbox_block(config: SandboxConfig, *, cell_timeout: float | None, d
         lines.append(
             "- Unavailable optional limits: "
             + ", ".join(degraded)
-            + ". The microVM isolation remains active."
+            + f". The {isolation_label} isolation remains active."
         )
     lines.append(
         "- Values returned from a cell must be picklable (numbers, str, list, dict, ndarray). "

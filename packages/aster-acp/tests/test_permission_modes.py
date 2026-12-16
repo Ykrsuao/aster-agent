@@ -829,11 +829,16 @@ async def test_reconnecting_a_saved_session_starts_in_manual_mode(tmp_path, prev
 
 @pytest.mark.sandbox
 async def test_accept_edits_preserves_real_sandbox_for_separately_approved_python(tmp_path):
+    import os
+    import sys
+
+    host_pid = os.getpid()
     python = (
         "from pathlib import Path\n"
-        "import sys\n"
-        "assert sys.platform == 'linux'\n"
-        "Path('sandbox.txt').write_text('executed in the Linux guest')"
+        "import os, sys\n"
+        f"assert os.getpid() != {host_pid}\n"
+        f"assert sys.platform == {sys.platform!r}\n"
+        "Path('sandbox.txt').write_text('executed in the isolated sandbox')"
     )
     codes = ("await self.shell.write_file('host-edit.txt', 'accepted file edit')", python)
     async with _adapter(_turn(*codes), sandbox=True) as (adapter, client, _):
@@ -847,7 +852,7 @@ async def test_accept_edits_preserves_real_sandbox_for_separately_approved_pytho
         assert response.stop_reason == "end_turn"
         assert [request.raw_input for request in client.requests] == [{"code": python}]
         assert (tmp_path / "host-edit.txt").read_text() == "accepted file edit"
-        assert (tmp_path / "sandbox.txt").read_text() == "executed in the Linux guest"
+        assert (tmp_path / "sandbox.txt").read_text() == "executed in the isolated sandbox"
 
 
 @pytest.mark.parametrize("operation", ["write", "missing-read"])

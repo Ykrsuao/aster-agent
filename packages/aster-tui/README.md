@@ -78,7 +78,7 @@ conversation. Running turns keep the elapsed time and Esc stop control above
 the composer, including when the task title is long. Settings and approval
 pickers use bottom placement, numbered choices and reversed selection.
 
-Native execution is the default. To use the optional microsandbox runtime:
+Native execution is the default. To use the optional sandbox runtime (MXC by default):
 
 ```powershell
 uv run --extra tui --extra sandbox aster --model my-model --sandbox

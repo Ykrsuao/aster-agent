@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "aster-mxc"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Python bindings for Microsoft eXecution Container (MXC)"
+
+[lib]
+name = "_aster_mxc"
+crate-type = ["cdylib"]
+
+[dependencies]
+mxc-sdk = "1.2.0"
+pyo3 = { version = "0.24", features = ["abi3-py312"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }

@@ -47,7 +47,7 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
           Join-Path $env:RUNNER_TEMP $distribution >> $env:GITHUB_PATH
       - name: Sync without sandbox
-        run: uv sync --locked --all-extras --no-extra sandbox
+        run: uv sync --locked --all-extras --no-extra sandbox --no-extra microsandbox
       - name: Run the repository offline suite
         run: >-
           uv run --no-sync pytest -q
