@@ -202,13 +202,16 @@ async def test_mxc_isolates_workspace_env_and_network(tmp_path, monkeypatch):
         assert isinstance(r2.error, SandboxExecutionError)
         assert isinstance(r2.error.original_error, (PermissionError, FileNotFoundError))
 
-        # Network egress is denied by the OS sandbox.
+        # Network egress is denied by the OS sandbox (PermissionError on Windows/macOS,
+        # ENETUNREACH OSError inside Linux Bubblewrap's --unshare-net namespace).
         r3 = await ex.run_cell(
             "import socket\nsocket.create_connection(('1.1.1.1', 80), timeout=2)",
             execution_count=3,
         )
         assert isinstance(r3.error, SandboxExecutionError)
-        assert isinstance(r3.error.original_error, PermissionError)
+        assert isinstance(r3.error.original_error, OSError)
+        if sys.platform == "win32":
+            assert isinstance(r3.error.original_error, PermissionError)
     finally:
         await ex.aclose()
 
