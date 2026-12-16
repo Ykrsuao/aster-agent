@@ -168,7 +168,29 @@ class MxcExecutor(SandboxedExecutor):
         return _dedup_paths([r for r in roots if Path(r).exists()])
 
     def _interpreter_read_paths(self) -> list[str]:
-        return [str(Path(p).resolve()) for p in _interpreter_read_paths() if p and Path(p).exists()]
+        candidates: list[str] = []
+        for raw in _interpreter_read_paths():
+            if not raw or not Path(raw).exists():
+                continue
+            # Keep both unresolved and resolved paths so Bubblewrap/Seatbelt can
+            # follow symlinks (e.g., uv venvs pointing into a managed Python dir).
+            candidates.append(os.path.abspath(raw))
+            candidates.append(str(Path(raw).resolve()))
+        cur = Path(sys.executable)
+        seen_links: set[str] = set()
+        while str(cur) not in seen_links:
+            seen_links.add(str(cur))
+            if cur.parent.exists():
+                candidates.append(str(cur.parent))
+            if cur.is_symlink():
+                target = Path(os.readlink(cur))
+                cur = target if target.is_absolute() else (cur.parent / target)
+                cur = Path(os.path.normpath(str(cur)))
+            else:
+                if len(cur.parents) > 1 and cur.parents[1].exists():
+                    candidates.append(str(cur.parents[1]))
+                break
+        return candidates
 
     def _filesystem_policy(self, cwd: str) -> tuple[list[str], list[str]]:
         if not self._config.filesystem:
