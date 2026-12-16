@@ -301,7 +301,16 @@ class MxcExecutor(SandboxedExecutor):
             self._stdout_task = asyncio.create_task(self._read_stdout())
             self._stderr_task = asyncio.create_task(self._read_stderr())
 
-            await self._write_frame(self._pack_namespace(self._bootstrap()))
+            try:
+                await self._write_frame(self._pack_namespace(self._bootstrap()))
+            except OSError as exc:
+                if self._stderr_task is not None:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(self._stderr_task), timeout=1.0)
+                    except TimeoutError:
+                        pass
+                detail = self._diagnostic.strip()
+                raise SandboxUnavailable(f"{exc}: {detail}" if detail else str(exc)) from exc
             ready = await self._messages.get()
             if isinstance(ready, BaseException):
                 raise ready

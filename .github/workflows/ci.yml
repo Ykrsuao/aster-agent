@@ -162,6 +162,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           uv run --no-sync msb doctor
           uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']"
+          uv run --no-sync python -c "import aster_mxc, tempfile; d = tempfile.mkdtemp(); p = aster_mxc.spawn('echo mxc-net-off', cwd=d, readwrite_paths=[d], network=False); out = b''.join(iter(p.read_stdout, b'')); err = b''.join(iter(p.read_stderr, b'')); res = p.wait(); p.close(); print('net=False:', res, out, err); assert res['code'] == 0"
+          uv run --no-sync python -c "import aster_mxc, tempfile; d = tempfile.mkdtemp(); p = aster_mxc.spawn('echo mxc-net-on', cwd=d, readwrite_paths=[d], network=True); out = b''.join(iter(p.read_stdout, b'')); err = b''.join(iter(p.read_stderr, b'')); res = p.wait(); p.close(); print('net=True:', res, out, err); assert res['code'] == 0"
       # The executor tests use real microVMs; legacy guard-helper tests remain
       # separate checks of the compatibility utilities. No provider keys are used.
       - name: Sandbox containment tests
