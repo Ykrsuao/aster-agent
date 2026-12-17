@@ -862,16 +862,19 @@ async def test_cpu_guard_kills_spin_loop(max_cpu_seconds):
         assert idle.returned_value == sys.platform
         # The same bounded workload completes without a cap. No cell deadline,
         # and the host watchdog cannot fire before this kernel-limit assertion.
+        # Windows evaluates PerJobUserTimeLimit on the kernel's balance-set
+        # sweep (~5-8s), so spin long enough on win32 to cross a sweep.
+        spin_s = 8 if sys.platform == "win32" else 3
         res = await asyncio.wait_for(
             _run(
                 ex,
-                "started = time.process_time()\n"
-                "while time.process_time() - started < 3:\n"
-                "    for _ in range(100_000):\n"
-                "        pass\n42",
+                f"started = time.process_time()\n"
+                f"while time.process_time() - started < {spin_s}:\n"
+                f"    for _ in range(100_000):\n"
+                f"        pass\n42",
                 2,
             ),
-            timeout=15,
+            timeout=25 if sys.platform == "win32" else 15,
         )
         if max_cpu_seconds:
             assert isinstance(res.error, CellTimeoutError), res.error
