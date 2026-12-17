@@ -536,16 +536,10 @@ jobs:
         include:
           - label: linux-x86_64
             os: ubuntu-latest
-            sdist: "true"
-            args: "--compatibility manylinux_2_28 --auditwheel repair"
           - label: macos-arm64
             os: macos-15
-            sdist: "false"
-            args: ""
           - label: windows-x64
             os: windows-latest
-            sdist: "false"
-            args: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -587,21 +581,10 @@ jobs:
       - name: Build aster-mxc release wheel
         if: runner.os != 'Linux'
         shell: bash
-        env:
-          BUILD_SDIST: ${{ matrix.sdist }}
-          MATURIN_ARGS: ${{ matrix.args }}
         run: |
           set -euo pipefail
           rm -rf dist-mxc
-          extra_args=()
-          if [ "$BUILD_SDIST" = "true" ]; then
-            extra_args+=(--sdist)
-          fi
-          if [ -n "$MATURIN_ARGS" ]; then
-            # shellcheck disable=SC2206
-            extra_args+=($MATURIN_ARGS)
-          fi
-          uv run --no-project python scripts/build_mxc_dist.py --out-dir dist-mxc "${extra_args[@]}"
+          uv run --no-project python scripts/build_mxc_dist.py --out-dir dist-mxc
           ls -la dist-mxc
       - name: Smoke-test aster-mxc wheel outside the checkout
         shell: bash

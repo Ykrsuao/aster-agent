@@ -36,7 +36,20 @@ def derive_git_version(root: Path = ROOT) -> str:
             stderr=subprocess.DEVNULL,
         ).strip()
     except (OSError, subprocess.CalledProcessError):
-        return FALLBACK_VERSION
+        # Match dunamai/uv-dynamic-versioning when a fork has no vX.Y.Z tags yet:
+        # 0.0.0 bumped to 0.0.1.dev<commit-count>.
+        try:
+            count = int(
+                subprocess.check_output(
+                    ["git", "rev-list", "--count", "HEAD"],
+                    cwd=root,
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+            )
+            return f"0.0.1.dev{count}" if count > 0 else FALLBACK_VERSION
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            return FALLBACK_VERSION
     match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)-(\d+)-g[0-9a-f]+", described)
     if not match:
         return FALLBACK_VERSION

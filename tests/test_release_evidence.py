@@ -837,6 +837,14 @@ def test_build_mxc_dist_derives_git_version_and_stages_clean_pyproject(tmp_path,
     monkeypatch.setattr(module.subprocess, "check_output", lambda *a, **kw: "v0.0.12-7-gabcdef1\n")
     assert module.derive_git_version(ROOT) == "0.0.13.dev7"
 
+    def untagged(cmd, *a, **kw):
+        if cmd[:2] == ["git", "describe"]:
+            raise module.subprocess.CalledProcessError(128, cmd)
+        return "1165\n"
+
+    monkeypatch.setattr(module.subprocess, "check_output", untagged)
+    assert module.derive_git_version(ROOT) == "0.0.1.dev1165"
+
     staged = module.stage_package(ROOT / "packages/aster-mxc", tmp_path / "staged", "1.2.3")
     pyproject = (staged / "pyproject.toml").read_text(encoding="utf-8")
     assert 'version = "1.2.3"' in pyproject
