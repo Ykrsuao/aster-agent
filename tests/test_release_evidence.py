@@ -275,6 +275,14 @@ def evidence(gate):
         normalized = name.replace("-", "_")
         files[f"dist/{normalized}-1.2.3-py3-none-any.whl"] = wheel(name, "1.2.3")
         files[f"dist/{normalized}-1.2.3.tar.gz"] = sdist(name, "1.2.3")
+    for name in gate.NATIVE_PACKAGES:
+        normalized = name.replace("-", "_")
+        files[f"dist/{normalized}-1.2.3-cp312-abi3-manylinux_2_28_x86_64.whl"] = wheel(
+            name, "1.2.3"
+        )
+        files[f"dist/{normalized}-1.2.3-cp312-abi3-macosx_11_0_arm64.whl"] = wheel(name, "1.2.3")
+        files[f"dist/{normalized}-1.2.3-cp312-abi3-win_amd64.whl"] = wheel(name, "1.2.3")
+        files[f"dist/{normalized}-1.2.3.tar.gz"] = sdist(name, "1.2.3")
     manifest = {
         "schema_version": 1,
         "repository": "owner/aster",
@@ -747,13 +755,24 @@ def test_workflows_require_candidate_evidence_without_breaking_ordinary_ci(gate)
             == "github.event_name == 'workflow_dispatch' && inputs.release_candidate"
         )
     needed = set(ci["jobs"]["release-candidate"]["needs"]) | {"release-candidate"}
-    names = {ci["jobs"][job].get("name", job) for job in needed}
+    names = set()
+    for job in needed:
+        spec = ci["jobs"][job]
+        label = spec.get("name", job)
+        matrix = spec.get("strategy", {}).get("matrix", {}).get("include")
+        if matrix and "${{ matrix.label }}" in label:
+            names.update(label.replace("${{ matrix.label }}", entry["label"]) for entry in matrix)
+        else:
+            names.add(label)
     assert names == gate.REQUIRED_JOBS
     candidate_steps = ci["jobs"]["release-candidate"]["steps"]
     smoke = next(step for step in candidate_steps if step.get("name", "").startswith("Smoke-test"))
     seal = next(step for step in candidate_steps if step.get("id") == "seal")
     assert candidate_steps.index(smoke) < candidate_steps.index(seal)
-    assert 'uv pip install "$RELEASE_DIR"/dist/*.whl' in smoke["run"]
+    assert (
+        'uv pip install "$RELEASE_DIR"/dist/*-py3-none-any.whl "$RELEASE_DIR"/dist/aster_mxc-*-manylinux*_x86_64.whl'
+        in smoke["run"]
+    )
     assert 'cd "$RUNNER_TEMP"' in smoke["run"]
     assert "push" not in publish["on"]
     assert publish["on"]["release"]["types"] == ["published"]
@@ -769,6 +788,9 @@ def test_workflows_require_candidate_evidence_without_breaking_ordinary_ci(gate)
     assert "terminal/*" in attach["run"]
     for job in ("publish-testpypi", "publish-pypi"):
         assert publish["jobs"][job]["needs"] == "verify-candidate"
+        assert set(publish["jobs"][job]["strategy"]["matrix"]["package"]) == (
+            gate.PACKAGES | gate.NATIVE_PACKAGES
+        )
     controller = publish["jobs"]["verify-candidate"]["steps"][0]
     assert controller["with"]["ref"] == "${{ github.event.repository.default_branch }}"
     commands = "\n".join(
@@ -776,3 +798,55 @@ def test_workflows_require_candidate_evidence_without_breaking_ordinary_ci(gate)
     )
     assert "uv build" not in commands and "make_release.py" not in commands
     assert "check_release_evidence.py fetch" in commands
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing-mxc-platform",
+        "unsupported-linux-tag",
+        "duplicate-mxc-platform",
+        "missing-mxc-sdist",
+    ],
+)
+def test_native_mxc_distributions_require_all_supported_platforms_and_sdist(gate, evidence, case):
+    if case == "missing-mxc-platform":
+        del evidence.files["dist/aster_mxc-1.2.3-cp312-abi3-win_amd64.whl"]
+    elif case == "unsupported-linux-tag":
+        data = evidence.files.pop("dist/aster_mxc-1.2.3-cp312-abi3-manylinux_2_28_x86_64.whl")
+        evidence.files["dist/aster_mxc-1.2.3-cp312-abi3-linux_x86_64.whl"] = data
+    elif case == "duplicate-mxc-platform":
+        evidence.files["dist/aster_mxc-1.2.3-cp312-abi3-manylinux_2_17_x86_64.whl"] = wheel(
+            "aster-mxc", "1.2.3"
+        )
+    else:
+        del evidence.files["dist/aster_mxc-1.2.3.tar.gz"]
+    with pytest.raises(gate.EvidenceError):
+        gate.check_payload(evidence.files, SHA, TAG, evidence.manifest["sources"]["baseline"])
+
+
+def test_build_mxc_dist_derives_git_version_and_stages_clean_pyproject(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "_build_mxc_dist", ROOT / "scripts/build_mxc_dist.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    monkeypatch.setattr(module.subprocess, "check_output", lambda *a, **kw: "v0.0.12-0-gabcdef1\n")
+    assert module.derive_git_version(ROOT) == "0.0.12"
+    monkeypatch.setattr(module.subprocess, "check_output", lambda *a, **kw: "v0.0.12-7-gabcdef1\n")
+    assert module.derive_git_version(ROOT) == "0.0.13.dev7"
+
+    def untagged(cmd, *a, **kw):
+        if cmd[:2] == ["git", "describe"]:
+            raise module.subprocess.CalledProcessError(128, cmd)
+        return "1165\n"
+
+    monkeypatch.setattr(module.subprocess, "check_output", untagged)
+    assert module.derive_git_version(ROOT) == "0.0.1.dev1165"
+
+    staged = module.stage_package(ROOT / "packages/aster-mxc", tmp_path / "staged", "1.2.3")
+    pyproject = (staged / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "1.2.3"' in pyproject
+    assert 'dynamic = ["version"]' not in pyproject
+    assert not (staged / "target").exists()

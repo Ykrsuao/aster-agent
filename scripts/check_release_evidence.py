@@ -25,7 +25,11 @@ from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
+# Pure-Python workspace packages; each ships one wheel + one sdist (and fills the Windows terminal bundle).
 PACKAGES = {"aster", "aster-cli", "aster-acp", "aster-memory", "aster-bench"}
+# Native Rust/PyO3 extension packages: one sdist plus one abi3 wheel per supported platform.
+NATIVE_PACKAGES = {"aster-mxc"}
+MXC_WHEEL_PLATFORMS = {"linux_x86_64", "macosx_arm64", "win_amd64"}
 CI_WORKFLOW = ".github/workflows/ci.yml"
 # Only the manual real-model producer can satisfy this provenance contract;
 # neither a manual JSON upload nor ordinary CI can substitute.
@@ -37,8 +41,13 @@ REQUIRED_JOBS = {
     "test",
     "Linux native terminal",
     "Linux sandbox",
+    "macOS MXC sandbox",
+    "Windows MXC sandbox",
     "python-313-error-compat",
     "build",
+    "build-mxc (linux-x86_64)",
+    "build-mxc (macos-arm64)",
+    "build-mxc (windows-x64)",
     "frontend-build",
     "rust-dependency-audit",
     "secret-scan",
@@ -389,8 +398,26 @@ def bundle_evidence(data: bytes, sha: str, version: str) -> dict:
     }
 
 
+def _mxc_wheel_platform(tags: frozenset) -> str | None:
+    """Classify a PyPI-compatible ``aster-mxc`` abi3 wheel platform tag."""
+    if not tags:
+        return None
+    if not all(tag.interpreter == "cp312" and tag.abi == "abi3" for tag in tags):
+        return None
+    platforms = {tag.platform for tag in tags}
+    if any(p.startswith("manylinux") and p.endswith("_x86_64") for p in platforms):
+        return "linux_x86_64"
+    if any(p.startswith("macosx_") and p.endswith("_arm64") for p in platforms):
+        return "macosx_arm64"
+    if platforms == {"win_amd64"}:
+        return "win_amd64"
+    return None
+
+
 def check_distributions(files: dict[str, bytes], version: str) -> None:
     found = set()
+    mxc_platforms = set()
+    all_packages = PACKAGES | NATIVE_PACKAGES
     for path, data in files.items():
         if not path.startswith("dist/"):
             continue
@@ -398,11 +425,12 @@ def check_distributions(files: dict[str, bytes], version: str) -> None:
         require("/" not in filename, "Nested distribution file")
         try:
             if filename.endswith(".whl"):
-                name, actual_version, _, _ = parse_wheel_filename(filename)
+                name, actual_version, _, tags = parse_wheel_filename(filename)
                 kind = "wheel"
                 wheel_metadata(data, str(name), version)
             else:
                 name, actual_version = parse_sdist_filename(filename)
+                tags = frozenset()
                 kind = "sdist"
                 with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                     metadata = [
@@ -420,12 +448,23 @@ def check_distributions(files: dict[str, bytes], version: str) -> None:
                     )
         except (ValueError, tarfile.TarError) as exc:
             raise EvidenceError("Invalid Python distribution") from exc
-        require(name in PACKAGES and str(actual_version) == version, "Wrong distribution version")
+        require(
+            name in all_packages and str(actual_version) == version, "Wrong distribution version"
+        )
+        if name in NATIVE_PACKAGES and kind == "wheel":
+            platform = _mxc_wheel_platform(tags)
+            require(platform is not None, f"Unsupported native wheel tag: {filename}")
+            require((name, platform) not in mxc_platforms, "Duplicate native wheel platform")
+            mxc_platforms.add((name, platform))
+            continue
         require((name, kind) not in found, "Duplicate distribution")
         found.add((name, kind))
+    expected_pure = {(name, kind) for name in PACKAGES for kind in ("wheel", "sdist")}
+    expected_native_sdist = {(name, "sdist") for name in NATIVE_PACKAGES}
     require(
-        found == {(name, kind) for name in PACKAGES for kind in ("wheel", "sdist")},
-        "Expected five wheels and five source distributions",
+        found == expected_pure | expected_native_sdist
+        and mxc_platforms == {(name, p) for name in NATIVE_PACKAGES for p in MXC_WHEEL_PLATFORMS},
+        "Expected five pure wheels, native aster-mxc wheels (Linux/macOS/Windows), and six source distributions",
     )
 
 

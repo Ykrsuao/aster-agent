@@ -528,6 +528,85 @@ jobs:
           path: dist/
           retention-days: 7
 
+  build-mxc:
+    name: build-mxc (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+          - label: macos-arm64
+            os: macos-15
+          - label: windows-x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # tags needed to align aster-mxc version with the repo tag
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install Rust
+        if: runner.os != 'Linux'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build aster-mxc release wheel (Linux manylinux_2_28 container)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist-mxc
+          mkdir -p dist-mxc
+          # Build inside PyPA's official manylinux_2_28 image (AlmaLinux 8, glibc 2.28)
+          # so the wheel only references <= GLIBC_2.28 symbols and bundles libssl/libcrypto via auditwheel.
+          docker run --rm \
+            -v "$PWD:/io" \
+            -w /io \
+            quay.io/pypa/manylinux_2_28_x86_64 \
+            bash -euo pipefail -c '
+              git config --global --add safe.directory /io
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+              export PATH="$HOME/.cargo/bin:/opt/python/cp312-cp312/bin:$PATH"
+              dnf install -y openssl-devel pkgconf-pkg-config >/dev/null
+              python3 -m pip install --no-cache-dir "maturin>=1.7,<2.0"
+              python3 scripts/build_mxc_dist.py --out-dir dist-mxc --sdist --compatibility manylinux_2_28 --auditwheel repair
+            '
+          ls -la dist-mxc
+      - name: Build aster-mxc release wheel
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist-mxc
+          uv run --no-project python scripts/build_mxc_dist.py --out-dir dist-mxc
+          ls -la dist-mxc
+      - name: Smoke-test aster-mxc wheel outside the checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv venv "$RUNNER_TEMP/mxc-smoke" --python 3.12
+          VIRTUAL_ENV="$RUNNER_TEMP/mxc-smoke" uv pip install dist-mxc/*.whl
+          if [ -x "$RUNNER_TEMP/mxc-smoke/Scripts/python.exe" ]; then
+            PY="$RUNNER_TEMP/mxc-smoke/Scripts/python.exe"
+          else
+            PY="$RUNNER_TEMP/mxc-smoke/bin/python"
+          fi
+          cd "$RUNNER_TEMP"
+          "$PY" -I -c "import aster_mxc, importlib.metadata; info = aster_mxc.platform_support(); print(importlib.metadata.version('aster-mxc'), info)"
+      - name: Upload aster-mxc wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-mxc-${{ matrix.label }}
+          path: dist-mxc/
+          if-no-files-found: error
+          retention-days: 7
+
   # Proves the committed viewer bundle is exactly what building the committed
   # source produces. dist/ is 424 KB of minified JS that no reviewer can read,
   # so without this the bundle is an unreviewable trust input that any
@@ -911,7 +990,7 @@ jobs:
 
   release-candidate:
     if: github.event_name == 'workflow_dispatch' && inputs.release_candidate
-    needs: [lint, test, linux-terminal, sandbox, python-313-error-compat, build, frontend-build, rust-dependency-audit, secret-scan, windows-core-smoke, release-upgrade]
+    needs: [lint, test, linux-terminal, sandbox, macos-sandbox, windows-mxc-sandbox, python-313-error-compat, build, build-mxc, frontend-build, rust-dependency-audit, secret-scan, windows-core-smoke, release-upgrade]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -936,6 +1015,11 @@ jobs:
           path: ${{ runner.temp }}/release-candidate/dist/
       - uses: actions/download-artifact@v4
         with:
+          pattern: dist-mxc-*
+          path: ${{ runner.temp }}/release-candidate/dist/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
           name: aster-terminal-windows
           path: ${{ runner.temp }}/release-candidate/terminal/
       - uses: actions/download-artifact@v4
@@ -947,7 +1031,7 @@ jobs:
           RELEASE_DIR: ${{ runner.temp }}/release-candidate
         run: |
           uv venv "$RUNNER_TEMP/release-python" --python 3.12
-          VIRTUAL_ENV="$RUNNER_TEMP/release-python" uv pip install "$RELEASE_DIR"/dist/*.whl
+          VIRTUAL_ENV="$RUNNER_TEMP/release-python" uv pip install "$RELEASE_DIR"/dist/*-py3-none-any.whl "$RELEASE_DIR"/dist/aster_mxc-*-manylinux*_x86_64.whl
           CANDIDATE_PYTHON="$RUNNER_TEMP/release-python/bin/python"
           cd "$RUNNER_TEMP"
           "$CANDIDATE_PYTHON" -I - <<'PY'
@@ -958,7 +1042,7 @@ jobs:
 
           prefix = pathlib.Path(sys.prefix).resolve()
           versions = set()
-          for name in ("aster", "aster-cli", "aster-acp", "aster-memory", "aster-bench"):
+          for name in ("aster", "aster-cli", "aster-acp", "aster-memory", "aster-bench", "aster-mxc"):
               module = importlib.import_module(name.replace("-", "_"))
               assert pathlib.Path(module.__file__).resolve().is_relative_to(prefix), name
               versions.add(importlib.metadata.version(name))

@@ -1,8 +1,12 @@
 # Releasing Aster
 
-`aster`, `aster-cli`, `aster-acp`, `aster-memory`, and `aster-bench` are built from
-one commit. Versions come from Git tags: `vX.Y.Z` produces `X.Y.Z`; commits between
-tags produce development versions.
+`aster`, `aster-cli`, `aster-acp`, `aster-memory`, `aster-bench`, and the native
+`aster-mxc` extension are built from one commit. Versions come from Git tags:
+`vX.Y.Z` produces `X.Y.Z`; commits between tags produce development versions.
+`aster-mxc` is built per target platform (`linux-x86_64` manylinux, `macos-arm64`,
+`windows-x64`) via `scripts/build_mxc_dist.py` (`maturin --release --locked`) and
+published alongside the five pure-Python packages so `aster[sandbox]` resolves
+from PyPI without compiling Rust.
 
 ## Build and check locally
 
