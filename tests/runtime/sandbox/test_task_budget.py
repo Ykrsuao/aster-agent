@@ -50,7 +50,7 @@ async def executor(tmp_path):
     agent._owner = TaskBudget(TaskBudgetLimits(calls=1))
     result = SandboxedExecutor(
         agent,
-        SandboxConfig(workspace=str(tmp_path)),
+        SandboxConfig(backend="microsandbox", workspace=str(tmp_path)),
         cell_timeout=1,
     )
     result._guest_allow = []

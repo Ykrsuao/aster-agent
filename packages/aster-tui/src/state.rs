@@ -1168,7 +1168,11 @@ impl State {
             ],
             Some(Overlay::Sandbox) => [
                 ("native", "Native", "Run Python on the host"),
-                ("sandbox", "Python sandbox", "Run Python cells in a microVM"),
+                (
+                    "sandbox",
+                    "Python sandbox",
+                    "Run Python cells in an isolated sandbox",
+                ),
             ]
             .into_iter()
             .filter(|(backend, _, _)| {

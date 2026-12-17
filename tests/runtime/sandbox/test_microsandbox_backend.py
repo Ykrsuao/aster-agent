@@ -45,7 +45,9 @@ class GuestResult(BaseModel):
 
 async def test_real_vm_keeps_namespace_and_brokers_state(tmp_path):
     service = Service()
-    executor = SandboxedExecutor(service, SandboxConfig(workspace=str(tmp_path)), cell_timeout=15)
+    executor = SandboxedExecutor(
+        service, SandboxConfig(backend="microsandbox", workspace=str(tmp_path)), cell_timeout=15
+    )
     try:
         first = await executor.run_cell("values = [1, 2, 3]\ndef bump(v):\n    return v + 1")
         assert first.error is None, first.error
@@ -75,7 +77,7 @@ async def test_parallel_real_vms_keep_state_and_workspaces_isolated(tmp_path):
         executors.append(
             SandboxedExecutor(
                 service,
-                SandboxConfig(workspace=str(workspace)),
+                SandboxConfig(backend="microsandbox", workspace=str(workspace)),
                 cell_timeout=15,
                 framework_builtins={
                     "worker_id": index,
@@ -146,7 +148,7 @@ async def test_real_vm_does_not_inherit_or_mutate_host_environment(tmp_path, mon
     monkeypatch.setenv(variable, "synthetic-host-secret")
     executor = SandboxedExecutor(
         Service(),
-        SandboxConfig(workspace=str(tmp_path)),
+        SandboxConfig(backend="microsandbox", workspace=str(tmp_path)),
         cell_timeout=15,
         framework_builtins={"variable": variable},
     )
@@ -191,7 +193,8 @@ async def test_real_codeact_returns_guest_result(tmp_path, strategy_type):
         @strategy(
             strategy_type(
                 config=CodeActConfig(
-                    execution_backend="sandbox", sandbox=SandboxConfig(workspace=str(tmp_path))
+                    execution_backend="sandbox",
+                    sandbox=SandboxConfig(backend="microsandbox", workspace=str(tmp_path)),
                 )
             )
         )
@@ -221,7 +224,9 @@ async def test_real_codeact_returns_guest_result(tmp_path, strategy_type):
 
 
 async def test_framework_source_mount_remains_read_only(tmp_path):
-    executor = SandboxedExecutor(Service(), SandboxConfig(workspace=str(tmp_path)), cell_timeout=15)
+    executor = SandboxedExecutor(
+        Service(), SandboxConfig(backend="microsandbox", workspace=str(tmp_path)), cell_timeout=15
+    )
     try:
         code = (
             "import errno\nimport os\nimport aster.agentdoc.registry as registry\n"
@@ -247,7 +252,9 @@ def test_framework_read_grants_respect_system_paths_opt_out(tmp_path):
     import microsandbox as sdk
 
     executor = SandboxedExecutor(
-        Service(), SandboxConfig(workspace=str(tmp_path), system_paths=False), cell_timeout=15
+        Service(),
+        SandboxConfig(backend="microsandbox", workspace=str(tmp_path), system_paths=False),
+        cell_timeout=15,
     )
     try:
         executor._mounts(sdk)
@@ -302,7 +309,9 @@ async def test_guest_file_and_network_limits(tmp_path, nested_grant):
     parent_mode = secret.parent.stat().st_mode
     executor = SandboxedExecutor(
         Service(),
-        SandboxConfig(workspace=str(workspace), allow=(FileRule(path=str(secret)),)),
+        SandboxConfig(
+            backend="microsandbox", workspace=str(workspace), allow=(FileRule(path=str(secret)),)
+        ),
         cell_timeout=15,
         framework_builtins={"allowed_file": secret},
     )
@@ -328,7 +337,9 @@ async def test_timeout_restarts_empty_and_close_wakes_unbounded_cell(tmp_path):
     from aster.runtime.sandbox.errors import CellTimeoutError, WorkerDiedError
 
     executor = SandboxedExecutor(
-        Service(), SandboxConfig(workspace=str(tmp_path), timeout_grace_s=0), cell_timeout=0.3
+        Service(),
+        SandboxConfig(backend="microsandbox", workspace=str(tmp_path), timeout_grace_s=0),
+        cell_timeout=0.3,
     )
     try:
         assert (await executor.run_cell("remembered = 9")).error is None
@@ -339,7 +350,9 @@ async def test_timeout_restarts_empty_and_close_wakes_unbounded_cell(tmp_path):
         assert fresh.stdout.strip() == "fresh"
         await executor.aclose()
         executor = SandboxedExecutor(
-            Service(), SandboxConfig(workspace=str(tmp_path)), cell_timeout=None
+            Service(),
+            SandboxConfig(backend="microsandbox", workspace=str(tmp_path)),
+            cell_timeout=None,
         )
         assert (await executor.run_cell("1")).error is None
         pending = asyncio.create_task(executor.run_cell("while True:\n    pass"))
@@ -359,7 +372,7 @@ async def test_output_capture_is_bounded(tmp_path):
     capture = TruncationConfig(capture=CaptureConfig(max_stdout=64, max_stderr=32))
     executor = SandboxedExecutor(
         Service(),
-        SandboxConfig(workspace=str(tmp_path)),
+        SandboxConfig(backend="microsandbox", workspace=str(tmp_path)),
         cell_timeout=15,
         truncation_config=capture,
     )
@@ -379,7 +392,9 @@ async def test_cpu_and_memory_limits(tmp_path):
     cpu = SandboxedExecutor(
         Service(),
         # Let the kernel limit fire before the host watchdog can observe usage.
-        SandboxConfig(workspace=str(tmp_path), max_cpu_seconds=1, rss_poll_s=60),
+        SandboxConfig(
+            backend="microsandbox", workspace=str(tmp_path), max_cpu_seconds=1, rss_poll_s=60
+        ),
         cell_timeout=None,
     )
     try:
@@ -388,7 +403,9 @@ async def test_cpu_and_memory_limits(tmp_path):
     finally:
         await cpu.aclose()
     memory = SandboxedExecutor(
-        Service(), SandboxConfig(workspace=str(tmp_path), max_memory_mb=32), cell_timeout=10
+        Service(),
+        SandboxConfig(backend="microsandbox", workspace=str(tmp_path), max_memory_mb=32),
+        cell_timeout=10,
     )
     try:
         result = await memory.run_cell("data = bytearray(128 * 1024 * 1024)")
@@ -415,7 +432,7 @@ async def test_local_parent_module_and_imported_numpy_function(tmp_path):
 
     executor = SandboxedExecutor(
         Child(),
-        SandboxConfig(workspace=str(tmp_path)),
+        SandboxConfig(backend="microsandbox", workspace=str(tmp_path)),
         cell_timeout=15,
         framework_builtins={"array": array},
     )

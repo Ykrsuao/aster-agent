@@ -56,7 +56,9 @@ class _GatedVM(_SlowVM):
 
 @pytest.mark.asyncio
 async def test_async_teardown_does_not_block_the_event_loop():
-    ex = SandboxedExecutor(_Agent(), SandboxConfig(require=False), cell_timeout=10.0)
+    ex = SandboxedExecutor(
+        _Agent(), SandboxConfig(backend="microsandbox", require=False), cell_timeout=10.0
+    )
     vm = _GatedVM()
     ex._vm = vm
     closing = asyncio.create_task(ex.aclose())
@@ -76,7 +78,9 @@ async def test_async_teardown_does_not_block_the_event_loop():
 
 def test_close_sync_waits_for_vm_cleanup_without_a_running_loop():
     """The synchronous public entry point completes the asynchronous cleanup."""
-    ex = SandboxedExecutor(_Agent(), SandboxConfig(require=False), cell_timeout=10.0)
+    ex = SandboxedExecutor(
+        _Agent(), SandboxConfig(backend="microsandbox", require=False), cell_timeout=10.0
+    )
     vm = _SlowVM()
     ex._vm = vm
     ex.close_sync()
@@ -92,7 +96,7 @@ async def test_failed_destroy_can_be_retried():
                 raise TimeoutError("temporary runtime failure")
             self.destroyed = True
 
-    ex = SandboxedExecutor(_Agent(), SandboxConfig(), cell_timeout=10)
+    ex = SandboxedExecutor(_Agent(), SandboxConfig(backend="microsandbox"), cell_timeout=10)
     vm = FlakyVM()
     ex._vm = vm
     with pytest.raises(TimeoutError):
@@ -104,7 +108,7 @@ async def test_failed_destroy_can_be_retried():
 
 
 async def test_cancelled_close_shares_inflight_cleanup_with_next_close():
-    ex = SandboxedExecutor(_Agent(), SandboxConfig(), cell_timeout=10)
+    ex = SandboxedExecutor(_Agent(), SandboxConfig(backend="microsandbox"), cell_timeout=10)
     vm = _SlowVM()
     ex._vm = vm
     closing = asyncio.create_task(ex.aclose())
@@ -115,3 +119,38 @@ async def test_cancelled_close_shares_inflight_cleanup_with_next_close():
         await closing
     await ex.aclose()
     assert vm.destroyed and vm.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_mxc_teardown_does_not_block_the_event_loop():
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _GatedMxcProc:
+        def __init__(self) -> None:
+            self.closed = False
+            self.calls = 0
+
+        def close(self) -> None:
+            self.calls += 1
+            entered.set()
+            assert release.wait(timeout=10)
+            self.closed = True
+
+    ex = SandboxedExecutor(_Agent(), SandboxConfig(backend="mxc", require=False), cell_timeout=10.0)
+    proc = _GatedMxcProc()
+    ex._proc = proc
+    closing = asyncio.create_task(ex.aclose())
+    try:
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        assert not proc.closed, "MXC close blocked the event loop"
+        assert not closing.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(closing, timeout=10)
+
+    assert proc.calls == 1 and proc.closed
+    assert ex._proc is None and ex._closed

@@ -95,7 +95,10 @@ def _turn(*codes: str, label: str) -> list[LLMResponse]:
 async def _sandbox_session(workspace, responses, *, config=None):
     llm = FakeLLMClient(responses, strict_exhaustion=True)
     adapter = CodingACPAdapter(
-        lambda: llm, model="alpha", sandbox=True, sandbox_config=config or SandboxConfig()
+        lambda: llm,
+        model="alpha",
+        sandbox=True,
+        sandbox_config=config or SandboxConfig(backend="microsandbox"),
     )
     client = _Client()
     adapter.on_connect(client)
@@ -135,7 +138,9 @@ async def test_accept_edits_uses_the_same_guest_paths_as_manual(
     allowed.mkdir()
     guest_workspace = "/workspace" if sys.platform == "win32" else workspace.as_posix()
     guest_allowed = "/allowed/0" if sys.platform == "win32" else allowed.as_posix()
-    config = SandboxConfig(allow=(FileRule(path=str(allowed), access="read_write"),))
+    config = SandboxConfig(
+        backend="microsandbox", allow=(FileRule(path=str(allowed), access="read_write"),)
+    )
     guest_path, host_path = {
         "workspace": (guest_workspace + "/shared.txt", workspace / "shared.txt"),
         "allowed": (guest_allowed + "/shared.txt", allowed / "shared.txt"),

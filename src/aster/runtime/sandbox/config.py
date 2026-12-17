@@ -2,19 +2,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """Configuration surface for the sandboxed cell-execution backend.
 
-``SandboxConfig`` declares *intent* — which guardrails to enforce and how. The
-adapter maps authorized host paths into the microVM. The guest applies
-read-only bind mounts, a filesystem jail, network restrictions and resource
-limits before any cell runs. No host process is forked.
+``SandboxConfig`` declares *intent* — which guardrails to enforce and how.
+Two backends are supported via ``SandboxConfig.backend``:
 
-Every guardrail is independently configurable and each maps to an irrevocable
-guest mechanism (see ``guest_policy.py``):
+* ``"mxc"`` (default): OS-native process sandbox via Microsoft eXecution
+  Container (Windows ProcessContainer, Linux Bubblewrap, macOS Seatbelt).
+  Runs the host's Python directly with kernel-enforced filesystem and network
+  policies plus process resource limits.
+* ``"microsandbox"`` (optional): hardware-virtualized Linux microVM via
+  Microsandbox. Maps authorized host paths into the Linux guest and applies
+  guest filesystem/network/rlimit containment.
+
+Every guardrail is independently configurable:
 
 * timeout  -> parent hard-kill (reuses ``CodeActConfig.cell_timeout``)
-* memory   -> ``RLIMIT_AS``          (``max_memory_mb``)
-* cpu      -> ``RLIMIT_CPU``         (``max_cpu_seconds``)
-* files    -> guest mount rules      (``filesystem``/``workspace``/``allow``)
-* network  -> seccomp ``socket()``   (``network``)
+* memory   -> Windows Job Object / Linux ``RLIMIT_AS`` (``max_memory_mb``)
+* cpu      -> Windows Job Object / Linux ``RLIMIT_CPU`` (``max_cpu_seconds``)
+* files    -> MXC filesystem policy / guest mount jail (``filesystem``/``workspace``/``allow``)
+* network  -> MXC network policy / guest seccomp (``network``)
 """
 
 from __future__ import annotations
@@ -103,14 +108,22 @@ class SandboxConfig(BaseModel):
     )
 
     # --- process / lifecycle ----------------------------------------------
-    # Keep the old spelling readable in saved configurations. Execution always
-    # uses microsandbox; this field never selects a multiprocessing backend.
+    backend: Literal["mxc", "microsandbox"] = Field(
+        default="mxc",
+        description=(
+            "Sandbox isolation backend: 'mxc' (OS-native process sandbox, default) or "
+            "'microsandbox' (Linux microVM)."
+        ),
+    )
+    # Keep the old spelling readable in saved configurations. Execution backend
+    # is selected by ``backend``; this field never selects a multiprocessing fork worker.
     start_method: Literal["microsandbox", "fork"] = Field(
         default="microsandbox",
-        description="Microsandbox execution; fork is accepted only as a legacy configuration value.",
+        description="Legacy configuration field retained for saved-config compatibility.",
     )
     image: str | None = Field(
-        default=None, description="Guest OCI image; defaults to the host's exact Python version."
+        default=None,
+        description="Guest OCI image for microsandbox; defaults to the host's exact Python version.",
     )
     vm_memory_mb: int = Field(
         default=1024,
@@ -201,11 +214,23 @@ def _interpreter_read_paths() -> list[str]:
     import site
     import sys
     import sysconfig
+    from pathlib import Path
 
-    paths: list[str] = [sys.prefix, sys.base_prefix, sys.exec_prefix]
+    paths: list[str] = [
+        sys.prefix,
+        sys.base_prefix,
+        sys.exec_prefix,
+        sys.base_exec_prefix,
+        str(Path(sys.executable).resolve().parent),
+    ]
+    base_exe = getattr(sys, "_base_executable", None)
+    if base_exe:
+        paths.append(str(Path(base_exe).resolve().parent))
     for key in ("stdlib", "platstdlib", "purelib", "platlib"):
         try:
-            paths.append(sysconfig.get_path(key))
+            path = sysconfig.get_path(key)
+            if path:
+                paths.append(path)
         except (KeyError, OSError):
             pass
     try:
@@ -213,7 +238,9 @@ def _interpreter_read_paths() -> list[str]:
     except Exception:
         pass
     try:
-        paths.append(site.getusersitepackages())
+        user_site = site.getusersitepackages()
+        if user_site:
+            paths.append(user_site)
     except Exception:
         pass
     return [p for p in paths if p]

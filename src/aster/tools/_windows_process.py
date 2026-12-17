@@ -4,10 +4,8 @@
 
 from __future__ import annotations
 
-import ctypes
 import shutil
 import sys
-from ctypes import wintypes
 
 
 def powershell_executable() -> str:
@@ -25,6 +23,9 @@ class WindowsJob:
         self._handle = None
         if sys.platform != "win32":
             raise NotImplementedError("Windows Job Objects require native Windows.")
+        import ctypes
+        from ctypes import wintypes
+
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel.CreateJobObjectW.restype = wintypes.HANDLE
@@ -87,6 +88,8 @@ class WindowsJob:
     def keep_alive(self, keep: bool) -> None:
         if sys.platform != "win32":
             raise NotImplementedError("Windows Job Objects require native Windows.")
+        import ctypes
+
         limits = self._limits_type()
         limits.basic.flags = 0 if keep else 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         if not self._kernel.SetInformationJobObject(
@@ -97,6 +100,8 @@ class WindowsJob:
     def terminate(self, code: int = 1) -> None:
         if sys.platform != "win32":
             raise NotImplementedError("Windows Job Objects require native Windows.")
+        import ctypes
+
         if self._handle and not self._kernel.TerminateJobObject(self._handle, code):
             raise ctypes.WinError(ctypes.get_last_error())
 

@@ -17,13 +17,19 @@ unavailable and the executor fails closed (see ``capabilities.py``).
 
 from __future__ import annotations
 
-import ctypes
 import os
 import platform
 import socket
 import stat
 import struct
+import sys
 from dataclasses import dataclass
+from typing import Any
+
+if sys.platform != "win32":
+    import ctypes
+else:
+    ctypes: Any = None
 
 from aster.runtime.sandbox.config import LandlockRule, ResolvedSpec
 
@@ -92,27 +98,29 @@ _FS_WRITE = (
 _FS_FILE_MASK = _FS["EXECUTE"] | _FS["READ_FILE"] | _FS["WRITE_FILE"] | _FS["TRUNCATE"]
 
 
-def _libc() -> ctypes.CDLL:
+def _libc() -> Any:
+    if ctypes is None:
+        raise OSError("Linux ctypes syscalls are unavailable on this platform")
     return ctypes.CDLL(None, use_errno=True)
 
 
-class _RulesetAttr(ctypes.Structure):
-    _fields_ = [
-        ("handled_access_fs", ctypes.c_uint64),
-        ("handled_access_net", ctypes.c_uint64),
-    ]
+if ctypes is not None:
 
+    class _RulesetAttr(ctypes.Structure):
+        _fields_ = [
+            ("handled_access_fs", ctypes.c_uint64),
+            ("handled_access_net", ctypes.c_uint64),
+        ]
 
-class _PathBeneathAttr(ctypes.Structure):
-    _pack_ = 1
-    _fields_ = [
-        ("allowed_access", ctypes.c_uint64),
-        ("parent_fd", ctypes.c_int),
-    ]
+    class _PathBeneathAttr(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [
+            ("allowed_access", ctypes.c_uint64),
+            ("parent_fd", ctypes.c_int),
+        ]
 
-
-class _SockFprog(ctypes.Structure):
-    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+    class _SockFprog(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
 
 
 # ---------------------------------------------------------------------------

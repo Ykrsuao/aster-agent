@@ -13,7 +13,9 @@ pytestmark = pytest.mark.sandbox
 
 
 async def test_workspace_elf_is_executable(tmp_path):
-    executor = SandboxedExecutor(object(), SandboxConfig(workspace=str(tmp_path)), cell_timeout=15)
+    executor = SandboxedExecutor(
+        object(), SandboxConfig(backend="microsandbox", workspace=str(tmp_path)), cell_timeout=15
+    )
     try:
         result = await executor.run_cell(
             "import shutil\nimport subprocess\nfrom pathlib import Path\n"

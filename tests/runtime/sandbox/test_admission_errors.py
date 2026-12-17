@@ -122,7 +122,7 @@ async def test_path_mapping_keeps_authenticated_error_text(monkeypatch, windows,
     """Real send/read framing preserves signatures while ordinary paths still map."""
     import pickle
 
-    executor = _executor()
+    executor = _executor(backend="microsandbox")
     executor._agent.custom_message = message
     executor._paths = PathMap([(host, "/workspace")], windows=windows)
     executor._codec.path_transform = executor._paths.to_host
@@ -261,7 +261,7 @@ def test_hostile_error_token_attribute_does_not_break_result_transport():
 @pytest.mark.parametrize("retire", ["completion", "cancellation", "timeout", "worker-failure"])
 async def test_cell_keys_rotate_after_completion_or_recovery(monkeypatch, retire):
     """Real async dispatch binds each response to its cell and keeps keys host-side."""
-    executor = _executor()
+    executor = _executor(backend="microsandbox")
     started = asyncio.Event()
     keys = []
     replies = []

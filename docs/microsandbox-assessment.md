@@ -1,6 +1,15 @@
-# Aster 沙箱替换与原生 Windows 支持
+# Aster 沙箱架构（MXC 默认 + Microsandbox 可选）与原生 Windows 支持
 
-更新日期：2026-11-27。实现保留 `CodeActConfig.execution_backend` 的 `inprocess` / `sandbox` 两种使用方式。
+更新日期：2026-12-16。实现保留 `CodeActConfig.execution_backend` 的 `inprocess` / `sandbox` 两种使用方式；启用 `sandbox` 时通过 `SandboxConfig.backend` 选择隔离引擎：
+
+- **`backend="mxc"`（默认）**：基于 [Microsoft eXecution Container (MXC)](https://github.com/microsoft/mxc) 的 OS 原生进程沙箱（Windows 11 ProcessContainer、Linux Bubblewrap、macOS Seatbelt），通过工作区包 `packages/aster-mxc`（PyO3 + `mxc-sdk` v1）接入。直接运行宿主 Python 与 `.venv`，无 microVM 启动、OCI 镜像或路径重映射开销；由内核强制执行文件系统白名单与网络隔离，并通过 Windows 嵌套 Job Object（内存/CPU 限额）或 POSIX `RLIMIT_AS` / `RLIMIT_CPU` 施加资源约束。安装：`uv sync --extra sandbox`。
+- **`backend="microsandbox"`（可选）**：硬件虚拟化 Linux microVM 后端（固定 `microsandbox==0.7.15`），提供独立 Linux 内核隔离。安装：`uv sync --extra microsandbox`。
+
+以下为 2026-11-27 之前的 Microsandbox 0.7.15 / 0.8.3 历史评估与回退记录：
+
+---
+
+## 历史记录：Microsandbox 0.7.15 回退（2026-11-27）
 
 **已回退并固定 Microsandbox 0.7.15，暂缓 0.8.3。** 2026-11-27 用户确认：Linux 不可用则先用旧版，待修复后再升级。依赖、锁文件和执行器一起回退到已验证的 0.7.15，移除 0.8.3 专用 `microsandbox-core`，保留挂载工作区 ELF 的回归测试。此前 0.8.3 在 Linux/WSL2 KVM 中执行绑定工作区的 ELF 返回 `126 / Permission denied`，同机 0.7.15 成功；对应上游 [#2121](https://github.com/superradcompany/microsandbox/issues/2121)。后续升级须先验证修复版在 Linux 与 Windows 均通过，再更新 SDK、适配器和锁文件。
 

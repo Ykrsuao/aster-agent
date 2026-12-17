@@ -25,6 +25,7 @@ def test_codeact_defaults_keep_inprocess_backend():
 
 def test_sandbox_config_defaults_are_safe():
     sb = SandboxConfig()
+    assert sb.backend == "mxc"
     assert sb.filesystem is True
     assert sb.network is False  # internet off by default
     assert sb.require is True  # fail closed by default
@@ -97,11 +98,25 @@ def test_context_block_includes_active_guards():
         SandboxConfig(workspace="/w", network=False, max_memory_mb=512, max_cpu_seconds=30),
         cell_timeout=60.0,
     )
+    assert "OS sandbox" in block
     assert "60s" in block
     assert "512 MiB" in block
     assert "30s of CPU" in block
-    assert ("/workspace" if is_native_windows() else "/w") in block
+    assert "/w" in block
     assert "Network: disabled" in block
+
+    vm_block = render_sandbox_block(
+        SandboxConfig(
+            backend="microsandbox",
+            workspace="/w",
+            network=False,
+            max_memory_mb=512,
+            max_cpu_seconds=30,
+        ),
+        cell_timeout=60.0,
+    )
+    assert "microVM" in vm_block
+    assert ("/workspace" if is_native_windows() else "/w") in vm_block
 
 
 def test_merge_with_preserves_sandbox_fields():

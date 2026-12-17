@@ -158,7 +158,8 @@ self.context["project_state"] = Context(expr="self.format_project_state()")
   Registry semantics and offline setup also belong in
   `skills/aster-model-configuration/SKILL.md` and `docs/model-connect.md`.
   Native Windows runs directly. Shell commands use PowerShell there; use bash
-  on Linux/macOS. Microsandbox is required only for sandbox execution.
+  on Linux/macOS. Sandbox execution defaults to MXC (`uv sync --extra sandbox`);
+  Microsandbox microVM is optional (`uv sync --extra microsandbox`).
 - Import `Image`, `Audio`, `Video`, and `File` from `aster.media`. Pass them as
   method arguments or use `show()` while CodeAct runs. Configure `media_inputs`
   for each model; formats left out are replaced with text notices. `File`

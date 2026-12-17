@@ -19,6 +19,7 @@ from acp import RequestError, text_block
 from aster_acp.server import CodingACPAdapter
 
 from aster.events import ExecutionResult, PythonOutput
+from aster.runtime.sandbox.config import SandboxConfig
 from aster.skill_registry import SkillRegistry
 from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall, registry
 
@@ -75,9 +76,9 @@ def _reply(code=None):
 
 
 @asynccontextmanager
-async def _session(tmp_path, *responses, enabled=True, timeout=15):
+async def _session(tmp_path, *responses, enabled=True, timeout=15, sandbox_config=None):
     llm = FakeLLMClient(responses, strict_exhaustion=True)
-    adapter = CodingACPAdapter(lambda: llm)
+    adapter = CodingACPAdapter(lambda: llm, sandbox_config=sandbox_config)
     client = SimpleNamespace(session_update=AsyncMock())
     adapter.on_connect(client)
     await adapter.initialize(1, aster={"runtimeControls": enabled})
@@ -317,7 +318,15 @@ async def test_real_microvm_switch_roundtrip(tmp_path):
         f"import platform\nassert platform.system() == {platform.system()!r}\n"
         "print('native verified')"
     )
-    async with _session(tmp_path, _reply(guest), _reply(), _reply(host), _reply(), timeout=240) as (
+    async with _session(
+        tmp_path,
+        _reply(guest),
+        _reply(),
+        _reply(host),
+        _reply(),
+        timeout=240,
+        sandbox_config=SandboxConfig(backend="microsandbox"),
+    ) as (
         adapter,
         session,
         client,
@@ -434,7 +443,13 @@ async def test_real_microvm_isolates_cells_but_host_tools_keep_host_access(tmp_p
             report['host_tool_network_works'] = response.returncode == 0 and 'sandbox-probe' in response.stdout
             print('SANDBOX_REPORT ' + json.dumps(report, sort_keys=True))
             """)
-        async with _session(workspace, _reply(code), _reply(), timeout=240) as (
+        async with _session(
+            workspace,
+            _reply(code),
+            _reply(),
+            timeout=240,
+            sandbox_config=SandboxConfig(backend="microsandbox"),
+        ) as (
             adapter,
             session,
             client,

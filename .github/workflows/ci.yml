@@ -49,7 +49,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       - name: Ruff lint
         run: uv run ruff check .
       - name: Ruff format check
@@ -67,7 +67,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       # tests/tools/test_shell_tools_modern.py skipif-drops 145 tests when `rg`
       # is not on PATH. ubuntu-latest does not ship ripgrep, so without this
       # step those tests silently skip and the job passes vacuously. See #65.
@@ -143,12 +143,25 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Install microsandbox runtime
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install Bubblewrap and build/network helpers for MXC
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap slirp4netns iptables pkg-config libssl-dev
+      - name: Install sandbox runtimes
         run: uv sync --all-extras
-      - name: Check Linux microVM runtime
+      - name: Check aster-mxc Rust crate
+        run: |
+          cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
+          uv run --no-sync cargo clippy --locked --manifest-path packages/aster-mxc/Cargo.toml --all-targets -- -D warnings
+      - name: Check Linux sandbox runtimes
         run: |
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          # Ubuntu 24.04 restricts unprivileged user namespaces by default, which blocks Bubblewrap/slirp4netns.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           uv run --no-sync msb doctor
+          uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']"
       # The executor tests use real microVMs; legacy guard-helper tests remain
       # separate checks of the compatibility utilities. No provider keys are used.
       - name: Sandbox containment tests
@@ -164,6 +177,85 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-sandbox
+          path: artifacts/
+
+  windows-mxc-sandbox:
+    name: Windows MXC sandbox
+    # MXC ProcessContainer uses native Windows AppContainer + Job Objects
+    # (no WHP/nested virtualization needed), so it runs on hosted Windows runners.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ASTER_MODEL_METADATA_REFRESH: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install MXC sandbox runtime
+        run: uv sync --all-extras --no-extra microsandbox
+      - name: Check aster-mxc Rust crate
+        run: |
+          cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-sync cargo clippy --locked --manifest-path packages/aster-mxc/Cargo.toml --all-targets -- -D warnings
+          exit $LASTEXITCODE
+      - name: Check Windows MXC PSEC support
+        id: mxc-support
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $supported = uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); print('SUPPORTED=' + ('true' if info['is_supported'] else 'false'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $supported | ForEach-Object { Write-Output $_ }
+          $flag = ($supported | Where-Object { $_ -like 'SUPPORTED=*' } | Select-Object -Last 1)
+          if ($flag -eq 'SUPPORTED=true') {
+            'supported=true' >> $env:GITHUB_OUTPUT
+            uv run --no-sync python -c "import aster_mxc; print(aster_mxc.probe_process_container())"
+            exit $LASTEXITCODE
+          }
+          'supported=false' >> $env:GITHUB_OUTPUT
+          Write-Output '::notice::Hosted Windows Server image lacks PSEC ProcessContainer support; running MXC build/import/unit checks only.'
+      - name: Windows MXC non-sandbox contract tests
+        if: steps.mxc-support.outputs.supported != 'true'
+        run: >-
+          uv run --no-sync pytest -v -m "not sandbox and not integration and not stress"
+          tests/runtime/sandbox/test_mxc_backend.py
+          --junitxml=artifacts/windows-mxc-unit.xml
+      - name: Windows MXC sandbox and ACP tests
+        if: steps.mxc-support.outputs.supported == 'true'
+        run: >-
+          uv run --no-sync pytest -v -m "sandbox and not integration and not stress" --maxfail=3
+          tests/runtime/sandbox/test_mxc_backend.py
+          tests/runtime/sandbox/test_executor.py
+          tests/runtime/sandbox/test_bootstrap.py
+          tests/runtime/sandbox/test_codeact_sandbox.py
+          tests/runtime/sandbox/test_broker_deadline.py
+          tests/runtime/sandbox/test_interactive_state.py
+          tests/runtime/sandbox/test_nested_async_proxy.py
+          tests/runtime/sandbox/test_proxy_introspection.py
+          tests/edge_cases/test_sandbox_edge_cases.py
+          packages/aster-acp/tests/test_protocol.py
+          packages/aster-acp/tests/test_permission_modes.py
+          --junitxml=artifacts/windows-mxc-sandbox.xml
+      - name: Upload Windows MXC sandbox results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-mxc-sandbox
           path: artifacts/
 
   windows-sandbox:
@@ -188,7 +280,9 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
-      - name: Install microsandbox runtime
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install sandbox runtimes
         run: uv sync --locked --all-extras
       - name: Check native Windows microVM runtime
         run: |
@@ -234,7 +328,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       # Traceback source markers differ between supported CPython releases.
       # Keep the formatter, delivery strategies, and DTO boundary compatible
       # without duplicating the entire Python 3.12 suite.
@@ -273,7 +367,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Sync without sandbox
-        run: uv sync --all-extras --no-extra sandbox
+        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       - name: Install ripgrep
         run: brew install ripgrep
       - name: Native CodeAct, shell, storage and ACP
@@ -299,6 +393,62 @@ jobs:
           name: macos-native-${{ matrix.python-version }}
           path: artifacts/
 
+  macos-sandbox:
+    name: macOS MXC sandbox
+    # MXC Seatbelt uses macOS's native OS sandbox (no nested virtualization needed),
+    # so it runs on standard GitHub-hosted macOS runners on every CI run.
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ASTER_MODEL_METADATA_REFRESH: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install MXC sandbox runtime
+        run: uv sync --all-extras --no-extra microsandbox
+      - name: Check aster-mxc Rust crate
+        run: |
+          cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
+          uv run --no-sync cargo clippy --locked --manifest-path packages/aster-mxc/Cargo.toml --all-targets -- -D warnings
+      - name: Check macOS MXC Seatbelt support
+        run: |
+          mkdir -p artifacts
+          uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']"
+      - name: macOS MXC sandbox and ACP tests
+        run: |
+          uv run --no-sync pytest -v -m "sandbox and not integration and not stress" --maxfail=3 \
+            tests/runtime/sandbox/test_mxc_backend.py \
+            tests/runtime/sandbox/test_executor.py \
+            tests/runtime/sandbox/test_bootstrap.py \
+            tests/runtime/sandbox/test_codeact_sandbox.py \
+            tests/runtime/sandbox/test_broker_deadline.py \
+            tests/runtime/sandbox/test_interactive_state.py \
+            tests/runtime/sandbox/test_nested_async_proxy.py \
+            tests/runtime/sandbox/test_proxy_introspection.py \
+            tests/edge_cases/test_sandbox_edge_cases.py \
+            packages/aster-acp/tests/test_protocol.py \
+            packages/aster-acp/tests/test_permission_modes.py \
+            --junitxml=artifacts/macos-mxc-sandbox.xml
+      - name: Upload macOS MXC sandbox results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-mxc-sandbox
+          path: artifacts/
+
   macos-sandbox-ipc:
     name: macOS microsandbox and ACP
     # GitHub-hosted macOS cannot expose nested virtualization. Real VM tests
@@ -320,6 +470,8 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
       - name: Sync
         run: uv sync --all-extras
       - name: Check Apple Silicon and microVM runtime
@@ -458,10 +610,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Audit the TUI dependency lockfile
+      - name: Audit the TUI and MXC dependency lockfiles
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
           cargo audit --file packages/aster-tui/Cargo.lock
+          cargo audit --file packages/aster-mxc/Cargo.lock
 
   secret-scan:
     runs-on: ubuntu-latest

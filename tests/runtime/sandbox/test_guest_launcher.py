@@ -77,3 +77,35 @@ def test_launcher_samples_before_reaping(monkeypatch, cpu_ns, sample_fails, sign
         assert output.getvalue() == b""
     assert worker.returncode == (-9 if signaled else 0)
     assert order == ["waitid", "sample", "reap"]
+
+
+def test_launcher_uses_wait4_rusage_on_macos(monkeypatch):
+    worker = SimpleNamespace(pid=456, returncode=None)
+    popen = MagicMock()
+    popen.return_value.__enter__.return_value = worker
+    monkeypatch.setattr(guest_launcher.subprocess, "Popen", popen)
+    output = io.BytesIO()
+    monkeypatch.setattr(
+        guest_launcher,
+        "sys",
+        SimpleNamespace(
+            platform="darwin", executable="python", stdout=SimpleNamespace(buffer=output)
+        ),
+    )
+    monkeypatch.setattr(
+        guest_launcher,
+        "os",
+        SimpleNamespace(
+            wait4=lambda pid, options: (pid, 24, SimpleNamespace(ru_utime=1.25, ru_stime=0.5)),
+            waitstatus_to_exitcode=lambda status: -status,
+            WIFSIGNALED=lambda status: True,
+            WTERMSIG=lambda status: 24,
+        ),
+    )
+    guest_launcher.main()
+    data = output.getvalue()
+    assert msgpack.unpackb(data[4:]) == {
+        "type": "worker_exit",
+        "signal": 24,
+        "cpu_seconds": 1.75,
+    }

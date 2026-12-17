@@ -11,6 +11,12 @@ import struct
 import sys
 import threading
 
+if sys.platform == "win32":
+    # Windows ProcessContainer (AppContainer) cannot load WMI/COM; disabling
+    # _wmi makes stdlib platform.uname()/machine() fall back cleanly to
+    # sys.getwindowsversion() instead of hitting SEH 0xc06d007e.
+    sys.modules.setdefault("_wmi", None)
+
 from aster.errors.formatting import format_error_for_llm as _FORMAT_ERROR_DEFAULT
 from aster.runtime.sandbox import wire
 from aster.runtime.sandbox.cell_core import run_cell_source
@@ -82,7 +88,7 @@ def cell_state_function(namespace, input_names):
 def apply_limits(config):
     import resource
 
-    if config["max_memory_mb"]:
+    if config["max_memory_mb"] and sys.platform == "linux":
         baseline = config["baseline"]
         cap = baseline + config["max_memory_mb"] * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
@@ -121,6 +127,11 @@ async def _run_one(
 def main(*, protocol_fd=None):
     global _OUTPUT, _INPUT
 
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(0, os.O_BINARY)
+        msvcrt.setmode(1, os.O_BINARY)
     _OUTPUT = os.fdopen(os.dup(1) if protocol_fd is None else protocol_fd, "wb", buffering=0)
     if protocol_fd is None:
         os.dup2(2, 1)
@@ -150,20 +161,34 @@ def main(*, protocol_fd=None):
         if init["cwd"]:
             os.chdir(init["cwd"])
             sys.path.insert(0, init["cwd"])
-        from aster.runtime.sandbox.guest_policy import apply_permissions
+        apply_policy = init.get("apply_guest_policy", True)
+        apply_rlimits = init.get("apply_guest_rlimits", sys.platform != "win32")
+        memory: dict[str, int] = {}
+        if sys.platform == "linux" and (apply_policy or apply_rlimits):
+            with open("/proc/self/status") as status:
+                memory = {
+                    line.split(":", 1)[0]: int(line.split()[1]) * 1024
+                    for line in status
+                    if line.startswith(("VmSize:", "VmRSS:"))
+                }
+        degraded: list[str] = []
+        if apply_policy:
+            from aster.runtime.sandbox.guest_policy import apply_permissions
 
-        with open("/proc/self/status") as status:
-            memory = {
-                line.split(":", 1)[0]: int(line.split()[1]) * 1024
-                for line in status
-                if line.startswith(("VmSize:", "VmRSS:"))
-            }
-            baseline = memory["VmSize"]
-        degraded = apply_permissions(init["permissions"])
-        cpu_limit = apply_limits({**init["limits"], "baseline": baseline})
-        import resource
+            degraded = apply_permissions(init["permissions"])
+        cpu_limit = 0
+        cpu_baseline = 0.0
+        clock_ticks = 0
+        if apply_rlimits and sys.platform != "win32":
+            if init["limits"]["max_memory_mb"] and sys.platform != "linux":
+                degraded.append("memory")
+            baseline = memory.get("VmSize", 0)
+            cpu_limit = apply_limits({**init["limits"], "baseline": baseline})
+            import resource
 
-        usage = resource.getrusage(resource.RUSAGE_SELF)
+            usage = resource.getrusage(resource.RUSAGE_SELF)
+            cpu_baseline = usage.ru_utime + usage.ru_stime
+            clock_ticks = os.sysconf("SC_CLK_TCK")
         wire.send(
             conn,
             {
@@ -172,9 +197,9 @@ def main(*, protocol_fd=None):
                 "pid": os.getpid(),
                 "degraded": degraded,
                 "rss_baseline": memory.get("VmRSS", 0),
-                "cpu_baseline": usage.ru_utime + usage.ru_stime,
+                "cpu_baseline": cpu_baseline,
                 "cpu_limit": cpu_limit,
-                "clock_ticks": os.sysconf("SC_CLK_TCK"),
+                "clock_ticks": clock_ticks,
             },
         )
     except BaseException as exc:

@@ -63,6 +63,7 @@ aster-cli = { workspace = true }
 aster-acp = { workspace = true }
 aster-memory = { workspace = true }
 aster-bench = { workspace = true }
+aster-mxc = { workspace = true }
 
 [tool.uv]
 # Extra index URLs to search for packages (in addition to PyPI)
@@ -109,6 +110,7 @@ members = [
     "packages/aster-acp",
     "packages/aster-memory",
     "packages/aster-bench",
+    "packages/aster-mxc",
 ]
 
 
@@ -150,6 +152,10 @@ viewer = [
 ]
 # trace_explorer is now aster.trace_explorer (internal, no extra deps)
 sandbox = [
+    "cloudpickle>=3.1,<4",
+    "aster-mxc",
+]
+microsandbox = [
     "cloudpickle>=3.1,<4",
     # Hold until the Linux bind-mount ELF regression (#2121) is fixed and verified.
     "microsandbox==0.7.15",
