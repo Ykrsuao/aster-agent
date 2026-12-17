@@ -214,12 +214,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-sync cargo clippy --locked --manifest-path packages/aster-mxc/Cargo.toml --all-targets -- -D warnings
           exit $LASTEXITCODE
-      - name: Check Windows MXC AppContainer support
+      - name: Check Windows MXC PSEC support
+        id: mxc-support
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
-          uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']; print(aster_mxc.probe_process_container())"
-          exit $LASTEXITCODE
+          $supported = uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); print('SUPPORTED=' + ('true' if info['is_supported'] else 'false'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $supported | ForEach-Object { Write-Output $_ }
+          $flag = ($supported | Where-Object { $_ -like 'SUPPORTED=*' } | Select-Object -Last 1)
+          if ($flag -eq 'SUPPORTED=true') {
+            'supported=true' >> $env:GITHUB_OUTPUT
+            uv run --no-sync python -c "import aster_mxc; print(aster_mxc.probe_process_container())"
+            exit $LASTEXITCODE
+          }
+          'supported=false' >> $env:GITHUB_OUTPUT
+          Write-Output '::notice::Hosted Windows Server image lacks PSEC ProcessContainer support; running MXC build/import/unit checks only.'
+      - name: Windows MXC non-sandbox contract tests
+        if: steps.mxc-support.outputs.supported != 'true'
+        run: >-
+          uv run --no-sync pytest -v -m "not sandbox and not integration and not stress"
+          tests/runtime/sandbox/test_mxc_backend.py
+          --junitxml=artifacts/windows-mxc-unit.xml
       - name: Windows MXC sandbox and ACP tests
+        if: steps.mxc-support.outputs.supported == 'true'
         run: >-
           uv run --no-sync pytest -v -m "sandbox and not integration and not stress" --maxfail=3
           tests/runtime/sandbox/test_mxc_backend.py

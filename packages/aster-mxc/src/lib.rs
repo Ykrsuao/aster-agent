@@ -215,7 +215,7 @@ fn map_sdk_error(err: v1::Error) -> PyErr {
 
 #[pyfunction]
 fn platform_support(py: Python<'_>) -> PyResult<Py<PyDict>> {
-    let info = py.allow_threads(v1::platform_support);
+    let info = py.detach(v1::platform_support);
     let dict = PyDict::new(py);
     dict.set_item("is_supported", info.is_supported)?;
     dict.set_item("available_methods", info.available_methods)?;
@@ -225,7 +225,7 @@ fn platform_support(py: Python<'_>) -> PyResult<Py<PyDict>> {
 
 #[pyfunction]
 fn available_backends(py: Python<'_>) -> PyResult<Py<PyList>> {
-    let backends = py.allow_threads(v1::available_backends);
+    let backends = py.detach(v1::available_backends);
     let list = PyList::empty(py);
     for backend in backends {
         let item = PyDict::new(py);
@@ -247,9 +247,7 @@ fn available_backends(py: Python<'_>) -> PyResult<Py<PyList>> {
 fn probe_process_container(py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
     #[cfg(windows)]
     {
-        let out = py
-            .allow_threads(|| v1::probe(None))
-            .map_err(map_sdk_error)?;
+        let out = py.detach(|| v1::probe(None)).map_err(map_sdk_error)?;
         let dict = PyDict::new(py);
         dict.set_item("tier", out.tier)?;
         dict.set_item("error", out.error)?;
@@ -276,7 +274,7 @@ fn read_stream<'py>(
     if max_bytes == 0 {
         return Err(PyValueError::new_err("max_bytes must be positive"));
     }
-    let data = py.allow_threads(|| -> PyResult<Vec<u8>> {
+    let data = py.detach(|| -> PyResult<Vec<u8>> {
         let mut guard = slot
             .lock()
             .map_err(|_| PyRuntimeError::new_err(format!("{label} lock poisoned")))?;
@@ -329,7 +327,7 @@ impl MxcProcess {
 
     fn write_stdin(&self, py: Python<'_>, data: &[u8]) -> PyResult<()> {
         let buf = data.to_vec();
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut guard = self
                 .stdin
                 .lock()
@@ -345,7 +343,7 @@ impl MxcProcess {
     }
 
     fn close_stdin(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| {
+        py.detach(|| {
             if let Ok(mut guard) = self.stdin.lock() {
                 guard.take();
             }
@@ -378,7 +376,7 @@ impl MxcProcess {
             }
             let target_pid = pid.unwrap_or(self.pid);
             let job = py
-                .allow_threads(|| {
+                .detach(|| {
                     win_limits::LimitJob::attach(target_pid, memory_limit_bytes, cpu_limit_seconds)
                 })
                 .map_err(PyRuntimeError::new_err)?;
@@ -401,7 +399,7 @@ impl MxcProcess {
         #[cfg(windows)]
         {
             let target_pid = pid.unwrap_or(self.pid);
-            let (proc_usage, job_usage) = py.allow_threads(|| {
+            let (proc_usage, job_usage) = py.detach(|| {
                 let p = win_limits::query_process_usage(target_pid);
                 let j = self
                     .limit_job
@@ -435,7 +433,7 @@ impl MxcProcess {
     }
 
     fn kill(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| {
+        py.detach(|| {
             // Unblock readers and kill the process tree before touching stdin so a
             // write_stdin blocked on a full pipe cannot deadlock kill().
             if let Ok(mut closer) = self.stdout_closer.lock() {
@@ -467,7 +465,7 @@ impl MxcProcess {
     }
 
     fn wait(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        let outcome = py.allow_threads(|| -> PyResult<Option<WaitResult>> {
+        let outcome = py.detach(|| -> PyResult<Option<WaitResult>> {
             let mut guard = self
                 .process
                 .lock()
@@ -497,7 +495,7 @@ impl MxcProcess {
 
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.kill(py)?;
-        py.allow_threads(|| {
+        py.detach(|| {
             if let Ok(mut guard) = self.process.lock() {
                 if let Some(mut proc) = guard.take() {
                     let _ = proc.kill();
@@ -598,7 +596,7 @@ fn spawn(
     }
 
     let mut proc = py
-        .allow_threads(|| v1::spawn(req, SpawnOptions::default()))
+        .detach(|| v1::spawn(req, SpawnOptions::default()))
         .map_err(map_sdk_error)?;
 
     let pid = proc.id();
