@@ -699,6 +699,10 @@ async def test_workspace_is_created_if_missing():
 
 
 # --- guardrails enforced inside a real cell ---------------------------------
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="MXC Seatbelt does not enforce RLIMIT_AS on macOS (checked separately by require=True)",
+)
 @pytest.mark.parametrize("max_memory_mb", [0, 32], ids=["uncapped", "capped"])
 async def test_memory_guard_inside_cell(max_memory_mb):
     ex = _executor(SandboxConfig(network=True, filesystem=False, max_memory_mb=max_memory_mb))

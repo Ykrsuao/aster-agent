@@ -885,7 +885,7 @@ async def test_acp_sandbox_subprocess_runs_python_in_linux_guest(tmp_path):
         await asyncio.wait_for(client.smoke_received.wait(), timeout=_HANG_TIMEOUT)
         assert any(
             isinstance(update, AgentMessageChunk)
-            and update.content.text == "Interpreter platform: linux"
+            and update.content.text == f"Interpreter platform: {sys.platform}"
             for _, update in client.updates
         )
         assert any(
@@ -962,7 +962,7 @@ async def test_acp_sandbox_cancels_before_setup_then_reuses_session(tmp_path):
                 for _, update in client.updates
                 if isinstance(update, AgentMessageChunk)
             ]
-            assert "Interpreter platform: linux" in answers
+            assert f"Interpreter platform: {sys.platform}" in answers
             assert "ASTER ACP smoke test passed." in answers
             activity = [update for _, update in client.updates if _is_prompt_activity(update)]
             assert activity[-1].status == "completed"

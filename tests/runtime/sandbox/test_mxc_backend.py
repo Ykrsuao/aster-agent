@@ -218,23 +218,25 @@ async def test_mxc_isolates_workspace_env_and_network(tmp_path, monkeypatch):
 
 @pytest.mark.sandbox
 async def test_mxc_enforces_memory_and_cpu_limits(tmp_path):
+    enforce_mem = sys.platform != "darwin"
     ex = SandboxedExecutor(
         object(),
         SandboxConfig(
             backend="mxc",
             workspace=str(tmp_path),
-            max_memory_mb=32,
+            max_memory_mb=32 if enforce_mem else 0,
             max_cpu_seconds=1,
             rss_poll_s=0.2,
         ),
         cell_timeout=15.0,
     )
     try:
-        mem = await ex.run_cell("bytearray(128 * 1024 * 1024)")
-        assert isinstance(mem.error, SandboxExecutionError), mem.error
-        assert isinstance(mem.error.original_error, MemoryError), mem.error
+        if enforce_mem:
+            mem = await ex.run_cell("bytearray(128 * 1024 * 1024)")
+            assert isinstance(mem.error, SandboxExecutionError), mem.error
+            assert isinstance(mem.error.original_error, MemoryError), mem.error
 
-        # Worker stays alive after MemoryError and still enforces CPU budget.
+        # Worker stays alive after MemoryError (where supported) and enforces CPU budget.
         cpu = await ex.run_cell(
             "import time\nstart = time.process_time()\n"
             "while time.process_time() - start < 5:\n"

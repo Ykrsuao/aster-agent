@@ -314,6 +314,62 @@ jobs:
           name: macos-native-${{ matrix.python-version }}
           path: artifacts/
 
+  macos-sandbox:
+    name: macOS MXC sandbox
+    # MXC Seatbelt uses macOS's native OS sandbox (no nested virtualization needed),
+    # so it runs on standard GitHub-hosted macOS runners on every CI run.
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ASTER_MODEL_METADATA_REFRESH: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install MXC sandbox runtime
+        run: uv sync --all-extras --no-extra microsandbox
+      - name: Check aster-mxc Rust crate
+        run: |
+          cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
+          uv run --no-sync cargo clippy --locked --manifest-path packages/aster-mxc/Cargo.toml --all-targets -- -D warnings
+      - name: Check macOS MXC Seatbelt support
+        run: |
+          mkdir -p artifacts
+          uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']"
+      - name: macOS MXC sandbox and ACP tests
+        run: |
+          uv run --no-sync pytest -v -m "sandbox and not integration and not stress" --maxfail=3 \
+            tests/runtime/sandbox/test_mxc_backend.py \
+            tests/runtime/sandbox/test_executor.py \
+            tests/runtime/sandbox/test_bootstrap.py \
+            tests/runtime/sandbox/test_codeact_sandbox.py \
+            tests/runtime/sandbox/test_broker_deadline.py \
+            tests/runtime/sandbox/test_interactive_state.py \
+            tests/runtime/sandbox/test_nested_async_proxy.py \
+            tests/runtime/sandbox/test_proxy_introspection.py \
+            tests/edge_cases/test_sandbox_edge_cases.py \
+            packages/aster-acp/tests/test_protocol.py \
+            packages/aster-acp/tests/test_permission_modes.py \
+            --junitxml=artifacts/macos-mxc-sandbox.xml
+      - name: Upload macOS MXC sandbox results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-mxc-sandbox
+          path: artifacts/
+
   macos-sandbox-ipc:
     name: macOS microsandbox and ACP
     # GitHub-hosted macOS cannot expose nested virtualization. Real VM tests
