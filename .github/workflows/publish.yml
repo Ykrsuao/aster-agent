@@ -91,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false  # a partial publish is recoverable; a cancelled one is messier
       matrix:
-        package: [aster, aster-cli, aster-acp, aster-memory, aster-bench]
+        package: [aster, aster-cli, aster-acp, aster-memory, aster-bench, aster-mxc]
     environment:
       name: testpypi-${{ matrix.package }}
       url: https://test.pypi.org/p/${{ matrix.package }}
@@ -112,7 +112,11 @@ jobs:
           set -euo pipefail
           mkdir upload
           cp dist/"${PKG//-/_}"-* upload/
-          test "$(ls upload | wc -l)" -eq 2  # exactly one wheel + one sdist
+          expected=2  # pure packages: one wheel + one sdist
+          if [ "$PKG" = "aster-mxc" ]; then
+            expected=4  # native package: 3 platform abi3 wheels + one sdist
+          fi
+          test "$(ls upload | wc -l)" -eq "$expected"
           ls -l upload
       - name: Install uv
         run: |
@@ -137,7 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [aster, aster-cli, aster-acp, aster-memory, aster-bench]
+        package: [aster, aster-cli, aster-acp, aster-memory, aster-bench, aster-mxc]
     environment:
       name: pypi-${{ matrix.package }}
       url: https://pypi.org/p/${{ matrix.package }}
@@ -158,7 +162,11 @@ jobs:
           set -euo pipefail
           mkdir upload
           cp dist/"${PKG//-/_}"-* upload/
-          test "$(ls upload | wc -l)" -eq 2  # exactly one wheel + one sdist
+          expected=2  # pure packages: one wheel + one sdist
+          if [ "$PKG" = "aster-mxc" ]; then
+            expected=4  # native package: 3 platform abi3 wheels + one sdist
+          fi
+          test "$(ls upload | wc -l)" -eq "$expected"
           ls -l upload
       - name: Install uv
         run: |
