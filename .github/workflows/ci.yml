@@ -350,6 +350,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # Cap concurrent macOS ARM64 jobs to avoid GitHub hosted-runner queue timeouts.
+      max-parallel: 1
       matrix:
         python-version: ["3.12", "3.13"]
     permissions:
@@ -397,6 +399,8 @@ jobs:
     name: macOS MXC sandbox
     # MXC Seatbelt uses macOS's native OS sandbox (no nested virtualization needed),
     # so it runs on standard GitHub-hosted macOS runners on every CI run.
+    # Run after build-mxc so at most two macos-15 runners are requested at once.
+    needs: [build-mxc]
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
