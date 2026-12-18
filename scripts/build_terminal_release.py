@@ -76,7 +76,7 @@ def assemble_bundle(directory: Path, *, commit: str, dirty: bool) -> Path:
         "Use -ToolsDirectory and -BinDirectory to install separately if names conflict.\n"
         "Run 'uv tool update-shell' once if the printed command directory is not on PATH.\n"
         "Then run 'aster connect' to configure a model, and 'aster -w PATH' to open a workspace.\n\n"
-        "Python 3.12 and third-party dependencies may be downloaded by uv.\n"
+        "Python 3.15 and third-party dependencies may be downloaded by uv.\n"
         "All five Aster packages and the Rust terminal are included; Rust is not required.\n"
         "-Offline uses only an already available Python and uv dependency cache.\n"
         "-ToolsDirectory and -BinDirectory select isolated installation locations.\n"

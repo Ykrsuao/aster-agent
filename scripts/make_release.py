@@ -609,7 +609,7 @@ def fresh_wheel_quickstarts(wheel: Path, manifest: ReleaseManifest | None = None
 
             python = work / "venv" / "bin" / "python"
             command(
-                ["uv", "--no-config", "venv", str(work / "venv"), "--python", "3.12"],
+                ["uv", "--no-config", "venv", str(work / "venv"), "--python", "3.15"],
                 "venv.log",
                 180,
             )
@@ -718,7 +718,7 @@ def build_and_smoke(
         with tempfile.TemporaryDirectory() as tmp:
             venv = Path(tmp) / "smoke"
             python = venv / "bin" / "python"
-            run(["uv", "venv", str(venv), "--python", "3.12"])
+            run(["uv", "venv", str(venv), "--python", "3.15"])
             # `--python` targets the throwaway venv explicitly. Without it uv
             # resolves VIRTUAL_ENV/.venv from cwd and the wheels land in the
             # project env — the smoke test would then be importing the working

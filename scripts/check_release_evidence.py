@@ -43,7 +43,6 @@ REQUIRED_JOBS = {
     "Linux sandbox",
     "macOS MXC sandbox",
     "Windows MXC sandbox",
-    "python-313-error-compat",
     "build",
     "build-mxc (linux-x86_64)",
     "build-mxc (macos-arm64)",

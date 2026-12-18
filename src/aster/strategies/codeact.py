@@ -3417,11 +3417,11 @@ Standard Python builtins and agent instance (`self`) are available."""
                 context[name] = obj
                 continue
 
-            # Include imported classes/functions
+            # Include imported classes/functions and typing union aliases (non-callable in 3.14+)
             # Check if it was imported (not defined in an MRO module)
             obj_module = getattr(obj, "__module__", None)
             if obj_module and obj_module not in own_module_names:
-                if isinstance(obj, type) or callable(obj):
+                if isinstance(obj, (type, types.UnionType)) or callable(obj):
                     context[name] = obj
                     continue
 

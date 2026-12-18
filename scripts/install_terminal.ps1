@@ -92,7 +92,7 @@ for wheel in sys.argv[1:]:
         if normalize(name) in installed and re.search(sandbox, marker):
             marker = re.sub(sandbox, "'sandbox' == 'sandbox'", marker)
             requirements.append(f"{requirement.strip()}; {marker.strip()}")
-python = sys._base_executable if sys.version_info[:2] in ((3, 12), (3, 13)) else None
+python = sys._base_executable if sys.version_info[:2] == (3, 15) else None
 print(json.dumps({"python": python, "requirements": list(dict.fromkeys(requirements))}))
 '@
         $existing = $inspect | & $existingPython -I - @($wheels.Values)
@@ -101,7 +101,7 @@ print(json.dumps({"python": python, "requirements": list(dict.fromkeys(requireme
         if (-not $Python) { $Python = $existing.python }
         $preservedRequirements = @($existing.requirements)
     }
-    if (-not $Python) { $Python = '3.12' }
+    if (-not $Python) { $Python = '3.15' }
     $arguments = @('tool', 'install', '--no-config', '--compile-bytecode', '--python', $Python,
         '--constraints', (Join-Path $bundle 'constraints.txt'), '--with-executables-from', 'aster-acp',
         $wheels['aster-cli'])

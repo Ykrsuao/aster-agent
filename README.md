@@ -53,7 +53,7 @@ aster -w C:\path\to\project
 The installer checks bundle hashes, installs an isolated `aster-cli` tool, and
 prints the command location. If that directory is not on PATH, run
 `uv tool update-shell` and open a new terminal. A first install defaults to
-Python 3.12; an update keeps an existing supported Python 3.12 or 3.13 and any
+Python 3.15; an update keeps an existing supported Python 3.15 and any
 installed sandbox dependencies. The installer can download Python and pinned
 third-party dependencies; the bundle does not contain them. Rust is not needed.
 `-Offline` works only when the requested Python and dependencies are already cached.
@@ -69,7 +69,7 @@ uploads it as an artifact.
 
 ## Run Aster from a source checkout
 
-From the repository root, use Python 3.12–3.13,
+From the repository root, use Python 3.15,
 [uv](https://docs.astral.sh/uv/getting-started/installation/), and Rust 1.88+:
 
 ```powershell

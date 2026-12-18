@@ -86,12 +86,12 @@ def test_scrubbing_preserves_metadata_and_original_span():
     span = provider.get_tracer(__name__).start_span(
         "metadata", links=[Link(context), Link(context)], start_time=100
     )
-    span.set_attribute("dropped", True)
     span.set_attribute("client_secret", "synthetic-short-secret")
+    span.set_attribute("dropped", True)
     span.add_event("dropped")
     span.add_event(
         "retained event",
-        {"dropped": True, "note": FAKE_KEY},
+        {"note": FAKE_KEY, "dropped": True},
         timestamp=150,
     )
     span.set_status(Status(StatusCode.ERROR, "normal failure"))

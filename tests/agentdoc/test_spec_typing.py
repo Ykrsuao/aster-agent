@@ -38,7 +38,7 @@ assert_type(length("test"), int)
     config.write_text(
         json.dumps(
             {
-                "pythonVersion": "3.12",
+                "pythonVersion": "3.15",
                 "extraPaths": [str(Path(__file__).resolve().parents[2] / "src")],
                 "include": [source.name],
             }

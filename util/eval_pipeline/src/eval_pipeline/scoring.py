@@ -234,7 +234,7 @@ async def score_task(
 
     Returns dict mapping scorer name to score details.
     """
-    import asyncio
+    import inspect
 
     results: dict[str, dict[str, Any]] = {}
 
@@ -242,7 +242,7 @@ async def score_task(
         scorer = config.scorer
 
         # Handle both sync and async scorers
-        if asyncio.iscoroutinefunction(getattr(scorer, "score", None)):
+        if inspect.iscoroutinefunction(getattr(scorer, "score", None)):
             result = await scorer.score(ctx)
         else:
             result = scorer.score(ctx)

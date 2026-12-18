@@ -5,7 +5,7 @@ dynamic = ["version"]
 description = "Aster terminal coding agent and developer toolkit"
 license = {text = "Apache-2.0"}
 readme = "README.md"
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.15,<3.16"
 dependencies = [
     # Floor reflects the actual minimum-compatible core (bump when the cli
     # starts to require a newer core API). No auto-lockstep — published

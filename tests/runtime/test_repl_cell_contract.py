@@ -441,17 +441,17 @@ async def test_annotation_evaluation_preserves_backend_policy(
     cell_session: _CellSession, annotation
 ):
     # compile() inherits future flags from its caller: the guest opts into
-    # postponed annotations, while the host deliberately retains eager ones.
+    # PEP 563 string annotations, while the host uses PEP 649 deferred evaluation
+    # (evaluating __annotations__ on access rather than at def time).
     source = f"def helper(self, value: {annotation}) -> {annotation}:\n    return value"
 
     result = await cell_session.run(source)
 
-    if cell_session.backend == "actor" and annotation == "MissingCellType":
-        assert isinstance(result.error, NameError)
-        assert "MissingCellType" in str(result.error)
-        assert not result.defined_methods
-        return
     assert result.error is None
+    if cell_session.backend == "actor" and annotation == "MissingCellType":
+        with pytest.raises(NameError, match="MissingCellType"):
+            _ = result.defined_methods["helper"].__annotations__
+        return
     expected = annotation if cell_session.backend == "guest" else int
     assert result.defined_methods["helper"].__annotations__ == {
         "value": expected,

@@ -1649,10 +1649,8 @@ def format_type(type_hint: Any) -> str:
             # Fallback if no args (shouldn't happen)
             return "Any"
 
-        # Special handling for UnionType (Python 3.10+ X | Y syntax)
-        # This includes types.UnionType from runtime unions
-        origin_str = str(origin)
-        if "UnionType" in origin_str or origin_str == "typing.Union":
+        # Special handling for Union (types.UnionType and typing.Union are unified in Python 3.14+)
+        if origin is typing.Union:
             if args:
                 # Format as X | Y | Z instead of Union[X, Y, Z]
                 formatted_args = [format_type(a) for a in args]
@@ -1664,6 +1662,7 @@ def format_type(type_hint: Any) -> str:
             origin_name = origin.__name__
         else:
             # For typing module types like Union
+            origin_str = str(origin)
             origin_name = origin_str.split(".")[-1] if "." in origin_str else origin_str
 
         if args:
