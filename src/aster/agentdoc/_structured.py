@@ -6,6 +6,7 @@ Extracts a common representation from Pydantic, dataclass, NamedTuple,
 TypedDict, attrs, Enum, and plain classes.
 """
 
+import annotationlib
 import contextlib
 import dataclasses
 import enum
@@ -225,7 +226,7 @@ def extract_callable_info(obj: Any) -> CallableInfo:
         if inspect.ismethod(obj) and hasattr(obj, "__func__"):
             sig_obj = obj.__func__
 
-        sig = inspect.signature(sig_obj)
+        sig = inspect.signature(sig_obj, annotation_format=annotationlib.Format.FORWARDREF)
 
         # Resolve annotations once: handles `from __future__ import annotations` (PEP 563)
         # and preserves Annotated[T, metadata] for description extraction.
@@ -241,7 +242,7 @@ def extract_callable_info(obj: Any) -> CallableInfo:
             try:
                 resolved = _resolve_type_hints(hint_target)
                 break
-            except (NameError, AttributeError, TypeError):
+            except NameError, AttributeError, TypeError:
                 continue
 
         signature_str = _format_signature_params(sig, resolved_hints=resolved)
@@ -251,7 +252,7 @@ def extract_callable_info(obj: Any) -> CallableInfo:
         docstring = _augment_docstring_with_annotated_descriptions(
             obj, sig, docstring, resolved_hints=resolved
         )
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         # Fallback for built-ins or C functions
         signature_str = "(...)"
         return_type = "Any"
@@ -621,7 +622,7 @@ def _extract_dataclass_fields(obj: type) -> list[FieldInfo]:
     # Resolve full hints (preserving Annotated metadata) for description extraction
     try:
         resolved = _resolve_type_hints(obj)
-    except (NameError, AttributeError, TypeError):
+    except NameError, AttributeError, TypeError:
         resolved = {}
 
     fields = []
@@ -695,8 +696,8 @@ def _extract_namedtuple_fields(obj: type) -> list[FieldInfo]:
     field_names = obj._fields
     try:
         field_types = _resolve_type_hints(obj)
-    except (NameError, AttributeError, TypeError):
-        field_types = inspect.get_annotations(obj)
+    except NameError, AttributeError, TypeError:
+        field_types = annotationlib.get_annotations(obj, format=annotationlib.Format.FORWARDREF)
     defaults = getattr(obj, "_field_defaults", {})
 
     for name in field_names:
@@ -716,8 +717,8 @@ def _extract_typeddict_fields(obj: type) -> list[FieldInfo]:
     """
     try:
         annotations = _resolve_type_hints(obj)
-    except (NameError, AttributeError, TypeError):
-        annotations = inspect.get_annotations(obj)
+    except NameError, AttributeError, TypeError:
+        annotations = annotationlib.get_annotations(obj, format=annotationlib.Format.FORWARDREF)
     required = getattr(obj, "__required_keys__", set())
     fields = []
     for name, type_hint in annotations.items():
@@ -803,7 +804,7 @@ def _augment_docstring_with_annotated_descriptions(
     if resolved_hints is None:
         try:
             resolved = _resolve_type_hints(func)
-        except (NameError, AttributeError, TypeError):
+        except NameError, AttributeError, TypeError:
             resolved = None
     else:
         resolved = resolved_hints
@@ -963,12 +964,12 @@ def _extract_plain_class_fields(obj: type) -> list[FieldInfo]:
     # Fall back to raw __annotations__ if resolution fails (e.g. forward refs).
     try:
         resolved_hints = _resolve_type_hints(obj)
-    except (NameError, AttributeError, TypeError):
+    except NameError, AttributeError, TypeError:
         resolved_hints = None
 
     # Collect annotation names across the full MRO (base-to-derived order) so that
     # inherited fields appear in doc() output.  We read each class's own
-    # inspect.get_annotations(klass) (own annotations only, PEP 649 compatible)
+    # annotationlib.get_annotations(klass, format=annotationlib.Format.FORWARDREF) (own annotations only, PEP 649 compatible)
     # and merge in MRO order: later (more-derived) entries override earlier ones,
     # so a child that re-declares a parent field keeps its own version.
     #
@@ -981,7 +982,9 @@ def _extract_plain_class_fields(obj: type) -> list[FieldInfo]:
         (c for c in obj.__mro__ if c is not object),
         key=lambda c: (len(c.__mro__), mro_index[c]),
     ):
-        for name, raw_hint in inspect.get_annotations(_klass).items():
+        for name, raw_hint in annotationlib.get_annotations(
+            _klass, format=annotationlib.Format.FORWARDREF
+        ).items():
             all_raw_annotations[name] = raw_hint
 
     for name, _raw_hint in all_raw_annotations.items():
@@ -1244,7 +1247,7 @@ def _extract_init_fields_from_method(init_method: Any, context_class: type) -> l
     # Get source code
     try:
         source = inspect.getsource(init_method)
-    except (OSError, TypeError, SyntaxError):
+    except OSError, TypeError, SyntaxError:
         return []
 
     # Dedent to handle indented class definitions (preserves relative indentation)
@@ -1426,7 +1429,7 @@ def _eval_type_annotation(type_source: str, cls: type) -> Any:
 
     try:
         return eval(type_source, eval_context)  # noqa: S307
-    except (NameError, AttributeError, TypeError, SyntaxError, ValueError):
+    except NameError, AttributeError, TypeError, SyntaxError, ValueError:
         return None
 
 

@@ -77,7 +77,7 @@ def _timestamp(raw: dict[str, object]) -> float | None:
             value = datetime.fromisoformat(value).timestamp()
         if isinstance(value, (float, int)) and not isinstance(value, bool):
             return float(value) if math.isfinite(value) else None
-    except (ValueError, OverflowError, OSError):
+    except ValueError, OverflowError, OSError:
         pass
     return None
 
@@ -153,7 +153,7 @@ def transcript_updates(records: list[SessionTranscriptEvent]) -> list[Any]:
             continue
         try:
             event = model.model_validate(raw)
-        except (ValidationError, ValueError, TypeError):
+        except ValidationError, ValueError, TypeError:
             logger.debug("Skipping invalid saved %s activity", kind)
             continue
         if isinstance(event, ToolCallEvent):

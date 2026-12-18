@@ -68,7 +68,7 @@ class AgentSnapshot(BaseModel):
         return v
 
     @staticmethod
-    def from_agent(agent: Any, *, strict: bool = False) -> "AgentSnapshot":
+    def from_agent(agent: Any, *, strict: bool = False) -> AgentSnapshot:
         """Extract serializable state from an agent.
 
         Args:

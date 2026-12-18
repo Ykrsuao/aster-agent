@@ -47,7 +47,7 @@ class CellSource:
             if callable(fn):
                 try:
                     fn._generated_source = source  # pyright: ignore[reportFunctionMemberAccess]
-                except (AttributeError, TypeError):
+                except AttributeError, TypeError:
                     # Built-in or decorated callables may reject attributes.
                     pass
         return {

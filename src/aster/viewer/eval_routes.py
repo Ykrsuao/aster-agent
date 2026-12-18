@@ -23,7 +23,7 @@ def _epoch_to_iso(epoch: str | float) -> str:
     """Convert a Unix epoch (seconds) to an ISO 8601 string."""
     try:
         return datetime.fromtimestamp(float(epoch), tz=UTC).isoformat()
-    except (ValueError, TypeError, OSError):
+    except ValueError, TypeError, OSError:
         return ""
 
 
@@ -182,11 +182,11 @@ def _parse_epoch(value: str | None) -> float | None:
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         pass
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
 
 
@@ -449,7 +449,7 @@ def get_experiment_summary_endpoint(
                 total_score += s
                 scored += 1
                 by_test_type[test_name]["score_sum"] += s
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 pass
 
         # matrix

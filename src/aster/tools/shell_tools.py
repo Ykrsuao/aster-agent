@@ -625,7 +625,7 @@ class ShellTools(Skill):
                 )
             ),
         ] = None,
-    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone]:
         """Stream command output line-by-line as it arrives, ending with a done event.
 
         Yields ``StreamEvent`` chunks (``.kind`` is "stdout"/"stderr", ``.text``
@@ -779,7 +779,7 @@ class ShellTools(Skill):
                     resolved,
                     read_specific_lines(resolved, line_nos, max_line_chars=self.max_file_bytes),
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 # Includes FileTooLargeError. Harvesting is fail-closed by
                 # design: no anchors is a supported outcome, a wrong anchor
                 # is not.

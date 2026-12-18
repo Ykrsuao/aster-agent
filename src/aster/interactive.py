@@ -170,7 +170,7 @@ class NeedInput(BaseModel):
         return None if value is None else f"{value.__module__}:{value.__qualname__}"
 
     @model_validator(mode="after")
-    def _one_answer_shape(self) -> "NeedInput":
+    def _one_answer_shape(self) -> NeedInput:
         if self.options is not None and self.answer_type is not None:
             raise ValueError("set options or answer_type, not both")
         return self
@@ -236,7 +236,7 @@ _SUMMARIZER_BUDGET_PCT = 0.75
 
 
 def _summarizer_budget(
-    llm: "UnifiedLLM",
+    llm: UnifiedLLM,
     fallback_reserve: int = 0,
     *,
     threshold_fraction: float = _SUMMARIZER_BUDGET_PCT,

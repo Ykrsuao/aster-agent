@@ -67,7 +67,7 @@ def _msg_to_dict(msg: Any) -> dict:
         return msg.model_dump(exclude_unset=True)
     try:
         return dict(msg)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         # repr/str may embed encrypted reasoning or credentials that structured
         # scrubbing cannot recognize. Unsupported objects are observable by type
         # only; never stringify their contents as a fallback.
@@ -338,7 +338,7 @@ def _to_ts(t: Any) -> float:
         return t.timestamp()
     try:
         return float(t)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
 
 

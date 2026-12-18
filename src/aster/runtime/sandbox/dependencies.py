@@ -41,7 +41,7 @@ def _record_matches(
                 located = cast(_LocatedFile, distribution.locate_file(path))
                 if located.exists():
                     found.add(root)
-    except (csv.Error, ValueError):
+    except csv.Error, ValueError:
         return None
     return found
 

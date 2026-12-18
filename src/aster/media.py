@@ -61,7 +61,7 @@ class Media:
         return self._vendor_metadata
 
     @classmethod
-    def from_file(cls, path: str | Path, **vendor_metadata: object) -> "Media":
+    def from_file(cls, path: str | Path, **vendor_metadata: object) -> Media:
         """Load media from a file path."""
         p = Path(path)
         data = p.read_bytes()
@@ -70,7 +70,7 @@ class Media:
         return cls.from_bytes(data, media_type=media_type, **vendor_metadata)
 
     @classmethod
-    def from_bytes(cls, data: bytes, *, media_type: str, **vendor_metadata: object) -> "Media":
+    def from_bytes(cls, data: bytes, *, media_type: str, **vendor_metadata: object) -> Media:
         """Create media from raw bytes with explicit media type."""
         b64 = base64.b64encode(data).decode("ascii")
         data_url = f"data:{media_type};base64,{b64}"
@@ -79,7 +79,7 @@ class Media:
         )
 
     @classmethod
-    def from_url(cls, url: str, *, media_type: str = "", **vendor_metadata: object) -> "Media":
+    def from_url(cls, url: str, *, media_type: str = "", **vendor_metadata: object) -> Media:
         """Create media from a URL (no download — URL is passed directly to the LLM)."""
         return cls(data_url=url, media_type=media_type, vendor_metadata=vendor_metadata or None)
 
@@ -125,7 +125,7 @@ class Image(Media):
     @classmethod
     def from_url(
         cls, url: str, *, media_type: str = "image/jpeg", **vendor_metadata: object
-    ) -> "Image":
+    ) -> Image:
         """Create an image from a URL (no download — URL is passed directly to the LLM)."""
         return cls(data_url=url, media_type=media_type, vendor_metadata=vendor_metadata or None)
 
@@ -144,7 +144,7 @@ class Audio(Media):
     @classmethod
     def from_url(
         cls, url: str, *, media_type: str = "audio/wav", **vendor_metadata: object
-    ) -> "Audio":
+    ) -> Audio:
         """Create audio from a URL."""
         return cls(data_url=url, media_type=media_type, vendor_metadata=vendor_metadata or None)
 
@@ -176,7 +176,7 @@ class Video(Media):
     @classmethod
     def from_url(
         cls, url: str, *, media_type: str = "video/mp4", **vendor_metadata: object
-    ) -> "Video":
+    ) -> Video:
         """Create a video reference from a URL (no download — URL is passed directly to the LLM)."""
         return cls(data_url=url, media_type=media_type, vendor_metadata=vendor_metadata or None)
 
@@ -195,6 +195,6 @@ class File(Media):
     @classmethod
     def from_url(
         cls, url: str, *, media_type: str = "application/pdf", **vendor_metadata: object
-    ) -> "File":
+    ) -> File:
         """Create a file reference from a URL."""
         return cls(data_url=url, media_type=media_type, vendor_metadata=vendor_metadata or None)

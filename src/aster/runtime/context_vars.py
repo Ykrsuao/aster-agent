@@ -30,7 +30,7 @@ _in_exec_middleware: contextvars.ContextVar[frozenset[int]] = contextvars.Contex
 # Context variable for LLM inheritance from parent agent
 # When a subagent is instantiated within generated code, it can inherit the parent's LLM
 # if the subagent class was defined without an LLM (class MyAgent(Agent): ...)
-_parent_agent_var: contextvars.ContextVar["Agent | None"] = contextvars.ContextVar(
+_parent_agent_var: contextvars.ContextVar[Agent | None] = contextvars.ContextVar(
     "parent_agent", default=None
 )
 

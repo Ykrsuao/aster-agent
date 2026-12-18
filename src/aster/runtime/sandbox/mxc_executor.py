@@ -74,7 +74,7 @@ def _find_linux_worker_pid(root_pid: int) -> int | None:
         for child_file in task_dir.glob("*/children"):
             try:
                 children.extend(int(tok) for tok in child_file.read_text(encoding="utf-8").split())
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
         if not children:
             break

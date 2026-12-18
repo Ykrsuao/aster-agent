@@ -80,7 +80,7 @@ class CaptureConfig(BaseModel):
     ] = False
 
     @model_validator(mode="after")
-    def _check(self) -> "CaptureConfig":
+    def _check(self) -> CaptureConfig:
         errors = []
         for name in ("max_stdout", "max_stderr", "max_error"):
             if getattr(self, name) <= 0:
@@ -128,7 +128,7 @@ class MediaCaptureConfig(BaseModel):
     ] = 5
 
     @model_validator(mode="after")
-    def _check(self) -> "MediaCaptureConfig":
+    def _check(self) -> MediaCaptureConfig:
         if self.max_attachments_per_execution <= 0:
             raise ValueError(
                 "Invalid MediaCaptureConfig:\n"
@@ -163,7 +163,7 @@ class FormatConfig(BaseModel):
     max_depth: Annotated[int | None, Field(description="Max nesting depth")] = 4
 
     @model_validator(mode="after")
-    def _check(self) -> "FormatConfig":
+    def _check(self) -> FormatConfig:
         errors = []
         for name in ("max_string", "max_length", "max_depth"):
             v = getattr(self, name)
@@ -238,7 +238,7 @@ class TruncationConfig(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _check(self) -> "TruncationConfig":
+    def _check(self) -> TruncationConfig:
         errors = []
         for name in ("max_context_tokens", "max_event_tokens"):
             v = getattr(self, name)
@@ -248,7 +248,7 @@ class TruncationConfig(BaseModel):
             raise ValueError("Invalid TruncationConfig:\n" + "\n".join(f"  - {e}" for e in errors))
         return self
 
-    def merge_with(self, other: "TruncationConfig | None") -> "TruncationConfig":
+    def merge_with(self, other: TruncationConfig | None) -> TruncationConfig:
         """Merge with another config (other takes precedence for explicitly-set fields).
 
         Sub-configs (``capture``, ``media_capture``, ``event_format``,

@@ -126,7 +126,7 @@ def _configured_reasoning(name: str) -> dict[str, Any]:
         selection = config.get("reasoning_level")
         if selection is not None:
             declaration.settings(selection)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         # An invalid alias must not break inspection of an otherwise usable session.
         return _reasoning_status(None, None, None, {})
     levels = None if declaration.levels is None else tuple(declaration.levels)

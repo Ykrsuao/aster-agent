@@ -124,7 +124,7 @@ def prompt_workspace_trust(workspace: Path) -> bool:
                             pending = bool(select.select([app.input.fileno()], [], [], 0)[0])
                         if not pending:
                             return
-                except (OSError, ValueError):
+                except OSError, ValueError:
                     app.exit(exception=EOFError())
 
             # Only input arriving after the page is visible can confirm trust.
@@ -170,7 +170,7 @@ def prompt_workspace_trust(workspace: Path) -> bool:
                 }
             ),
         ).prompt()
-    except (EOFError, KeyboardInterrupt):
+    except EOFError, KeyboardInterrupt:
         raise click.Abort() from None
     if result != "trust":
         raise click.exceptions.Exit(0)

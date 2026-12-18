@@ -67,7 +67,7 @@ class PredictStrategy(GenerationStrategy):
             '''Analyze data and return structured results.'''
     """
 
-    def __init__(self, config: "PredictConfig | None" = None):
+    def __init__(self, config: PredictConfig | None = None):
         """Initialize PREDICT strategy.
 
         Args:
@@ -150,7 +150,7 @@ class PredictStrategy(GenerationStrategy):
         Try again with valid JSON output."""
         ...
 
-    async def execute(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def execute(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         """Execute PREDICT strategy.
 
         Args:
@@ -203,7 +203,7 @@ class PredictStrategy(GenerationStrategy):
                 record=False,
             )
 
-    async def _execute_inner(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def _execute_inner(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         """Actual PREDICT body — wrapped by :meth:`execute` for BeforeTurn/AfterTurn."""
         # Return type is pre-resolved by _execute_with_generation (handles PEP 563).
         return_type = call.return_type
@@ -383,7 +383,7 @@ class PredictStrategy(GenerationStrategy):
 
     @strategy(TemplateStrategy())
     async def _build_task_message(
-        self, runtime: RuntimeServices, original_call: "CurrentCall"
+        self, runtime: RuntimeServices, original_call: CurrentCall
     ) -> str:
         """
         # Your task
@@ -397,7 +397,7 @@ class PredictStrategy(GenerationStrategy):
         """
         ...
 
-    def _assert_param_sizes(self, call: "CurrentCall") -> None:
+    def _assert_param_sizes(self, call: CurrentCall) -> None:
         """Raise ValueError if any parameter's repr size exceeds max_param_chars.
 
         PredictStrategy makes a single-shot call — a silently truncated input produces

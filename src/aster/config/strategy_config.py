@@ -159,7 +159,7 @@ class CodeActConfig(BaseModel):
     # or ``None`` to disable.
     prefill: Any = Field(default_factory=_default_prefill)
 
-    def merge_with(self, other: "CodeActConfig") -> "CodeActConfig":
+    def merge_with(self, other: CodeActConfig) -> CodeActConfig:
         if not other.model_fields_set:
             raise ValueError(
                 "merge_with() received a config with no model_fields_set. "
@@ -200,7 +200,7 @@ class PredictConfig(BaseModel):
     #   clearer for downstream tool-using models that read this history.
     output_serialization: Literal["event", "tool_call"] = "event"
 
-    def merge_with(self, other: "PredictConfig") -> "PredictConfig":
+    def merge_with(self, other: PredictConfig) -> PredictConfig:
         if not other.model_fields_set:
             raise ValueError(
                 "merge_with() received a config with no model_fields_set. "
@@ -224,7 +224,7 @@ class ReflexionConfig(BaseModel):
     temperature: float | None = None
     top_p: float | None = None
 
-    def merge_with(self, other: "ReflexionConfig") -> "ReflexionConfig":
+    def merge_with(self, other: ReflexionConfig) -> ReflexionConfig:
         if not other.model_fields_set:
             raise ValueError(
                 "merge_with() received a config with no model_fields_set. "

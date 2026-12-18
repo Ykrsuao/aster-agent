@@ -583,7 +583,7 @@ async def test_stress_concurrent_producers_consumers(producer: ProducerHelper, m
                 item = await asyncio.wait_for(ch.get(), timeout=0.5)
                 async with lock:
                     consumed.append(item)
-            except (TimeoutError, asyncio.CancelledError):
+            except TimeoutError, asyncio.CancelledError:
                 break
 
     # Start 3 consumers

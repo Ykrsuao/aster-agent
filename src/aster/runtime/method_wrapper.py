@@ -29,6 +29,7 @@ Three behaviours differ from the non-generator wrappers, deliberately:
   early is ordinary control flow, not a failure.
 """
 
+import annotationlib
 import asyncio
 import inspect
 import logging
@@ -83,7 +84,7 @@ def create_agent_method_wrapper(
     *,
     needs_generation: bool,
     needs_tracing: bool,
-    strategy: "GenerationStrategy | None",
+    strategy: GenerationStrategy | None,
     cached_source_code: str | None = None,
 ) -> Callable[..., Any]:
     """Create a wrapper for an agent method with unified behavior.
@@ -158,8 +159,10 @@ def create_agent_method_wrapper(
                     if _name in kwargs
                 }
                 try:
-                    _user_params = inspect.signature(original_func).parameters
-                except (TypeError, ValueError):
+                    _user_params = inspect.signature(
+                        original_func, annotation_format=annotationlib.Format.FORWARDREF
+                    ).parameters
+                except TypeError, ValueError:
                     _user_params = {}
                 # Call-site model overrides, unless the method declares the name.
                 for _name in ("llm", "decision_model"):

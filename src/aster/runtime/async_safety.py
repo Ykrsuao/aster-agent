@@ -104,7 +104,7 @@ concurrent.futures.as_completed = _safe_as_completed  # type: ignore[assignment]
 
 
 @contextmanager
-def agent_async_safety_context() -> Generator[None, None, None]:
+def agent_async_safety_context() -> Generator[None]:
     """Context manager that enables runtime safety checks for agent code.
 
     Use this around agent code execution to catch cross-block Future.result() calls:

@@ -156,7 +156,7 @@ async def monitor(cmd: str):
                         import signal
 
                         os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
+                except ProcessLookupError, OSError:
                     if proc.returncode is None:
                         try:
                             proc.kill()

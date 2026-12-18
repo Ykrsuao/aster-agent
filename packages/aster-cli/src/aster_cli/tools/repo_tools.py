@@ -371,7 +371,7 @@ def _extract_symbols(path: Path, lang: str, max_symbols: int = 200) -> list[str]
 
     try:
         text = path.read_text(errors="replace")
-    except (OSError, PermissionError):
+    except OSError, PermissionError:
         return []
 
     symbols: list[str] = []

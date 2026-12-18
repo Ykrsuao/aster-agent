@@ -159,7 +159,7 @@ def _project_memory_document(workspace: str | Path) -> tuple[Path, dict[str, Any
         value = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
         value = {}
-    except (OSError, UnicodeError, yaml.YAMLError):
+    except OSError, UnicodeError, yaml.YAMLError:
         raise ValueError("Project memory settings could not be read.") from None
     if not isinstance(value, dict):
         raise ValueError("Project settings must be a mapping.")

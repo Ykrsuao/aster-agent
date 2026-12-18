@@ -28,7 +28,7 @@ async def _stream_bash_lines(
     cwd: str | None = None,
     ok_codes: tuple[int, ...] = (0,),
     error_prefix: str = "Command failed",
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     """Stream stdout lines from a BashSession command, handling line buffering.
 
     Shared implementation for run(), rg(), and find() sources.

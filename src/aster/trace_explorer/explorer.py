@@ -339,7 +339,7 @@ def _io_json_field(
             parsed = json.loads(raw) if isinstance(raw, str) else raw
             if isinstance(parsed, dict) and field_name in parsed:
                 return parsed[field_name]
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             pass
     for k in native_keys:
         v = attrs.get(k)
@@ -575,7 +575,7 @@ def _extract_messages(attrs: dict[str, Any]) -> list[LLMMessage]:
             try:
                 idx_str = key.split(".")[2]
                 indices.add(int(idx_str))
-            except (IndexError, ValueError):
+            except IndexError, ValueError:
                 continue
 
     if not indices:
@@ -603,7 +603,7 @@ def _extract_messages(attrs: dict[str, Any]) -> list[LLMMessage]:
                     try:
                         tc_idx = int(key.split(".")[5])
                         tc_indices.add(tc_idx)
-                    except (IndexError, ValueError):
+                    except IndexError, ValueError:
                         continue
 
             for tc_idx in sorted(tc_indices):
@@ -735,7 +735,7 @@ def _extract_reasoning_content(attrs: dict[str, Any]) -> str:
     if isinstance(output_value, str) and "reasoning_content" in output_value:
         try:
             parsed = json.loads(output_value)
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             parsed = None
         if isinstance(parsed, dict):
             add(parsed.get("reasoning_content"))
@@ -766,7 +766,7 @@ def _extract_invocation_parameters(attrs: dict[str, Any]) -> dict[str, Any]:
     if params_str:
         try:
             return json.loads(params_str)
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             pass
     return {}
 
@@ -799,7 +799,7 @@ def _extract_tools(attrs: dict[str, Any]) -> list[ToolDefinition]:
                             parameters=func.get("parameters", {}),
                         )
                     )
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 pass
 
         idx += 1
@@ -914,14 +914,14 @@ def _parse_trace_from_spans(spans: list[dict[str, Any]]) -> list[AgentSession]:
             span_args = (
                 json.loads(span_args_raw) if isinstance(span_args_raw, str) else span_args_raw
             )
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             span_args = []
 
         try:
             span_kwargs = (
                 json.loads(span_kwargs_raw) if isinstance(span_kwargs_raw, str) else span_kwargs_raw
             )
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             span_kwargs = {}
 
         # Result might be JSON or plain string
@@ -929,7 +929,7 @@ def _parse_trace_from_spans(spans: list[dict[str, Any]]) -> list[AgentSession]:
         if isinstance(span_result_raw, str):
             try:
                 span_result = json.loads(span_result_raw)
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 span_result = span_result_raw
 
         session = AgentSession(
@@ -3058,7 +3058,7 @@ class TraceExplorer:
                                 if len(result) > max_len:
                                     return result[:max_len] + "..."
                                 return result
-                        except (json.JSONDecodeError, TypeError):
+                        except json.JSONDecodeError, TypeError:
                             pass
 
         # Fallback: look at execution turns for errors or meaningful output
@@ -3291,7 +3291,7 @@ class TraceExplorer:
                                 )
                             else:
                                 code_preview = _first_code_line(code)
-                        except (json.JSONDecodeError, TypeError):
+                        except json.JSONDecodeError, TypeError:
                             pass
                     elif tc.function_name == "return_result":
                         code_preview = "return_result(...)"
@@ -3377,7 +3377,7 @@ class TraceExplorer:
                 if _is_python_tool(tool_name) and isinstance(args, dict) and "code" in args:
                     return args["code"]
                 return _pformat(args, max_string=200 if concise else 5000)
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 return args_json
 
         def format_exec_output(exec_turn: ExecutionTurn) -> str | None:
@@ -3605,7 +3605,7 @@ class TraceExplorer:
                 if _is_python_tool(tool_name) and isinstance(args, dict) and "code" in args:
                     return args["code"]
                 return _pformat(args, max_string=5000)
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 return args_json
 
         lines = []
@@ -3789,7 +3789,7 @@ class TraceExplorer:
                     # matching code before borrowing a later turn's context.
                     try:
                         args = json.loads(tc.arguments)
-                    except (TypeError, ValueError):
+                    except TypeError, ValueError:
                         continue
                     matches = (
                         bool(turn.code) and isinstance(args, dict) and args.get("code") == turn.code
@@ -3867,7 +3867,7 @@ class TraceExplorer:
                                 lines.extend(indent(trunc(args["code"]), "    "))
                             else:
                                 lines.extend(indent(trunc(_pformat(args, max_string=5000)), "    "))
-                        except (json.JSONDecodeError, TypeError):
+                        except json.JSONDecodeError, TypeError:
                             lines.extend(indent(trunc(tc.arguments), "    "))
                         lines.append("  </tool_call>")
 

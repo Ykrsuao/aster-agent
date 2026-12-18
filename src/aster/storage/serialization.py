@@ -25,6 +25,7 @@ Envelope format for non-primitive types::
 
 from __future__ import annotations
 
+import annotationlib
 import dataclasses
 import enum
 import importlib
@@ -629,14 +630,24 @@ def _deserialize_envelope(blob: dict[str, Any], allowlist: set[str], depth: int)
     if envelope_type == _DATACLASS:
         # Lenient: filter to accepted kwargs, let defaults fill gaps
         deserialized_data = _deserialize_fields(data, allowlist, depth)
-        accepted = {p.name for p in inspect.signature(cls).parameters.values()}
+        accepted = {
+            p.name
+            for p in inspect.signature(
+                cls, annotation_format=annotationlib.Format.FORWARDREF
+            ).parameters.values()
+        }
         filtered = {k: v for k, v in deserialized_data.items() if k in accepted}
         return cls(**filtered)
 
     if envelope_type == _DICT_CLASS:
         # @snapshotable: deserialize data, filter extra keys to __init__ params
         deserialized_data = _deserialize_fields(data, allowlist, depth)
-        accepted = {p.name for p in inspect.signature(cls.__init__).parameters.values()} - {"self"}
+        accepted = {
+            p.name
+            for p in inspect.signature(
+                cls.__init__, annotation_format=annotationlib.Format.FORWARDREF
+            ).parameters.values()
+        } - {"self"}
         filtered = {k: v for k, v in deserialized_data.items() if k in accepted}
         obj = cls(**filtered)
         # Set any remaining attrs that aren't __init__ params but were in vars()
@@ -695,6 +706,6 @@ def _import_class(fqn: str) -> type:
             for attr in parts[i:]:
                 obj = getattr(obj, attr)
             return obj  # type: ignore[return-value]
-        except (ImportError, AttributeError):
+        except ImportError, AttributeError:
             continue
     raise DeserializationError(f"Cannot import class {fqn!r}: module or attribute not found")

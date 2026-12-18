@@ -220,7 +220,7 @@ class ViewerEventExporter(SpanExporter):
                         cur = int(e.get("step", 0))
                     else:
                         break
-        except (OSError, json.JSONDecodeError, ValueError):
+        except OSError, json.JSONDecodeError, ValueError:
             pass
         return cur
 
@@ -361,7 +361,7 @@ class ViewerEventExporter(SpanExporter):
         if isinstance(iv, str):
             try:
                 code = str(json.loads(iv).get("code", "") or "")
-            except (json.JSONDecodeError, AttributeError, TypeError):
+            except json.JSONDecodeError, AttributeError, TypeError:
                 code = ""
         code_length = int(at.get("code.length", len(code)) or len(code))
 

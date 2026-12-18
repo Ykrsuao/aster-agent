@@ -200,12 +200,12 @@ def diagnostic_context(
                 )
         found = entries().get(alias) if alias else None
         context["effective_alias_source"] = str(found[1]) if found else None
-    except (OSError, ValueError, yaml.YAMLError):
+    except OSError, ValueError, yaml.YAMLError:
         pass  # A broken registry file must not hide the error being reported.
     if stage == "interfaces" and model and endpoint and remaining and remaining > 0:
         try:
             address = normalize_endpoint(endpoint)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             address = None
         if address:
             context["rerun_command"] = shlex.join(

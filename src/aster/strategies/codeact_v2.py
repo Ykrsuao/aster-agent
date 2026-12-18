@@ -34,7 +34,7 @@ class CodeActV2(CodeActStrategy):
 
     def __init__(
         self,
-        config: "CodeActConfig | None" = None,
+        config: CodeActConfig | None = None,
         *,
         error_formatter: Any = None,
     ) -> None:
@@ -125,7 +125,7 @@ class CodeActV2(CodeActStrategy):
         return escape(text, quote=False)
 
     @staticmethod
-    def _cell_state(call: "CurrentCall | None") -> dict[str, dict[str, str]]:
+    def _cell_state(call: CurrentCall | None) -> dict[str, dict[str, str]]:
         """Use one visibility rule for compact context and the complete state builtin."""
         live_locals = None if call is None else (call.execution_locals or call.session_locals)
         inputs = {} if call is None else call.bound_parameters()
@@ -202,7 +202,7 @@ class CodeActV2(CodeActStrategy):
             lines.extend(("", "Cell locals (includes method inputs): none"))
         return "\n".join(lines)
 
-    def _build_builtins(self, runtime: RuntimeServices, call: "CurrentCall") -> dict[str, Any]:
+    def _build_builtins(self, runtime: RuntimeServices, call: CurrentCall) -> dict[str, Any]:
         builtins = super()._build_builtins(runtime, call)
 
         def python_cell_state() -> dict[str, dict[str, str]]:

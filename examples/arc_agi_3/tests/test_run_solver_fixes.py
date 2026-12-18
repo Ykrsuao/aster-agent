@@ -78,7 +78,7 @@ def test_broker_stdin_wait_catches_keyboardinterrupt():
     try:
         try:
             raise KeyboardInterrupt  # Ctrl-C during `for line in sys.stdin`
-        except (Exception, KeyboardInterrupt):
+        except Exception, KeyboardInterrupt:
             pass
         reached_close = True  # falls through to the bounded close
     except KeyboardInterrupt:

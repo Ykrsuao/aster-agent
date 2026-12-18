@@ -6,6 +6,7 @@ The @strategy decorator is used to override generation strategies on specific me
 Agent configuration is done via class-level parameters: class MyAgent(Agent, llm=llm)
 """
 
+import annotationlib
 import inspect
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
@@ -24,12 +25,15 @@ R = TypeVar("R")
 
 
 def strategy(
-    strategy_instance: "GenerationStrategyABC | None" = None,
-    context: "ScopedContext | dict[str, Any] | None" = None,
+    strategy_instance: GenerationStrategyABC | None = None,
+    context: ScopedContext | dict[str, Any] | None = None,
     *,
-    llm: "UnifiedLLM | str | Callable[[Any], UnifiedLLM] | None" = None,
-    decision_model: "UnifiedDecisionModel | str | Callable[[Any], UnifiedDecisionModel] | None" = None,
-    truncation: "TruncationConfig | None" = None,
+    llm: UnifiedLLM | str | Callable[[Any], UnifiedLLM] | None = None,
+    decision_model: UnifiedDecisionModel
+    | str
+    | Callable[[Any], UnifiedDecisionModel]
+    | None = None,
+    truncation: TruncationConfig | None = None,
 ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """Strategy decorator for agent methods.
 
@@ -134,7 +138,9 @@ def strategy(
 
         # Detect standalone functions (no 'self' as first parameter).
         # Each call creates a fresh agent stub — no state, no history.
-        _params = list(inspect.signature(func).parameters)
+        _params = list(
+            inspect.signature(func, annotation_format=annotationlib.Format.FORWARDREF).parameters
+        )
         is_standalone = not _params or _params[0] != "self"
 
         if decision_model is not None:

@@ -140,7 +140,7 @@ async def _viewer(tmp_path: Path):
                     while True:
                         try:
                             response = await client.post("/v1/sync")
-                        except (httpx.ConnectError, httpx.TimeoutException):
+                        except httpx.ConnectError, httpx.TimeoutException:
                             if process.returncode is not None:
                                 pytest.fail(log_path.read_text(encoding="utf-8", errors="replace"))
                         else:

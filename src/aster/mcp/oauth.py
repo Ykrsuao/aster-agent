@@ -227,8 +227,8 @@ class OAuthHandler:
         self,
         config: OAuthConfig,
         manual: bool = False,
-        code_prompt: "Callable[[str], Awaitable[str]] | None" = None,
-        browser_open: "Callable[[str], Awaitable[bool]] | None" = None,
+        code_prompt: Callable[[str], Awaitable[str]] | None = None,
+        browser_open: Callable[[str], Awaitable[bool]] | None = None,
     ):
         """Initialize OAuth handler.
 
@@ -1012,7 +1012,7 @@ def _load_cached_token(server_url: str) -> OAuthToken | None:
         # An open Windows read handle prevents atomic replacement by a writer.
         with _secret_lock(_token_cache_path()) as path:
             data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     if not isinstance(data, dict):
         return None
@@ -1045,7 +1045,7 @@ def _save_cached_token(server_url: str, token: OAuthToken) -> None:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict):
                     data = {}
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 data = {}
             data[server_url] = {
                 "access_token": token.access_token,
@@ -1133,8 +1133,8 @@ async def handle_mcp_oauth(
     scope: str | None = None,
     open_browser: bool = True,
     manual: bool = False,
-    code_prompt: "Callable[[str], Awaitable[str]] | None" = None,
-    browser_open: "Callable[[str], Awaitable[bool]] | None" = None,
+    code_prompt: Callable[[str], Awaitable[str]] | None = None,
+    browser_open: Callable[[str], Awaitable[bool]] | None = None,
     use_cache: bool = True,
     timeout: float | None = None,
     *,

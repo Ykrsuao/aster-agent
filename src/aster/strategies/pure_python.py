@@ -15,6 +15,7 @@ Strategy Variants:
 - TaskMessagePurePythonStrategy: All instructions in task message (condensed after success)
 """
 
+import annotationlib
 import ast
 import inspect
 import logging
@@ -78,7 +79,7 @@ class GenerationSession:
     max_iterations: int
     max_retries: int
     target_method_name: str
-    event_manager: "EventManager | None" = None  # Optional event manager for Out[n]
+    event_manager: EventManager | None = None  # Optional event manager for Out[n]
     iteration: int = 0
     execution_count: int = 0
     error_count: int = 0
@@ -165,7 +166,7 @@ class PurePythonStrategy(CompositeStrategy):
         *,
         max_iterations: int = 10,
         max_retries: int = 3,
-        prefill: "Prefill | None" = None,
+        prefill: Prefill | None = None,
     ):
         if prefill is None:
             from aster.strategies.prefill import InspectInputsPrefill
@@ -251,7 +252,7 @@ class PurePythonStrategy(CompositeStrategy):
     _SESSION_INTERNAL_KEYS = frozenset({"Out", "__repl_captured_locals__"})
 
     @staticmethod
-    def _sync_session_locals(call: "CurrentCall", session: "GenerationSession") -> None:
+    def _sync_session_locals(call: CurrentCall, session: GenerationSession) -> None:
         """Write back session_locals to caller's dict, filtering session internals."""
         if call.session_locals is None:
             return
@@ -263,7 +264,7 @@ class PurePythonStrategy(CompositeStrategy):
         call.session_locals.clear()
         call.session_locals.update(filtered)
 
-    async def execute(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def execute(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         session = self._initialize_session(call, runtime)
 
         # Seed session_locals from caller-provided dict (persistent stack)
@@ -509,9 +510,7 @@ class PurePythonStrategy(CompositeStrategy):
         self._sync_session_locals(call, session)
         raise session.build_failure_error()
 
-    def _initialize_session(
-        self, call: "CurrentCall", runtime: RuntimeServices
-    ) -> GenerationSession:
+    def _initialize_session(self, call: CurrentCall, runtime: RuntimeServices) -> GenerationSession:
         session = GenerationSession(
             max_iterations=self.max_iterations,
             max_retries=self.max_retries,
@@ -529,7 +528,7 @@ class PurePythonStrategy(CompositeStrategy):
     async def _run_prefill(
         self,
         runtime: RuntimeServices,
-        call: "CurrentCall",
+        call: CurrentCall,
         builtins: dict[str, Any],
         session: GenerationSession,
     ) -> None:
@@ -778,7 +777,7 @@ class PurePythonStrategy(CompositeStrategy):
                 execution_count=session.execution_count,
             )
 
-    def _is_task_complete(self, result: Any, runtime: RuntimeServices, call: "CurrentCall") -> bool:
+    def _is_task_complete(self, result: Any, runtime: RuntimeServices, call: CurrentCall) -> bool:
         if result.has_return:
             return True
 
@@ -789,11 +788,11 @@ class PurePythonStrategy(CompositeStrategy):
         try:
             hints = get_type_hints(method, include_extras=True)
             return_type = hints.get("return", inspect.Parameter.empty)
-        except (NameError, TypeError, AttributeError):
+        except NameError, TypeError, AttributeError:
             try:
-                sig = inspect.signature(method)
+                sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
                 return_type = sig.return_annotation
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 return False
 
         if return_type in (inspect.Signature.empty, type(None), None):
@@ -802,7 +801,7 @@ class PurePythonStrategy(CompositeStrategy):
         return False
 
     async def _finalize_success(
-        self, runtime: RuntimeServices, result: Any, call: "CurrentCall", session: GenerationSession
+        self, runtime: RuntimeServices, result: Any, call: CurrentCall, session: GenerationSession
     ) -> tuple[bool, Any]:
         logger.info("[PURE_PYTHON] Task complete - validating and returning result")
 
@@ -901,7 +900,7 @@ class PurePythonStrategy(CompositeStrategy):
 
     @strategy(TemplateStrategy())
     async def _build_task_message(
-        self, runtime: RuntimeServices, original_call: "CurrentCall"
+        self, runtime: RuntimeServices, original_call: CurrentCall
     ) -> str:
         """
         # Your task
@@ -914,7 +913,7 @@ class PurePythonStrategy(CompositeStrategy):
         """
         ...
 
-    def _build_builtins(self, runtime: RuntimeServices, call: "CurrentCall") -> dict[str, Any]:
+    def _build_builtins(self, runtime: RuntimeServices, call: CurrentCall) -> dict[str, Any]:
         def emit_message(text: str) -> None:
             runtime.event_manager.add(Message(content=str(text)), record=False)
 
@@ -925,12 +924,12 @@ class PurePythonStrategy(CompositeStrategy):
         method = getattr(runtime.agent, call.method_name, None)
         if method and callable(method):
             try:
-                sig = inspect.signature(method)
+                sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
                 param_names = [p for p in sig.parameters.keys() if p != "self"]
                 for i, name in enumerate(param_names):
                     if i < len(call.args):
                         builtins[name] = call.args[i]
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 pass
 
         # Always inject call kwargs (CurrentCall.from_method maps positional

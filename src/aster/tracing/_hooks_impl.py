@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """OpenTelemetry hooks implementation following OpenInference conventions."""
 
+import annotationlib
 import contextlib
 import difflib
 import inspect
@@ -246,7 +247,7 @@ class OpenInferenceHooks:
             method = getattr(agent, method_name, None)
             if method:
                 # Get signature
-                sig = inspect.signature(method)
+                sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
                 span.set_attribute("agent.method_signature", f"{method_name}{sig}")
 
                 # Get first line of docstring
@@ -261,7 +262,7 @@ class OpenInferenceHooks:
                     cwd = os.getcwd()
                     rel_path = os.path.relpath(agent_file, cwd)
                     span.set_attribute("agent.file_path", rel_path)
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     pass
         except Exception:
             pass

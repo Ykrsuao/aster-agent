@@ -234,7 +234,7 @@ class GatewayUsage:
                 else:
                     data = cached[1]
                 return _limits(data, account)
-        except (httpx.HTTPError, ValueError, TimeoutError):
+        except httpx.HTTPError, ValueError, TimeoutError:
             return None
 
     async def enrich(self, response: LLMResponse, source: Connection) -> Observation | None:
@@ -257,7 +257,7 @@ class GatewayUsage:
                 facts = await self.refresh(account)
                 observation.facts = facts or {}
                 return observation
-        except (httpx.HTTPError, ValueError, TimeoutError):
+        except httpx.HTTPError, ValueError, TimeoutError:
             return observation
 
     async def close(self) -> None:

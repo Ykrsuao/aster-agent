@@ -141,7 +141,7 @@ def unregister_code_exec(exec_id: str) -> None:
 
 
 @contextmanager
-def code_exec_context(code: str | None = None) -> Generator[str, None, None]:
+def code_exec_context(code: str | None = None) -> Generator[str]:
     """Context manager tracking a Python code execution for ``/activity``."""
     exec_id = register_code_exec(code)
     try:
@@ -198,7 +198,7 @@ def llm_call_context(
     prompt_tokens: int | None = None,
     endpoint: str | None = None,
     **extra_metadata: Any,
-) -> Generator[str, None, None]:
+) -> Generator[str]:
     """Context manager for tracking LLM calls.
 
     Usage:
@@ -433,7 +433,7 @@ def install_debug_handler(dump_dir: Path | None = None) -> None:
     try:
         signal.signal(debug_signal, _debug_signal_handler)
         _handler_installed = True
-    except (ValueError, OSError):
+    except ValueError, OSError:
         # Can't set signal handler (not main thread, or platform issue)
         pass
 

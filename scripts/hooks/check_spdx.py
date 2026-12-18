@@ -20,7 +20,7 @@ for filename in sys.argv[1:]:
     try:
         with open(filename) as f:
             content = f.read()
-    except (UnicodeDecodeError, PermissionError):
+    except UnicodeDecodeError, PermissionError:
         continue
 
     head = content.split("\n", SEARCH_LINES)[:SEARCH_LINES]

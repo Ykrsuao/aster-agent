@@ -403,7 +403,7 @@ class GameTracker:
                 continue
             try:
                 self.stats.update(json.loads(raw))
-            except (json.JSONDecodeError, ValueError):
+            except json.JSONDecodeError, ValueError:
                 continue
 
     @property
@@ -436,7 +436,7 @@ def resolve_container(path: Path) -> Path | None:
 def read_status(container: Path) -> dict:
     try:
         return json.loads((container / "status.json").read_text())
-    except (OSError, json.JSONDecodeError, ValueError):
+    except OSError, json.JSONDecodeError, ValueError:
         return {}
 
 

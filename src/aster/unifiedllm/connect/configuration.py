@@ -272,7 +272,7 @@ def save(provider: str, values: dict[str, str], *, path: Path | None = None) -> 
     try:
         load_secrets_into_env()
         reload_registry()
-    except (ValueError, OSError, yaml.YAMLError):
+    except ValueError, OSError, yaml.YAMLError:
         result["warning"] = (
             "The model was saved, but reloading settings failed. Check the configuration files before selecting it."
         )

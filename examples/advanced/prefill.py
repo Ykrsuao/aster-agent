@@ -18,7 +18,7 @@ class Task:
     status: str = "pending"
     assignee: str | None = None
     due: date | None = None
-    children: list["Task"] = field(default_factory=list)
+    children: list[Task] = field(default_factory=list)
 
 
 class Messenger:

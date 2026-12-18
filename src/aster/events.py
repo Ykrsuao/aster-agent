@@ -248,7 +248,7 @@ def _json_safe(value: Any) -> Any:
         return value
     try:
         to_json(value)
-    except (PydanticSerializationError, TypeError, ValueError):
+    except PydanticSerializationError, TypeError, ValueError:
         from aster.agentdoc import pformat
         from aster.config.truncation_config import FormatConfig
 

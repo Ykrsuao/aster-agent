@@ -77,7 +77,7 @@ def analyze_store(path: Path) -> dict | None:
             try:
                 for t in json.loads(r[idx["tags"]]):
                     tags[t] += 1
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 pass
     return {
         "total": len(rows),

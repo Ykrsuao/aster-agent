@@ -34,7 +34,7 @@ def _parse(code: str) -> _Request | None:
         tree = ast.parse(code)
         if any(index >= 128 for index, _ in enumerate(ast.walk(tree))):
             return None
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+    except SyntaxError, ValueError, RecursionError, MemoryError:
         return None
     if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Expr):
         return None
@@ -115,6 +115,6 @@ def plan_file_executor(
             return None
         try:
             arguments["path"] = host_path(path)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return None
     return PlanFileExecutor(request, files, arguments, allowed, timeout)

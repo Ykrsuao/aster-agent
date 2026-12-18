@@ -39,7 +39,7 @@ class OutAccessor:
         event_manager: EventManager reference for querying execution outputs.
     """
 
-    def __init__(self, event_manager: "EventManager | None"):
+    def __init__(self, event_manager: EventManager | None):
         """Initialize OutAccessor.
 
         Args:

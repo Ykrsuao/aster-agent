@@ -781,7 +781,7 @@ class SessionStore:
             return None
         try:
             raw = json.loads(data)
-        except (TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        except TypeError, UnicodeDecodeError, json.JSONDecodeError:
             logger.debug("Skipping corrupt session event in %s", path, exc_info=True)
             return None
         return raw if isinstance(raw, dict) else None
@@ -810,7 +810,7 @@ class SessionStore:
                     ).fetchall()
             finally:
                 connection.close()
-        except (OSError, sqlite3.Error):
+        except OSError, sqlite3.Error:
             logger.debug("Could not read session database %s", path, exc_info=True)
             return []
 
@@ -838,7 +838,7 @@ class SessionStore:
             # ACP renders these seconds as UTC datetimes. Validate here so all
             # readers share the same fallback, including oversized JSON ints.
             datetime.fromtimestamp(timestamp, UTC)
-        except (ValueError, OverflowError, OSError):
+        except ValueError, OverflowError, OSError:
             return fallback
         return timestamp
 

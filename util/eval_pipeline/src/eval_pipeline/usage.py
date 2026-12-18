@@ -24,7 +24,7 @@ class TokenUsageSummary(BaseModel):
     model_config = {"extra": "forbid"}
 
     @classmethod
-    def from_counts(cls, **counts: Any) -> "TokenUsageSummary":
+    def from_counts(cls, **counts: Any) -> TokenUsageSummary:
         values: dict[str, Any] = {"records": 1}
         for name in TOKEN_DIMENSIONS:
             value = counts.get(name)
@@ -34,7 +34,7 @@ class TokenUsageSummary(BaseModel):
         return cls(**values)
 
     @classmethod
-    def merge(cls, summaries: Iterable["TokenUsageSummary"]) -> "TokenUsageSummary":
+    def merge(cls, summaries: Iterable[TokenUsageSummary]) -> TokenUsageSummary:
         values: dict[str, Any] = {"records": 0}
         for name in TOKEN_DIMENSIONS:
             values[f"known_{name}"] = 0

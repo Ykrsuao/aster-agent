@@ -195,7 +195,7 @@ def approval_preview(code: str) -> ApprovalPreview:
     }
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+    except SyntaxError, ValueError, RecursionError, MemoryError:
         return fallback
     calls: list[ast.Call] = []
     for index, node in enumerate(ast.walk(tree)):

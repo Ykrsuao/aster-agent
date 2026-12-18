@@ -196,8 +196,8 @@ def _extract_types_from_callable(attr: Any, discovered: set[type]) -> None:
         resolved = {}
 
     try:
-        sig = inspect.signature(attr)
-    except (ValueError, TypeError):
+        sig = inspect.signature(attr, annotation_format=annotationlib.Format.FORWARDREF)
+    except ValueError, TypeError:
         # Can't introspect the signature; rely on whatever get_type_hints gave us.
         for hint in resolved.values():
             _extract_types_from_hint(hint, discovered)
@@ -216,7 +216,7 @@ def _extract_types_from_callable(attr: Any, discovered: set[type]) -> None:
         elif isinstance(annotation, str):
             try:
                 _extract_types_from_hint(eval(annotation, eval_context), discovered)  # noqa: S307
-            except (NameError, AttributeError, TypeError, SyntaxError, ValueError):
+            except NameError, AttributeError, TypeError, SyntaxError, ValueError:
                 pass  # Can't evaluate - might be a complex expression or unavailable type
         else:
             _extract_types_from_hint(annotation, discovered)
@@ -302,7 +302,7 @@ def _extract_types_from_type_string(cls: type, type_str: str, discovered: set[ty
     try:
         type_hint = eval(type_str, eval_context)
         _extract_types_from_hint(type_hint, discovered)
-    except (NameError, AttributeError, TypeError, SyntaxError, ValueError):
+    except NameError, AttributeError, TypeError, SyntaxError, ValueError:
         pass  # Can't evaluate - might be a complex expression or unavailable type
 
 

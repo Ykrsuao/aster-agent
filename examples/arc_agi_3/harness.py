@@ -523,7 +523,7 @@ def main() -> int:
         # backstop cap above may have cut a directly-written oversized batch.
         try:
             requested_actions = max(requested_actions, int(batch.get("truncated_from") or 0))
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             pass
         recorder.agent_turn(
             turn=turn,

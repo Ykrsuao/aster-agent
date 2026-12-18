@@ -37,7 +37,7 @@ class InMemoryStorageManager:
     def event_backend(self) -> EventBackend:
         return self._event_backend
 
-    def save_snapshot(self, agent: "Agent") -> str:
+    def save_snapshot(self, agent: Agent) -> str:
         from aster.errors.storage import StorageNotConfiguredError
 
         raise StorageNotConfiguredError(
@@ -45,7 +45,7 @@ class InMemoryStorageManager:
             "Pass a persistent StorageManager to enable save/restore."
         )
 
-    def restore_snapshot(self, snapshot_id: str, agent: "Agent") -> None:
+    def restore_snapshot(self, snapshot_id: str, agent: Agent) -> None:
         from aster.errors.storage import StorageNotConfiguredError
 
         raise StorageNotConfiguredError(

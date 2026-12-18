@@ -38,7 +38,7 @@ def _python_console_script(path: Path) -> bool:
                     return True
             else:
                 return False
-    except (OSError, KeyError, RuntimeError, zipfile.BadZipFile):
+    except OSError, KeyError, RuntimeError, zipfile.BadZipFile:
         return False
 
 

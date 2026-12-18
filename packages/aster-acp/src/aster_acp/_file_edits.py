@@ -123,9 +123,9 @@ def _protected_target(target: Path, roots: Iterable[Path]) -> bool:
                             pending.append((Path(entry.path), True))
                         elif entry.is_dir(follow_symlinks=False):
                             pending.append((Path(entry.path), False))
-            except (FileNotFoundError, NotADirectoryError):
+            except FileNotFoundError, NotADirectoryError:
                 pass
-    except (OSError, ValueError, RuntimeError):
+    except OSError, ValueError, RuntimeError:
         return True
     return False
 
@@ -167,7 +167,7 @@ def _parse_operation(code: str) -> _Operation | None:
         tree = ast.parse(code)
         if any(index >= _MAX_AST_NODES for index, _ in enumerate(ast.walk(tree))):
             return None
-    except (SyntaxError, ValueError, UnicodeError, RecursionError, MemoryError):
+    except SyntaxError, ValueError, UnicodeError, RecursionError, MemoryError:
         return None
     if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Expr):
         return None
@@ -302,7 +302,7 @@ class FileEditExecutor:
                     and not _needs_approval(opened_path, self._roots)
                     and not _protected_target(opened_path, self._roots)
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 allowed = False
             if not allowed:
                 reason = "The file changed or is outside the approved boundary."
@@ -364,7 +364,7 @@ class FileEditExecutor:
                     try:
                         with open(os.dup(fd), encoding="utf-8") as preview:
                             old_text = preview.read(_MAX_DIFF_INPUT_CHARS + 1)
-                    except (OSError, UnicodeError):
+                    except OSError, UnicodeError:
                         pass
                     if old_text and len(old_text) <= _MAX_EVENT_TEXT_CHARS:
                         start, end = 1, _line_count(old_text)
@@ -493,7 +493,7 @@ def file_edit_executor(
         return None
     try:
         resolved = requested.resolve()
-    except (OSError, ValueError, RuntimeError):
+    except OSError, ValueError, RuntimeError:
         return None
     if _needs_approval(resolved, roots) or _protected_target(resolved, roots):
         return None

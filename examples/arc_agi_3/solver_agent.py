@@ -278,7 +278,7 @@ def _jailed_open(file, mode="r", *args, **kwargs):
         return _REAL_OPEN(file, mode, *args, **kwargs)
     try:
         resolved = Path(file).resolve()
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         raise PermissionError(f"open({file!r}) — invalid path") from None
     for root in _JAIL_ROOTS:
         try:

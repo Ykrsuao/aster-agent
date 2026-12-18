@@ -209,7 +209,7 @@ class AgentMeta(ABCMeta):
         """Extract source code from function, returning None if unavailable."""
         try:
             return inspect.getsource(func)
-        except (OSError, TypeError):
+        except OSError, TypeError:
             return None
 
     @staticmethod

@@ -214,8 +214,8 @@ def render_context(
     provider_formatter: ProviderFormatter,
     context_limit: int | None = None,
     count_tokens: Callable[[str], int] | None = None,
-    event_format: "FormatConfig | None" = None,
-    event_format_resolver: Callable[[Any], "FormatConfig | None"] | None = None,
+    event_format: FormatConfig | None = None,
+    event_format_resolver: Callable[[Any], FormatConfig | None] | None = None,
     model_context_window: int | None = None,
     reserved_output_tokens: int | None = None,
 ) -> RenderResult:

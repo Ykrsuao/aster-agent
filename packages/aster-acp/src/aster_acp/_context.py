@@ -56,7 +56,7 @@ def _json_chars(value: Any) -> int:
         return 0
     try:
         return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0
 
 
@@ -65,7 +65,7 @@ def _json_text(value: Any) -> str:
         return ""
     try:
         return json.dumps(value, ensure_ascii=False, indent=2)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return ""
 
 
@@ -103,7 +103,7 @@ class RequestComposition:
         context_stats: ContextWindowStats | None = None,
         tools: Any = None,
         output_model: Any = None,
-    ) -> "RequestComposition":
+    ) -> RequestComposition:
         sizes: dict[tuple[str, str], int] = {}
         contents: dict[tuple[str, str], list[str]] = defaultdict(list)
         content_sizes: dict[tuple[str, str], int] = defaultdict(int)
@@ -321,7 +321,7 @@ def capture_output(response: LLMResponse) -> list[dict[str, Any]]:
         for call in response.tool_calls:
             try:
                 arguments = json.loads(call.arguments)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 arguments = call.arguments
             calls.append({"id": call.id, "name": call.name, "arguments": arguments})
         texts.append(("Tool calls", _json_text(calls)))

@@ -209,7 +209,7 @@ def _self_vmsize_bytes() -> int:
             for line in fh:
                 if line.startswith("VmSize:"):
                     return int(line.split()[1]) * 1024
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return 0
     return 0
 

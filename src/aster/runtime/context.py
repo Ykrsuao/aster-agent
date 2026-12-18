@@ -57,7 +57,7 @@ class ContextApi(Skill):
         doc(self.context)
     """
 
-    def __init__(self, agent: "Agent"):
+    def __init__(self, agent: Agent):
         self._context: ContextManager = agent.context_manager
 
     def __setitem__(self, key: str, value: Any) -> None:
@@ -178,7 +178,7 @@ class ContextApi(Skill):
         )
         self._context.enable(*keys)
 
-    def disabled(self) -> "set[str]":
+    def disabled(self) -> set[str]:
         """Return the set of block keys currently suppressed from prompts."""
         return self._context.disabled()
 
@@ -215,7 +215,7 @@ class ContextApi(Skill):
         """
         self._context.set(key, value, expr=expr, prefix=prefix, optional=optional)
 
-    def all_keys(self) -> "set[str]":
+    def all_keys(self) -> set[str]:
         """Return all block keys including protected framework and well-known strategy keys.
 
         Useful for discovering what keys can be suppressed via ``self.context["key"] = None``.

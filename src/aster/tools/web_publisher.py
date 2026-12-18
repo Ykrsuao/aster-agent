@@ -149,7 +149,7 @@ class WebPublisher(Skill):
         if self._event_manager is None and hasattr(agent, "event_manager"):
             self._event_manager = agent.event_manager
 
-    def __init__(self, event_manager: "EventManager | None" = None) -> None:
+    def __init__(self, event_manager: EventManager | None = None) -> None:
         super().__init__()
         self._event_manager = event_manager
 

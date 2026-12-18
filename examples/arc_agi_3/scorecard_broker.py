@@ -98,7 +98,7 @@ def main() -> int:
         for line in sys.stdin:
             if line.strip().lower() in ("close", "stop", "quit"):
                 break
-    except (Exception, KeyboardInterrupt):
+    except Exception, KeyboardInterrupt:
         pass
     stop.set()
 

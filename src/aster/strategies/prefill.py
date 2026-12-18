@@ -29,7 +29,7 @@ class PrefillTruncationWarning(RuntimeWarning):
 
 
 @contextmanager
-def warn_on_prefill_truncation(call: "CurrentCall") -> Iterator[None]:
+def warn_on_prefill_truncation(call: CurrentCall) -> Iterator[None]:
     """Warn the developer once per truncated prefill, outside captured stderr."""
     from aster.agentdoc._format_observation import observe_truncation
     from aster.runtime.actor import _stderr_buffer_var
@@ -134,7 +134,7 @@ class Prefill(Protocol):
     helpers, namespace) and results persist in session_locals.
     """
 
-    def get_code(self, call: "CurrentCall", config: Any = None) -> str | None:
+    def get_code(self, call: CurrentCall, config: Any = None) -> str | None:
         """Generate prefill code for the given call.
 
         Args:
@@ -169,7 +169,7 @@ class InspectInputsPrefill:
     Note: show_return_type is now always True (hardcoded for simplicity).
     """
 
-    def get_code(self, call: "CurrentCall", config: Any = None) -> str | None:
+    def get_code(self, call: CurrentCall, config: Any = None) -> str | None:
         """Generate exploration code for the given call.
 
         Args:

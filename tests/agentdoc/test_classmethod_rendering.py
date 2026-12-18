@@ -21,12 +21,12 @@ class MyService:
         return str(x)
 
     @classmethod
-    def create(cls, name: str) -> "MyService":
+    def create(cls, name: str) -> MyService:
         """Factory classmethod."""
         return cls()
 
     @classmethod
-    def from_env(cls, default: Color = Color.RED) -> "MyService":
+    def from_env(cls, default: Color = Color.RED) -> MyService:
         """Classmethod with enum default."""
         return cls()
 

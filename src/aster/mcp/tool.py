@@ -661,7 +661,7 @@ def _load_mcp_config(mcp_file: Path | None = None) -> dict[str, dict]:
         try:
             mcp_data = json.loads(mcp_path.read_text())
             return mcp_data.get("mcpServers", {})
-        except (json.JSONDecodeError, OSError):
+        except json.JSONDecodeError, OSError:
             pass
     return {}
 

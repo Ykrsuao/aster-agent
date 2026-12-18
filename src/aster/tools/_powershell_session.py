@@ -358,7 +358,7 @@ class PowerShellSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone]:
         """Yield output chunks as they arrive, followed by one completion event.
 
         Closing early stops the command and releases the session. stdin supplies
@@ -399,7 +399,7 @@ class PowerShellSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[tuple[str, str], None]:
+    ) -> AsyncGenerator[tuple[str, str]]:
         """Yield legacy output tuples; use stream() for typed events.
 
         Ends with ('__done__', 'exit_code,timed_out_flag'), with a 0/1 timeout flag.
@@ -442,7 +442,7 @@ class PowerShellSession:
                     try:
                         process.stdin.write(b'{"op":"close"}\n')
                         await process.stdin.drain()
-                    except (BrokenPipeError, ConnectionError):
+                    except BrokenPipeError, ConnectionError:
                         pass
                 elif process.returncode is None:
                     try:
@@ -489,7 +489,7 @@ class PowerShellSession:
                     self._control_writer.close()
                     try:
                         await self._control_writer.wait_closed()
-                    except (BrokenPipeError, ConnectionResetError):
+                    except BrokenPipeError, ConnectionResetError:
                         pass
                 else:
                     self._close_dead_transport(self._control_writer.transport)

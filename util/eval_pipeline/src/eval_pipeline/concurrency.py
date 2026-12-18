@@ -282,7 +282,7 @@ def _send_to_worker(worker, json_input: str) -> Any:
 
             try:
                 sig_name = _signal.Signals(-exit_code).name
-            except (ValueError, AttributeError):
+            except ValueError, AttributeError:
                 sig_name = str(-exit_code)
             raise RuntimeError(
                 f"Worker killed by {sig_name} (exit code {exit_code}). "

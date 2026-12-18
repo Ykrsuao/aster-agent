@@ -323,7 +323,7 @@ class MultiRunner:
                             outcome=r["termination_reason"],
                             rhae=r.get("rhae_game_score"),
                         )
-                    except (OSError, json.JSONDecodeError, KeyError):
+                    except OSError, json.JSONDecodeError, KeyError:
                         pass
                 elif info.get("status") == "running":
                     sf = rd / "ipc" / "states.jsonl"
@@ -331,7 +331,7 @@ class MultiRunner:
                         last = [ln for ln in sf.read_text().splitlines() if ln.strip()][-1]
                         s = json.loads(last)
                         info.update(levels=s.get("levels_completed"), steps=s.get("step"))
-                    except (OSError, IndexError, json.JSONDecodeError):
+                    except OSError, IndexError, json.JSONDecodeError:
                         pass
         self._write_status()
 
@@ -563,7 +563,7 @@ class MultiRunner:
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             try:
                 signal.signal(s, _handler)
-            except (ValueError, OSError):
+            except ValueError, OSError:
                 pass  # not main thread / unsupported platform
 
     def _cleanup_all(self, *_a) -> None:
@@ -586,7 +586,7 @@ class MultiRunner:
             for _, p in live:
                 try:
                     os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-                except (ProcessLookupError, PermissionError):
+                except ProcessLookupError, PermissionError:
                     pass
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and any(p.poll() is None for _, p in live):
@@ -595,7 +595,7 @@ class MultiRunner:
                 if p.poll() is None:
                     try:
                         os.killpg(os.getpgid(p.pid), signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
+                    except ProcessLookupError, PermissionError:
                         pass
         self._stop_broker()  # close the shared scorecard (idempotent)
         try:

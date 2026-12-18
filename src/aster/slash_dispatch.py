@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed dispatch for @slash_command methods."""
 
+import annotationlib
 import inspect
 import shlex
 import types
@@ -57,7 +58,7 @@ def parse_typed_args(method: Any, raw_args: str) -> dict[str, Any]:
     Raises:
         CoercionError: If parsing fails (wrong number of args, bad type, etc.).
     """
-    sig = inspect.signature(method)
+    sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
     params = list(sig.parameters.values())
 
     # Skip 'self' if present (bound methods won't have it, but just in case)
@@ -96,7 +97,7 @@ def parse_typed_args(method: Any, raw_args: str) -> dict[str, Any]:
             ann = hints.get(param.name, str)
             try:
                 result[param.name] = _coerce(tokens[i], ann)
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 allowed = _describe_type(ann)
                 raise CoercionError(
                     f"Argument '{param.name}': cannot convert '{tokens[i]}' to {allowed}",
@@ -119,7 +120,7 @@ def parse_typed_args(method: Any, raw_args: str) -> dict[str, Any]:
 
 def derive_completions(method: Any) -> tuple[str, ...]:
     """Derive tab-completion values from Literal type hints on the first parameter."""
-    sig = inspect.signature(method)
+    sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
     params = list(sig.parameters.values())
     if params and params[0].name == "self":
         params = params[1:]

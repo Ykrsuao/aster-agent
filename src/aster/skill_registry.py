@@ -83,7 +83,7 @@ def _package_search_paths(lib_dir: Path, top_package: str) -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 
 
-def skill_from_module(module: Any, module_name: str, source: str = "") -> "Skill | None":
+def skill_from_module(module: Any, module_name: str, source: str = "") -> Skill | None:
     """Extract a ``Skill`` instance from an already-imported module.
 
     Resolution order:
@@ -151,7 +151,7 @@ def _load_python_skill(
     path: Path,
     *,
     module_instance_key: str = "",
-) -> "tuple[Skill | None, str | None]":
+) -> tuple[Skill | None, str | None]:
     """Import *path* and extract a ``Skill`` via :func:`skill_from_module`."""
     suffix = f"_{module_instance_key}" if module_instance_key else ""
     module_name = (
@@ -264,7 +264,7 @@ class SkillRegistry(Skill):
         """All discovered skill names (category/name format)."""
         return sorted(self._discovered.keys())
 
-    def entry(self, name: str) -> "_SkillEntry | None":
+    def entry(self, name: str) -> _SkillEntry | None:
         """Return the discovery record for *name*, or ``None`` if unknown.
 
         Public accessor for a single discovered entry (``name``,
@@ -273,7 +273,7 @@ class SkillRegistry(Skill):
         """
         return self._discovered.get(name)
 
-    def discover_libs(self, libs_path: "Path") -> None:
+    def discover_libs(self, libs_path: Path) -> None:
         """Scan a libs directory and register each skill package.
 
         Each subdirectory containing a pyproject.toml is imported and
@@ -316,7 +316,7 @@ class SkillRegistry(Skill):
                 logger.warning("Library %s skipped", lib_name, exc_info=True)
 
     @staticmethod
-    def _read_skill_entry(lib_dir: "Path", lib_name: str) -> tuple[str, str | None]:
+    def _read_skill_entry(lib_dir: Path, lib_name: str) -> tuple[str, str | None]:
         """Read the first skill registry name and import target from pyproject.toml.
 
         Falls back to ``local.<lib_name>`` if no entry_point is declared.
@@ -340,13 +340,13 @@ class SkillRegistry(Skill):
 
     def _import_lib(
         self,
-        lib_dir: "Path",
+        lib_dir: Path,
         lib_name: str,
         target: str | None = None,
         previous_module_state: dict[str, Any] | None = None,
         *,
         register_as: str | None = None,
-    ) -> "Skill | None":
+    ) -> Skill | None:
         """Import a library package and construct one local Skill object."""
         module_name, _, attr_path = (target or lib_name).partition(":")
         top_package = module_name.split(".", 1)[0]
@@ -413,7 +413,7 @@ class SkillRegistry(Skill):
         lib_name: str,
         attr_path: str,
         target: str | None,
-    ) -> "Skill":
+    ) -> Skill:
         if attr_path:
             value: Any = module
             for part in attr_path.split("."):
@@ -433,7 +433,7 @@ class SkillRegistry(Skill):
             raise TypeError(f"Library {lib_name!r} does not export a Skill")
         return skill
 
-    def discover_skills_dirs(self, dirs: "list[Path]") -> None:
+    def discover_skills_dirs(self, dirs: list[Path]) -> None:
         """Scan skill roots for packaged libraries, TextSkills, and Python skills.
 
         Immediate child directories with a ``pyproject.toml`` are discovered
@@ -460,7 +460,7 @@ class SkillRegistry(Skill):
                 elif _is_python_skill_file(entry):
                     self._register_python_skill(entry)
 
-    def _register_text_skill(self, entry: "Path") -> None:
+    def _register_text_skill(self, entry: Path) -> None:
         """Register a TextSkill from a SKILL.md directory."""
         from aster.skill import TextSkill
 
@@ -482,7 +482,7 @@ class SkillRegistry(Skill):
         except Exception:
             logger.warning("TextSkill %s skipped", entry, exc_info=True)
 
-    def _register_python_skill(self, entry: "Path") -> None:
+    def _register_python_skill(self, entry: Path) -> None:
         """Register a Python skill from a .py file."""
 
         module_name: str | None = None
@@ -666,7 +666,7 @@ class SkillRegistry(Skill):
         return None
 
     def register(
-        self, name: str, skill_or_cls: "Skill | type[Skill] | None" = None, /, **kwargs
+        self, name: str, skill_or_cls: Skill | type[Skill] | None = None, /, **kwargs
     ) -> None:
         """Register a skill by name, assigning it as self.<leaf_name>.
 

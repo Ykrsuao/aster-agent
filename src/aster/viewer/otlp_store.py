@@ -211,7 +211,7 @@ def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
         for col in old_eval_cols:
             try:
                 val = row[col]
-            except (IndexError, KeyError):
+            except IndexError, KeyError:
                 continue
             if val is None:
                 continue
@@ -219,7 +219,7 @@ def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
             if col in json_parse_cols and isinstance(val, str):
                 try:
                     val = json.loads(val)
-                except (json.JSONDecodeError, TypeError):
+                except json.JSONDecodeError, TypeError:
                     pass
             meta[key] = val
 
@@ -228,7 +228,7 @@ def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
             raw = row["eval_passed"]
             if raw is not None:
                 eval_passed = int(raw)
-        except (IndexError, KeyError):
+        except IndexError, KeyError:
             pass
 
         eval_metadata = json.dumps(meta, separators=(",", ":")) if meta else None
@@ -591,7 +591,7 @@ def _extract_eval_fields(body: dict) -> tuple[int | None, dict[str, Any]]:
                             if isinstance(val, str) and short not in ("trace_file", "error"):
                                 try:
                                     val = json.loads(val)
-                                except (json.JSONDecodeError, TypeError):
+                                except json.JSONDecodeError, TypeError:
                                     pass
                             meta[short] = val
 
@@ -675,7 +675,7 @@ def _ingest_one(body: dict, db: sqlite3.Connection) -> dict[str, Any]:
         if existing["eval_metadata"]:
             try:
                 merged_meta = json.loads(existing["eval_metadata"])
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 pass
         merged_meta.update(eval_meta)
 
@@ -697,14 +697,14 @@ def _ingest_one(body: dict, db: sqlite3.Connection) -> dict[str, Any]:
                 new_resource_attrs = otlp_attrs_to_dict(
                     json.loads(resource_json).get("attributes", [])
                 )
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 new_resource_attrs = {}
             if new_resource_attrs:
                 existing_resource_attrs = {}
                 if existing["resource_attrs"]:
                     try:
                         existing_resource_attrs = json.loads(existing["resource_attrs"])
-                    except (json.JSONDecodeError, TypeError):
+                    except json.JSONDecodeError, TypeError:
                         pass
                 existing_resource_attrs.update(new_resource_attrs)
                 updates["resource_attrs"] = json.dumps(
@@ -795,7 +795,7 @@ def _ingest_one(body: dict, db: sqlite3.Connection) -> dict[str, Any]:
                     sv = val.get("stringValue")
                     if sv:
                         content_parts.append(sv)
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 content_parts.append(attrs_json or "")
             fts_rows.append((row[0], row[2], span_name, " ".join(content_parts)))
 
@@ -925,7 +925,7 @@ def _parse_eval_metadata(raw: str | None) -> dict[str, Any]:
         return {}
     try:
         return json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
+    except json.JSONDecodeError, TypeError:
         return {}
 
 
@@ -939,7 +939,7 @@ def _row_to_session_dict(row: sqlite3.Row) -> dict[str, Any]:
         raw_attrs = row["resource_attrs"]
         if raw_attrs:
             resource_attrs = json.loads(raw_attrs)
-    except (json.JSONDecodeError, TypeError):
+    except json.JSONDecodeError, TypeError:
         pass
 
     d: dict[str, Any] = {
@@ -1132,7 +1132,7 @@ def get_experiment_summary(experiment: str) -> dict[str, Any]:
             try:
                 score = float(score)
                 scores.append(score)
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 score = None
 
         for label, bucket in (
@@ -1249,7 +1249,7 @@ def _resolve_image(s: str) -> Any:
         return s
     try:
         decoded = json.loads(s)
-    except (json.JSONDecodeError, ValueError):
+    except json.JSONDecodeError, ValueError:
         return s
     if isinstance(decoded, (dict, list)):
         return decoded
@@ -1636,7 +1636,7 @@ def get_session_resource(session_id: str) -> dict[str, Any]:
     if row["resource_attrs"]:
         try:
             return json.loads(row["resource_attrs"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             pass
 
     return {}
@@ -1728,14 +1728,14 @@ def _row_to_annotation(row: sqlite3.Row) -> dict[str, Any]:
     if d.get("tags"):
         try:
             d["tags"] = json.loads(d["tags"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             d["tags"] = []
     else:
         d["tags"] = []
     if d.get("metadata"):
         try:
             d["metadata"] = json.loads(d["metadata"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             d["metadata"] = None
     return d
 
@@ -1856,7 +1856,7 @@ def list_tags() -> list[dict[str, Any]]:
     for r in rows:
         try:
             tag_list = json.loads(r["tags"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             continue
         if isinstance(tag_list, list):
             for tag in tag_list:
@@ -2260,7 +2260,7 @@ def backfill_fts(session_id: str | None = None) -> int:
                     sv = val.get("stringValue")
                     if sv:
                         content_parts.append(sv)
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 if attrs_json:
                     content_parts.append(attrs_json)
             fts_rows.append(

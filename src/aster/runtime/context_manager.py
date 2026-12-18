@@ -342,7 +342,7 @@ class ContextManager:
         """Return True if a block key is currently suppressed."""
         return key in self.disabled_keys
 
-    def disabled(self) -> "set[str]":
+    def disabled(self) -> set[str]:
         """Return a copy of currently suppressed block keys."""
         return set(self.disabled_keys)
 
@@ -398,7 +398,7 @@ class ContextManager:
         """
         self._dynamic_cache.pop(key, None)
 
-    def apply_override(self, key: str, value: "Any | DynamicContext | None") -> None:
+    def apply_override(self, key: str, value: Any | DynamicContext | None) -> None:
         """Apply a single context block override, routing through the correct API.
 
         Handles both protected and unprotected keys. Used by Agent._apply_context_dict

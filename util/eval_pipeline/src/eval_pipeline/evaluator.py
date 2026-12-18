@@ -148,7 +148,7 @@ class Evaluator:
         self._langfuse_host: str | None = None
 
     @classmethod
-    def from_config(cls, config_path: str | Path) -> "Evaluator":
+    def from_config(cls, config_path: str | Path) -> Evaluator:
         """Create an Evaluator from a YAML config file.
 
         This is a convenience method that delegates to config.

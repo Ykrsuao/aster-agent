@@ -188,7 +188,7 @@ class LLMUsage(BaseModel):
         if isinstance(raw_cost, (int, float, str)) and not isinstance(raw_cost, bool):
             try:
                 amount = float(raw_cost)
-            except (ValueError, OverflowError):
+            except ValueError, OverflowError:
                 pass
         valid = math.isfinite(amount) and amount >= 0
         return {

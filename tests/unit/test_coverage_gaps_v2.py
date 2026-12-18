@@ -1106,7 +1106,7 @@ class TestNemoRelayMiddlewareLLMModelName:
         """Lines 99-101: model_name comes from agent._llm.model."""
         try:
             from aster.nemo_relay_middleware import _extract_model_name
-        except (ImportError, AttributeError):
+        except ImportError, AttributeError:
             # If the helper isn't exposed, test via the agent attribute path
             agent = MagicMock()
             agent._llm = MagicMock()

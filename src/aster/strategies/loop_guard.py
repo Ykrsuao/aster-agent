@@ -33,7 +33,7 @@ def normalize_code(code: str) -> str:
     """Canonical form of Python source, ignoring comments and formatting."""
     try:
         return ast.dump(ast.parse(code))
-    except (SyntaxError, ValueError):
+    except SyntaxError, ValueError:
         return "\n".join(line.strip() for line in code.strip().splitlines() if line.strip())
 
 
@@ -53,7 +53,7 @@ def action_fingerprint(tool_name: str, arguments: object, python_tool: str) -> s
 def _stable(value: object) -> str:
     try:
         return json.dumps(value, sort_keys=True, default=repr)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return repr(value)
 
 

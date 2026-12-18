@@ -279,7 +279,7 @@ def list_traces(
             if sort_field == "modified":
                 try:
                     return float(val)
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     return 0.0
             if isinstance(val, (int, float)):
                 return val
@@ -642,8 +642,8 @@ def normalize_messages_for_api(messages: list[dict[str, Any]]) -> list[dict[str,
 
 
 async def _collect(
-    response: "litellm.ModelResponse | litellm.CustomStreamWrapper",
-) -> "litellm.ModelResponse":
+    response: litellm.ModelResponse | litellm.CustomStreamWrapper,
+) -> litellm.ModelResponse:
     """Consume a streaming or non-streaming litellm response, always returning ModelResponse."""
     import litellm
 

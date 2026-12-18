@@ -148,19 +148,19 @@ def install_atif(
         if exporter._run_token is not None:
             try:
                 _atif_exporter_var.reset(exporter._run_token)
-            except (LookupError, ValueError):
+            except LookupError, ValueError:
                 pass
             exporter._run_token = None
         if exporter._entrypoint_token is not None:
             try:
                 _atif_exporter_var.reset(exporter._entrypoint_token)
-            except (LookupError, ValueError):
+            except LookupError, ValueError:
                 pass
             exporter._entrypoint_token = None
         if exporter._install_token is not None:
             try:
                 _atif_exporter_var.reset(exporter._install_token)
-            except (LookupError, ValueError):
+            except LookupError, ValueError:
                 # Token-out-of-context (the var was rebound in a child task);
                 # best-effort cleanup.
                 pass

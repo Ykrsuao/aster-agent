@@ -70,7 +70,7 @@ class TestTracingIntegration:
         try:
             subprocess.check_output(["git", "rev-parse", "--git-dir"], stderr=subprocess.DEVNULL)
             in_git_repo = True
-        except (subprocess.CalledProcessError, FileNotFoundError):
+        except subprocess.CalledProcessError, FileNotFoundError:
             in_git_repo = False
 
         if not in_git_repo:

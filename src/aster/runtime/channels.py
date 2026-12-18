@@ -575,7 +575,7 @@ class Channel[T]:
         return f"Channel(name={self.name!r}, mode='event')"
 
     @property
-    def reader(self) -> "ChannelReader[T]":
+    def reader(self) -> ChannelReader[T]:
         """Read-only facade for LLM exposure.
 
         Use when attaching to an agent: keep the underlying ``Channel``
@@ -747,7 +747,7 @@ class QueueManager:
         else:
             try:
                 loop.call_soon_threadsafe(event.set)
-            except (RuntimeError, AttributeError):
+            except RuntimeError, AttributeError:
                 self._notify_pending = True  # race() will consume on next call
 
     # ---- factories -------------------------------------------------------
@@ -1058,7 +1058,7 @@ class QueueManager:
 
     def spawn(
         self,
-        job: Coroutine[Any, Any, Any] | AsyncGenerator[Any, None],
+        job: Coroutine[Any, Any, Any] | AsyncGenerator[Any],
         *,
         channel: str,
         buffer: bool | int = False,

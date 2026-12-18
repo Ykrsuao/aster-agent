@@ -43,7 +43,7 @@ class LibraryManager:
         self._installed: list[str] = []
 
     @classmethod
-    def install(cls, agent: Any, *, libs_dir: Path) -> "LibraryManager":
+    def install(cls, agent: Any, *, libs_dir: Path) -> LibraryManager:
         """Scan libs_dir and attach all libraries to *agent*. Returns the manager."""
         manager = cls(agent, libs_dir)
         manager._scan()
@@ -64,7 +64,7 @@ class LibraryManager:
             except Exception:
                 logger.warning("Library %s skipped", lib_name, exc_info=True)
 
-    def _reload(self, lib_name: str) -> "Skill":
+    def _reload(self, lib_name: str) -> Skill:
         """Re-import and re-attach a library from disk."""
         lib_dir = self._libs_path / lib_name
         return self._attach(lib_dir, lib_name)
@@ -77,7 +77,7 @@ class LibraryManager:
             del sys.modules[key]
         return importlib.import_module(lib_name)
 
-    def _attach(self, lib_dir: Path, lib_name: str) -> "Skill":
+    def _attach(self, lib_dir: Path, lib_name: str) -> Skill:
         """Import the library and attach the best Skill handle to the agent.
 
         Resolution:

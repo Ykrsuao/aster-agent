@@ -300,7 +300,7 @@ class Stream:
                 def _num_key(x):
                     try:
                         return float(x)
-                    except (ValueError, TypeError):
+                    except ValueError, TypeError:
                         return float("inf")
 
                 sort_key = _num_key

@@ -36,7 +36,7 @@ def discover_agent_instruction_files(working_directory: str | Path) -> tuple[Pat
                 str(path.resolve(strict=True))
             ).is_relative_to(root or cwd):
                 files.append(path)
-        except (OSError, RuntimeError):
+        except OSError, RuntimeError:
             continue
     return tuple(files)
 
@@ -82,7 +82,7 @@ def render_agent_instructions(working_directory: str | Path) -> str:
                     continue
                 # One char past the budget is enough to know it was cut.
                 content = stream.read(budget + 1)
-        except (OSError, UnicodeError):
+        except OSError, UnicodeError:
             continue
         truncated = len(content) > budget
         if truncated:

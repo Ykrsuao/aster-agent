@@ -150,7 +150,7 @@ class AsterBenchAgent(BaseInstalledAgent):
             return
         try:
             data = json.loads(result_path.read_text())
-        except (OSError, json.JSONDecodeError):
+        except OSError, json.JSONDecodeError:
             return
         context.n_input_tokens = data.get("n_input_tokens")
         context.n_output_tokens = data.get("n_output_tokens")

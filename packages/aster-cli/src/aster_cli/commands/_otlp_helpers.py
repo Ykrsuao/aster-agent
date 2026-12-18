@@ -357,7 +357,7 @@ def check_endpoint_reachable(endpoint: str) -> bool:
             f"HTTP {error.code} {error.reason} from {request.full_url}{detail}",
             status_code=error.code,
         ) from error
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except urllib.error.URLError, TimeoutError, OSError:
         return False
 
 

@@ -137,7 +137,7 @@ class Context(BaseModel):
         """True if this block uses an expression (re-evaluated each turn)."""
         return self.expr is not None
 
-    def to_dynamic_context(self) -> "DynamicContext | None":
+    def to_dynamic_context(self) -> DynamicContext | None:
         """Convert to a DynamicContext if this is an expression block, else None."""
         if self.expr is not None:
             return DynamicContext(self.expr)

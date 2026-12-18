@@ -52,7 +52,7 @@ class StorageManager(Protocol):
     """
 
     @property
-    def event_backend(self) -> "EventBackend":
+    def event_backend(self) -> EventBackend:
         """The EventBackend for this storage.
 
         Provides persistence for events (store, get, query). The Agent
@@ -62,7 +62,7 @@ class StorageManager(Protocol):
         """
         ...
 
-    def save_snapshot(self, agent: "Agent") -> str:
+    def save_snapshot(self, agent: Agent) -> str:
         """Save a snapshot of agent state.
 
         The implementation reads the agent's internals directly and
@@ -87,7 +87,7 @@ class StorageManager(Protocol):
         """
         ...
 
-    def restore_snapshot(self, snapshot_id: str, agent: "Agent") -> None:
+    def restore_snapshot(self, snapshot_id: str, agent: Agent) -> None:
         """Restore agent state from a previously saved snapshot.
 
         The implementation reads the snapshot from storage and applies

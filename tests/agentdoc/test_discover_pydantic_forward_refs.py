@@ -21,7 +21,7 @@ class ChildModel(BaseModel):
 class ParentWithForwardRef(BaseModel):
     """Parent with a forward-ref field that Pydantic resolves at model_rebuild time."""
 
-    child: "ChildModel | None" = None
+    child: ChildModel | None = None
 
 
 ParentWithForwardRef.model_rebuild()
@@ -48,7 +48,7 @@ def test_direct_ref_pydantic_field_discovered():
 
 
 class ColdParent(BaseModel):
-    child: "ColdChild"
+    child: ColdChild
 
     def zebra(self) -> str:
         return "zebra"

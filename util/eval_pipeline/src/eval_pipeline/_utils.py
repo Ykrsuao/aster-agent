@@ -96,5 +96,5 @@ def sanitize_for_json(value: Any) -> Any:
 
         json.dumps(value)
         return value
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return str(value)

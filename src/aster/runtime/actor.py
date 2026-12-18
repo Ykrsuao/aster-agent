@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Actor runtime: serialized execution with signal queue."""
 
+import annotationlib
 import ast
 import asyncio
 import contextvars
@@ -116,7 +117,7 @@ def _harness_metrics_lifecycle(should_trace: bool):
                 pass
 
 
-def _make_llm_metrics_bridge(hm: "HarnessMetrics") -> Callable[[str, Any], None]:
+def _make_llm_metrics_bridge(hm: HarnessMetrics) -> Callable[[str, Any], None]:
     """Create a callback that bridges unifiedllm metric events to HarnessMetrics."""
     from aster.runtime.token_usage import accumulate_tokens
 
@@ -166,7 +167,7 @@ _TRAILING_CONTEXT_RE = _re.compile(r"^(.*?)(<context>.*?</context>)\s*\Z", _re.D
 
 
 def _extract_trailing_context_envelope(
-    messages: "Sequence[dict[str, Any] | LLMResponse | CacheBoundary]",
+    messages: Sequence[dict[str, Any] | LLMResponse | CacheBoundary],
 ) -> str:
     """Pull the trailing ``<context>…</context>`` envelope from messages.
 
@@ -195,7 +196,7 @@ def _extract_trailing_context_envelope(
 
 def _snapshot_llm_request(
     event_manager: Any,
-    messages: "Sequence[dict[str, Any] | LLMResponse | CacheBoundary]",
+    messages: Sequence[dict[str, Any] | LLMResponse | CacheBoundary],
     generation_id: str,
 ) -> str:
     """Snapshot the rendered request for observability consumers (e.g. ATIF).
@@ -219,7 +220,7 @@ def _snapshot_llm_request(
 
 
 def _replayable_dynamic_context(
-    messages: "Sequence[dict[str, Any] | LLMResponse | CacheBoundary]",
+    messages: Sequence[dict[str, Any] | LLMResponse | CacheBoundary],
 ) -> str:
     """Capture only the formatter's standalone suffix, after middleware edits."""
     from aster.llm_types import CacheBoundary
@@ -470,7 +471,7 @@ _decorator_context_var: contextvars.ContextVar[dict[str, Any] | None] = contextv
 # Set by _execute_with_generation() so that @strategy(ScopedContext(events=...))
 # event filtering propagates to nested method calls on the same agent.
 # Read by _prepare_context() and passed explicitly to build_context().
-_decorator_events_var: contextvars.ContextVar["EventQuery | None"] = contextvars.ContextVar(
+_decorator_events_var: contextvars.ContextVar[EventQuery | None] = contextvars.ContextVar(
     "decorator_events", default=None
 )
 
@@ -850,7 +851,7 @@ class ActorRuntime:
         return self.agent.event_manager
 
     @property
-    def truncation_config(self) -> "TruncationConfig":
+    def truncation_config(self) -> TruncationConfig:
         """Truncation configuration for the current generation call (RuntimeServices protocol).
 
         Returns the method-level override (set by @strategy(truncation=...)) if active,
@@ -915,8 +916,8 @@ class ActorRuntime:
         return resolved_context, events
 
     async def decide(
-        self, request: "DecisionRequest", *, include_raw_response: bool = False
-    ) -> "DecisionResponse":
+        self, request: DecisionRequest, *, include_raw_response: bool = False
+    ) -> DecisionResponse:
         """Run a decision request through middleware and persist its outcome.
 
         ``include_raw_response`` stores the response's raw body in the
@@ -1021,7 +1022,7 @@ class ActorRuntime:
             )
 
     @property
-    def decision_model(self) -> "UnifiedDecisionModel":
+    def decision_model(self) -> UnifiedDecisionModel:
         """Return the decision model resolved for the current call."""
         client = _current_decision_model_var.get()
         if client is None:
@@ -1461,10 +1462,10 @@ class ActorRuntime:
         timeout: float | None = 90.0,
         tool_call_id: str | None = None,
         execution_count: int = 1,
-        restrictions: "RestrictionsConfig | None" = None,
+        restrictions: RestrictionsConfig | None = None,
         sandbox_executor: Any = None,
         namespace: dict[str, Any] | None = None,
-    ) -> "ExecutionResult":
+    ) -> ExecutionResult:
         """Execute Python code with namespace + strategy builtins (RuntimeServices protocol).
 
         Args:
@@ -2223,7 +2224,7 @@ class ActorRuntime:
             return None
 
         # Build original definition
-        sig = inspect.signature(original)
+        sig = inspect.signature(original, annotation_format=annotationlib.Format.FORWARDREF)
         doc = inspect.getdoc(original) or ""
         is_async = inspect.iscoroutinefunction(original)
 
@@ -2481,9 +2482,9 @@ class ActorRuntime:
 
             # Get signature
             try:
-                sig = inspect.signature(attr)
+                sig = inspect.signature(attr, annotation_format=annotationlib.Format.FORWARDREF)
                 signature_str = f"{name}{sig}"
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 signature_str = f"{name}(...)"
 
             # Get docstring (first line)
@@ -2584,7 +2585,7 @@ class ActorRuntime:
         method: Callable[..., Any],
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
-    ) -> "asyncio.Task[Any]":
+    ) -> asyncio.Task[Any]:
         """
         Internal: Call an ellipsis method (returns immediately with asyncio.Task).
 
@@ -2697,8 +2698,10 @@ class ActorRuntime:
         """Execute a method that needs LLM generation."""
         base_method = getattr(method, "__func__", method)
         try:
-            method_params = inspect.signature(method).parameters
-        except (TypeError, ValueError):
+            method_params = inspect.signature(
+                method, annotation_format=annotationlib.Format.FORWARDREF
+            ).parameters
+        except TypeError, ValueError:
             method_params = {}
         has_user_llm_param = "llm" in method_params
         has_user_decision_model_param = "decision_model" in method_params
@@ -2922,7 +2925,7 @@ class ActorRuntime:
                 # Use strategy's execute() method directly
                 from aster.strategies.current_call import CurrentCall, merge_call_arguments
 
-                sig = inspect.signature(method)
+                sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
                 merged_kwargs = merge_call_arguments(sig, args, kwargs)
 
                 # Expand {placeholders} in method docstring using call arguments
@@ -3181,7 +3184,7 @@ class ActorRuntime:
         max_output_tokens: int | None = None,
         request_params: dict[str, Any] | None = None,
         llm_client: Any = None,
-    ) -> "list[dict[str, Any] | LLMResponse | CacheBoundary]":
+    ) -> list[dict[str, Any] | LLMResponse | CacheBoundary]:
         """Build messages for LLM API.
 
         Calls _prepare_context() to gather and resolve all blocks,

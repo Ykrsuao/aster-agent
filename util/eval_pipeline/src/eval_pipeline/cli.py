@@ -85,7 +85,7 @@ class HangWatchdog:
                         import signal
 
                         os.kill(os.getpid(), signal.SIGUSR2)
-                except (OSError, AttributeError, ValueError):
+                except OSError, AttributeError, ValueError:
                     pass  # Diagnostics must not interrupt the evaluation.
                 # Reset timer after the dump (don't spam).
                 self._last_ping = time.monotonic()

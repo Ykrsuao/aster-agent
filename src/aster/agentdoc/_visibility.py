@@ -213,7 +213,7 @@ def is_hidden_field(cls: Any, name: str) -> bool:
         # get_type_hints resolves string annotations and forward refs
         try:
             resolved = _resolve_type_hints(klass)
-        except (NameError, AttributeError, TypeError):
+        except NameError, AttributeError, TypeError:
             resolved = None
 
         hint = (
@@ -251,7 +251,7 @@ def _resolve_single_annotation(klass: type, name: str) -> Any:
     ns = vars(mod) if mod else {}
     try:
         return eval(raw, ns)  # noqa: S307
-    except (NameError, AttributeError, TypeError, SyntaxError, ValueError):
+    except NameError, AttributeError, TypeError, SyntaxError, ValueError:
         return None
 
 
@@ -268,7 +268,7 @@ def is_hidden_module_variable(module: types.ModuleType, name: str) -> bool:
         ns = vars(module).copy()
         try:
             ann = eval(ann, ns)  # noqa: S307
-        except (NameError, AttributeError, TypeError, SyntaxError, ValueError):
+        except NameError, AttributeError, TypeError, SyntaxError, ValueError:
             return False
     origin = typing.get_origin(ann)
     if origin is not Annotated:

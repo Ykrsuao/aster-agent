@@ -309,7 +309,7 @@ def verification_is_current(record: dict, entry: dict, check: str = "routing") -
         return snapshot == current and record.get("verification_fingerprint") == _fingerprint(
             current
         )
-    except (ValueError, TypeError, KeyError):
+    except ValueError, TypeError, KeyError:
         return False
 
 

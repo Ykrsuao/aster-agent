@@ -1376,7 +1376,7 @@ def prepare_metadata(state: WizardState) -> bool:
             )
             try:
                 models = public_models_for_setup(state)
-            except (httpx.HTTPError, TimeoutError, ValueError, KeyError):
+            except httpx.HTTPError, TimeoutError, ValueError, KeyError:
                 state.public_details_status = "Unavailable"
                 models = []
             selected_id = state.catalogue_model or state.model
@@ -1443,7 +1443,7 @@ def prepare_metadata(state: WizardState) -> bool:
             )
         try:
             models = public_models_for_setup(state)
-        except (httpx.HTTPError, TimeoutError, ValueError, KeyError):
+        except httpx.HTTPError, TimeoutError, ValueError, KeyError:
             state.public_details_status = "Unavailable"
             models = []
         matches = (
@@ -2365,7 +2365,7 @@ def choose_reasoning(state: WizardState, *, deferred=False, edit=False) -> bool:
         )
         try:
             budget = int(budget)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             raise click.UsageError(
                 "Reasoning token allowance must be an integer of at least 1,024."
             ) from None

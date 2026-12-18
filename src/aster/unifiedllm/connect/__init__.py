@@ -796,7 +796,7 @@ async def discover(
                     )
                 cursors.add(cursor)
                 params["after_id"] = cursor
-    except (httpx.HTTPError, TimeoutError):
+    except httpx.HTTPError, TimeoutError:
         raise DiscoveryError(
             "Model discovery connection failed or timed out", request_count=request_count
         ) from None
@@ -2272,7 +2272,7 @@ def plan(
                     )
                     * rates[1]
                 )
-        except (ValueError, TypeError, KeyError):
+        except ValueError, TypeError, KeyError:
             pass  # Invalid prices mean "unknown", never zero.
     if session_checks:
         from aster.unifiedllm.connect._session import reply_budget
@@ -2441,7 +2441,7 @@ async def _run_probe(alias: str, entry: dict, probe: Probe, api_key: str | None)
                 reply_evidence["final_answer_observed"] = isinstance(final, str) and bool(
                     final.strip()
                 )
-            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+            except ValueError, TypeError, KeyError, IndexError, AttributeError:
                 pass
 
     async def capture(request):
@@ -2696,7 +2696,7 @@ async def _run_decision_probe(alias: str, entry: dict, probe: Probe, api_key: st
                     value = usage.get(field)
                     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                         observed_usage[field] = value
-        except (ValueError, AttributeError):
+        except ValueError, AttributeError:
             pass
 
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
@@ -2874,7 +2874,7 @@ def diagnostic_prompt(
     if endpoint_key in context:
         try:
             context[endpoint_key] = normalize_endpoint(context[endpoint_key])
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             context[endpoint_key] = "[invalid endpoint omitted]"
     outcomes = {name: public_record(record) for name, record in checks.items()}
     text = (
@@ -2939,7 +2939,7 @@ async def run_steps(
     *,
     approved: Literal["all", "minimal", "none"],
     api_key: str | None = None,
-) -> AsyncGenerator[ProbeUpdate | ConnectResult, None]:
+) -> AsyncGenerator[ProbeUpdate | ConnectResult]:
     """Send the approved test calls of ``proposal`` and yield progress and the result.
 
     ``approved`` is "all", "minimal" (only the routing call) or "none" (no

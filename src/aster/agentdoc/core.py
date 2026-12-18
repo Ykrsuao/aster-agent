@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Core introspection functions for agentdoc."""
 
+import annotationlib
 import inspect
 from typing import Annotated, Any, Literal
 
@@ -246,7 +247,7 @@ def methods(
 
         # Format method as proper Python definition
         try:
-            sig = inspect.signature(attr)
+            sig = inspect.signature(attr, annotation_format=annotationlib.Format.FORWARDREF)
             is_async = inspect.iscoroutinefunction(attr)
 
             # Build proper Python method signature with def/async def
@@ -281,7 +282,7 @@ def methods(
                         first_line = truncate_docstring(doc_str, max_lines=1)
                         lines.append(f'    """{first_line}"""')
 
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             # Fallback for methods we can't introspect
             lines.append(f"def {name}(...):")
 
@@ -397,7 +398,7 @@ def variables(
                     line += f"  # use doc(self.{name}) for details"
 
             lines.append(line)
-    except (TypeError, AttributeError):
+    except TypeError, AttributeError:
         pass
 
     return "\n".join(lines)

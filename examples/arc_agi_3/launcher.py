@@ -190,7 +190,7 @@ async def _headless_dispatch(agent) -> None:
     while True:
         try:
             wins = await agent.queue_manager.race()
-        except (asyncio.CancelledError, ValueError):
+        except asyncio.CancelledError, ValueError:
             break
         notification: dict[str, list] = {}
         for name, item in wins:

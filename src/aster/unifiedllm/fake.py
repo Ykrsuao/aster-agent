@@ -56,9 +56,7 @@ def _snapshot(value: Any) -> Any:
             parameters_model=value.parameters_model,
         )
     if isinstance(value, Mapping):
-        return frozendict(
-            {key: _snapshot(item) for key, item in value.items()}
-        )  # pyright: ignore[reportCallIssue]
+        return frozendict({key: _snapshot(item) for key, item in value.items()})  # pyright: ignore[reportCallIssue]
     if isinstance(value, (list, tuple)):
         return tuple(_snapshot(item) for item in value)
     if isinstance(value, (set, frozenset)):
@@ -241,7 +239,7 @@ class FakeLLMClient(UnifiedLLM):
         responses: list[LLMResponse],
         *,
         strict_exhaustion: bool,
-    ) -> "FakeLLMClient":
+    ) -> FakeLLMClient:
         """Build through a convenience constructor without changing subclass defaults."""
         if strict_exhaustion:
             return cls(scripted_responses=responses, strict_exhaustion=True)
@@ -253,7 +251,7 @@ class FakeLLMClient(UnifiedLLM):
         code_strings: list[str],
         *,
         strict_exhaustion: bool = False,
-    ) -> "FakeLLMClient":
+    ) -> FakeLLMClient:
         """
         Create a fake client that returns multiple code generation responses.
 
@@ -293,7 +291,7 @@ class FakeLLMClient(UnifiedLLM):
         message: str,
         *,
         strict_exhaustion: bool = False,
-    ) -> "FakeLLMClient":
+    ) -> FakeLLMClient:
         """
         Create a fake client that returns a simple message.
 
@@ -331,7 +329,7 @@ class FakeLLMClient(UnifiedLLM):
         message: str | None = None,
         *,
         strict_exhaustion: bool = False,
-    ) -> "FakeLLMClient":
+    ) -> FakeLLMClient:
         """
         Create a fake client that returns a tool call.
 
@@ -371,7 +369,7 @@ class FakeLLMClient(UnifiedLLM):
         message: str,
         *,
         strict_exhaustion: bool = False,
-    ) -> "FakeLLMClient":
+    ) -> FakeLLMClient:
         """
         Create a fake client that returns reasoning + message (o1-style).
 

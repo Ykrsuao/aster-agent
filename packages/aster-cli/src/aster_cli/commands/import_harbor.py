@@ -60,7 +60,7 @@ def _coerce_float(value: object) -> float | None:
     """Coerce a value to float, returning None if it cannot be coerced."""
     try:
         return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError, OverflowError):
+    except TypeError, ValueError, OverflowError:
         return None
 
 
@@ -245,7 +245,7 @@ def _build_eval_only_body(resource_attrs: dict[str, str | bool]) -> dict:
             span_attrs.append(
                 {"key": "eval.weighted_score", "value": {"doubleValue": float(score)}}
             )
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             span_attrs.append({"key": "eval.score", "value": {"stringValue": str(score)}})
 
     def value(v: str | bool) -> dict:

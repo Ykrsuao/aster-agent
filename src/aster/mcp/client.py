@@ -65,7 +65,7 @@ class MCPBaseClient(ABC):
 
     @abstractmethod
     @asynccontextmanager
-    async def connect_to_server(self) -> AsyncGenerator[ClientSession, None]:
+    async def connect_to_server(self) -> AsyncGenerator[ClientSession]:
         """Establish a session with an MCP server within an async context.
 
         Raises:

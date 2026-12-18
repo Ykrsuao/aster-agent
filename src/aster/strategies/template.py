@@ -67,8 +67,8 @@ class TemplateStrategy(GenerationStrategy):
 
     async def execute(
         self,
-        runtime: "RuntimeServices",
-        call: "CurrentCall",
+        runtime: RuntimeServices,
+        call: CurrentCall,
     ) -> str:
         """Render template from call.docstring using call.kwargs as variables.
 

@@ -83,7 +83,7 @@ def _process_start_time(pid: int) -> str | None:
     """Linux process identity, so escalation cannot signal a reused PID."""
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
+    except OSError, IndexError:
         return None
 
 
@@ -172,7 +172,7 @@ class BashSession:
                 except Exception:
                     pass
 
-    async def __aenter__(self) -> "BashSession":
+    async def __aenter__(self) -> BashSession:
         """Support ``async with BashSession() as session:`` usage."""
         await self.start()
         return self
@@ -202,7 +202,7 @@ class BashSession:
                 sig_num = -proc.returncode
                 try:
                     sig_name = signal.Signals(sig_num).name
-                except (ValueError, AttributeError):
+                except ValueError, AttributeError:
                     sig_name = f"signal {sig_num}"
                 parts.append(f"  killed_by={sig_name}")
             # Try to read /proc/<pid>/status before it disappears
@@ -211,7 +211,7 @@ class BashSession:
                     for line in f:
                         if any(k in line for k in ("State:", "SigPnd:", "SigCgt:")):
                             parts.append(f"  /proc/status: {line.strip()}")
-            except (FileNotFoundError, PermissionError, OSError):
+            except FileNotFoundError, PermissionError, OSError:
                 parts.append("  /proc/status: unavailable (process reaped)")
         # Check cwd accessibility (detects virtiofs / mount failures)
         try:
@@ -447,7 +447,7 @@ class BashSession:
         if ctrl_lines:
             try:
                 exit_code = int(ctrl_lines[0].strip())
-            except (ValueError, IndexError):
+            except ValueError, IndexError:
                 pass
             if len(ctrl_lines) >= 2:
                 candidate = ctrl_lines[1].strip()
@@ -474,7 +474,7 @@ class BashSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[tuple[str, str], None]:
+    ) -> AsyncGenerator[tuple[str, str]]:
         """Yield legacy output tuples; use stream() for typed events.
 
         Ends with ('__done__', 'exit_code,timed_out_flag'), with a 0/1 timeout flag.
@@ -493,7 +493,7 @@ class BashSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone]:
         """Yield output as it arrives, followed by one explicit completion event.
 
         Commands are serialized. Closing the stream before completion stops the
@@ -515,7 +515,7 @@ class BashSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone]:
         """Actual streaming implementation (caller must hold self._lock)."""
         if not self._started:
             await self.start()
@@ -535,7 +535,7 @@ class BashSession:
             try:
                 while chunk := await stream.read(4096):
                     events.put_nowait(StreamEvent(name, chunk.decode("utf-8", errors="replace")))
-            except (asyncio.CancelledError, Exception):
+            except asyncio.CancelledError, Exception:
                 pass
 
         stdout_task = asyncio.create_task(read_stream(proc.stdout, "stdout"))
@@ -577,7 +577,7 @@ class BashSession:
                         events.put_nowait(
                             StreamEvent(name, chunk.decode("utf-8", errors="replace"))
                         )
-                    except (TimeoutError, Exception):
+                    except TimeoutError, Exception:
                         break
 
         while not events.empty():
@@ -588,7 +588,7 @@ class BashSession:
         if ctrl_lines:
             try:
                 exit_code = int(ctrl_lines[0].strip())
-            except (ValueError, IndexError):
+            except ValueError, IndexError:
                 pass
             if len(ctrl_lines) >= 2:
                 candidate = ctrl_lines[1].strip()
@@ -705,7 +705,7 @@ class BashSession:
                         if not chunk:
                             break
                         buf.append(chunk)
-                    except (TimeoutError, Exception):
+                    except TimeoutError, Exception:
                         break
 
         stdout = b"".join(stdout_buf).decode("utf-8", errors="replace")
@@ -785,7 +785,7 @@ class BashSession:
                         try:
                             fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
                             parent, identity = int(fields[1]), fields[19]
-                        except (OSError, IndexError, ValueError):
+                        except OSError, IndexError, ValueError:
                             # Processes may exit between enumeration and read.
                             continue
                         children.setdefault(parent, []).append((int(entry.name), identity))
@@ -837,7 +837,7 @@ class BashSession:
                 try:
                     os.kill(pid, sig)
                     killed_any = True
-                except (ProcessLookupError, OSError):
+                except ProcessLookupError, OSError:
                     pass
             return killed_any
 
@@ -846,7 +846,7 @@ class BashSession:
             # A shell builtin may be waiting without any command children.
             try:
                 os.kill(proc.pid, signal.SIGINT)
-            except (ProcessLookupError, OSError):
+            except ProcessLookupError, OSError:
                 pass
         recovered = await try_drain(_SIGTERM_GRACE)
         # Refresh reachable descendants, but retain orphaned original targets.
@@ -915,7 +915,7 @@ class BashSession:
                     else:
                         pgid = os.getpgid(self._process.pid)
                         os.killpg(pgid, signal.SIGTERM)
-                except (ProcessLookupError, OSError):
+                except ProcessLookupError, OSError:
                     try:
                         self._process.kill()
                     except Exception:
@@ -929,7 +929,7 @@ class BashSession:
                         else:
                             pgid = os.getpgid(self._process.pid)
                             os.killpg(pgid, signal.SIGKILL)
-                    except (ProcessLookupError, OSError):
+                    except ProcessLookupError, OSError:
                         pass
             else:
                 # Cross-loop (gl-212): transport is dead, just kill immediately.
@@ -939,7 +939,7 @@ class BashSession:
                     else:
                         pgid = os.getpgid(self._process.pid)
                         os.killpg(pgid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
+                except ProcessLookupError, OSError:
                     try:
                         self._process.kill()
                     except Exception:
@@ -987,11 +987,11 @@ class BashSession:
                 proc.stdin.close()
                 await asyncio.wait_for(proc.wait(), timeout=3.0)
                 return
-            except (TimeoutError, OSError):
+            except TimeoutError, OSError:
                 pass
         try:
             proc.kill()
-        except (ProcessLookupError, OSError):
+        except ProcessLookupError, OSError:
             pass
         if same_loop:
             try:

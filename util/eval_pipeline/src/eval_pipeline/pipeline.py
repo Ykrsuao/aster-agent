@@ -104,7 +104,7 @@ class Sample:
     eval_metadata: dict[str, Any] | None = None
 
 
-def _build_eval_metadata(sample: "Sample") -> dict[str, str | int | float | bool]:
+def _build_eval_metadata(sample: Sample) -> dict[str, str | int | float | bool]:
     """Merge eval metadata from sample (config+test) and task levels."""
     return _merge_eval_metadata(sample.eval_metadata, sample.task.metadata)
 

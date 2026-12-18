@@ -19,7 +19,7 @@ def _metadata() -> tuple[dict[str, dict], dict[str, dict]]:
     def read(relative: str, fallback: Any) -> Any:
         try:
             return json.loads(files("litellm").joinpath(relative).read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             return fallback
 
     onboarding = read("proxy/public_endpoints/provider_create_fields.json", [])

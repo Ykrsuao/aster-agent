@@ -64,7 +64,7 @@ def get_git_metadata() -> dict[str, str]:
             "git.dirty": str(dirty).lower(),
             "git.branch": branch,
         }
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except subprocess.CalledProcessError, FileNotFoundError:
         # Not in a git repo or git not installed
         return {}
 

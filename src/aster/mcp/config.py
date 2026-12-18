@@ -159,14 +159,14 @@ def _read_servers(path: Path, source: MCPConfigSource, warnings: list[str]) -> M
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeError, ValueError):
+    except OSError, UnicodeError, ValueError:
         warnings.append(f"Could not read {source} MCP configuration.")
         return {}
     if not text.strip():
         return {}
     try:
         data = json.loads(text, object_pairs_hook=_JSONObject)
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         warnings.append(f"Could not parse {source} MCP configuration.")
         return {}
     if not isinstance(data, Mapping) or _has_duplicates(data):

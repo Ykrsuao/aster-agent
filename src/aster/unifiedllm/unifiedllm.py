@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+import annotationlib
 import asyncio
 import copy
 import inspect
@@ -615,7 +616,7 @@ class Tool:
     name: str
     description: str
     callable: Callable
-    parameters_model: type["BaseModel"] | None = None  # Pydantic model for parameters
+    parameters_model: type[BaseModel] | None = None  # Pydantic model for parameters
 
     def get_parameter_schema(self, *, strict: bool = False) -> dict[str, Any]:
         """Get the JSON schema for parameters.
@@ -642,7 +643,7 @@ class Tool:
         """Auto-generate parameter schema from callable signature."""
         from pydantic import create_model
 
-        sig = inspect.signature(self.callable)
+        sig = inspect.signature(self.callable, annotation_format=annotationlib.Format.FORWARDREF)
         field_definitions = {}
 
         for param_name, param in sig.parameters.items():
@@ -1655,7 +1656,7 @@ class UnifiedLLM(ABC):
         ):
             self._endpoint_model_info = (model, config, client_type, dict(info))
 
-    def get_model_info(self) -> "Any":
+    def get_model_info(self) -> Any:
         """Get LiteLLM metadata and current endpoint limits for this model route.
 
         Returns:
@@ -1777,7 +1778,7 @@ class _ResponseUsageObservation:
                 if isinstance(raw, Mapping):
                     # Observed missing usage differs from never observing the response.
                     self.usage = LLMUsage.from_provider(raw.get("usage") or {})
-            except (TypeError, ValueError, OverflowError):
+            except TypeError, ValueError, OverflowError:
                 # Telemetry must not interfere with the response or the caller's logger.
                 pass
         if callable(self.logger_fn):
@@ -1959,7 +1960,7 @@ def _complete_stream_usage(
 
 def _collect_sync(
     raw: Any, *, messages: list[dict[str, Any]] | None = None
-) -> "litellm.ModelResponse":
+) -> litellm.ModelResponse:
     """Consume a sync streaming or non-streaming litellm response, returning ModelResponse."""
     from ._litellm import litellm
 
@@ -1996,7 +1997,7 @@ def _with_sdk_retries(client: Any, max_retries: int) -> Any:
 
 async def _collect_async(
     raw: Any, *, messages: list[dict[str, Any]] | None = None
-) -> "litellm.ModelResponse":
+) -> litellm.ModelResponse:
     """Consume an async streaming or non-streaming litellm response, returning ModelResponse."""
     from ._litellm import litellm
 
@@ -2104,7 +2105,7 @@ def _budget_usage(raw_response: Any) -> LLMUsage | None:
             return None
     try:
         return _extract_usage(raw_response)
-    except (TypeError, ValueError, OverflowError):
+    except TypeError, ValueError, OverflowError:
         return None
 
 
@@ -2249,7 +2250,7 @@ def _map_completion_finish_reason(
     raw = None
     try:
         raw = raw_response.choices[0].finish_reason
-    except (AttributeError, IndexError, TypeError):
+    except AttributeError, IndexError, TypeError:
         raw = None
 
     if raw == "length":
@@ -2361,7 +2362,7 @@ def _item_field(item: Any, name: str) -> Any:
     return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
 
 
-def _extract_xml_tool_calls(content: str) -> list["ToolCall"]:
+def _extract_xml_tool_calls(content: str) -> list[ToolCall]:
     """Extract tool calls from XML format used by Nemotron/NIM models.
 
     vLLM's hermes parser expects JSON inside <tool_call> but these models output:
@@ -2389,7 +2390,7 @@ def _extract_xml_tool_calls(content: str) -> list["ToolCall"]:
                     ToolCall(id=f"call_{_uuid.uuid4().hex[:8]}", name=name, arguments=args)
                 )
             continue
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             pass
 
         # XML format: <function=name><parameter=p1>v1</parameter>...</function>

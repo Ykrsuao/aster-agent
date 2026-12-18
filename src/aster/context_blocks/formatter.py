@@ -42,7 +42,7 @@ from aster.llm_types import assistant_message
 logger = logging.getLogger(__name__)
 
 
-def _is_llm_response(event: EventBase | None) -> TypeGuard["LLMResponse"]:
+def _is_llm_response(event: EventBase | None) -> TypeGuard[LLMResponse]:
     """Recognize the public assistant IR without exposing its provider internals.
 
     The formatter owns event-to-message semantics. Keeping this dispatch here
@@ -108,7 +108,7 @@ class BlockFormatter(ABC):
     def format_event(
         self,
         event: EventBase,
-        event_format: "FormatConfig | None" = None,
+        event_format: FormatConfig | None = None,
     ) -> str:
         """Serialize a non-tool-call event into string content.
 
@@ -235,7 +235,7 @@ def _tool_result_message(event: ToolCallEvent) -> RenderedMessage:
 def _event_block_to_messages(
     block: ResolvedBlock,
     *,
-    wrap_content: "Callable[[ResolvedBlock], str] | None",
+    wrap_content: Callable[[ResolvedBlock], str] | None,
 ) -> list[RenderedMessage]:
     """Convert a single event block into one or two :class:`RenderedMessage`s.
 
@@ -306,7 +306,7 @@ def _event_block_to_messages(
 def _event_blocks_to_messages(
     blocks: list[ResolvedBlock],
     *,
-    wrap_content: "Callable[[ResolvedBlock], str] | None",
+    wrap_content: Callable[[ResolvedBlock], str] | None,
 ) -> list[RenderedMessage]:
     """Project the public event-list IR into neutral conversation turns.
 
@@ -381,8 +381,8 @@ def _event_blocks_to_messages(
 def _build_messages(
     blocks: list[ResolvedBlock],
     *,
-    wrap_system: "Callable[[ResolvedBlock], str]",
-    wrap_message: "Callable[[ResolvedBlock], str] | None",
+    wrap_system: Callable[[ResolvedBlock], str],
+    wrap_message: Callable[[ResolvedBlock], str] | None,
     system_separator: str = "\n\n",
 ) -> list[RenderedMessage]:
     """Common BlockFormatter.format() body used by XML and Markdown variants.

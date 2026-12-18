@@ -191,7 +191,7 @@ def openrouter_facts(item):
             if isinstance(value, (str, int, float)) and not isinstance(value, bool):
                 try:
                     number = float(value)
-                except (ValueError, OverflowError):
+                except ValueError, OverflowError:
                     continue
                 if (
                     math.isfinite(number)
@@ -227,7 +227,7 @@ async def bounded_json(client, url, *, headers=None, params=None, byte_budget=No
             chunks.append(chunk)
     try:
         data = json.loads(b"".join(chunks))
-    except (ValueError, UnicodeDecodeError):
+    except ValueError, UnicodeDecodeError:
         raise ValueError("Model details did not return valid JSON.") from None
     if not isinstance(data, dict):
         raise ValueError("Model details have an unexpected shape.")
@@ -408,7 +408,7 @@ async def server_details(
         if listing is None:
             try:
                 models = await catalogue()
-            except (ValueError, httpx.HTTPError, TimeoutError):
+            except ValueError, httpx.HTTPError, TimeoutError:
                 return details(
                     model_id,
                     selected,
@@ -629,7 +629,7 @@ async def server_details(
             records[-1]["product"] = {"title": "LiteLLM API"}
             if safe_string(info.get("version"), 100):
                 records[-1]["product"]["version"] = info["version"]
-    except (httpx.HTTPError, TimeoutError):
+    except httpx.HTTPError, TimeoutError:
         notices.append(
             "Model details connection failed or timed out; continue with known facts or test."
         )

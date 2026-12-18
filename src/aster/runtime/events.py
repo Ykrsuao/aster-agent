@@ -73,7 +73,7 @@ class EventsApi(Skill):
         doc(self.events)
     """
 
-    def __init__(self, agent: "Agent"):
+    def __init__(self, agent: Agent):
         self._manager = agent.event_manager
 
     def query(

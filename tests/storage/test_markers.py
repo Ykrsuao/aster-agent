@@ -54,7 +54,7 @@ class TestIsNosnapshotField:
         # 2. Causes get_type_hints() to raise (unresolvable forward ref)
         # 3. _resolve_single() also returns None (name not in module namespace)
         class ClassWithUnresolvableAnnotation:
-            x: "TypeThatDoesNotExistAnywhere"  # noqa: F821
+            x: TypeThatDoesNotExistAnywhere  # noqa: F821
 
         result = is_nosnapshot_field(ClassWithUnresolvableAnnotation, "x")
         assert result is False

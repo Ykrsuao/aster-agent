@@ -70,7 +70,7 @@ async def _typed_call(agent, method, *args, observe_output_model=None):
             observe_output_model(ctx.params.get("output_model"))
         try:
             ctx = await nxt(ctx)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             # UnifiedLLM validates the provider's JSON before returning. Raw
             # validation errors can quote reply values, so replace them with a
             # generic error before Predict records them in failure metrics,

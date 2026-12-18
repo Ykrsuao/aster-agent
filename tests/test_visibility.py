@@ -259,7 +259,7 @@ def test_is_hidden_field_fallback_when_get_type_hints_fails():
 
     class Klass:
         secret: Annotated[str, hidden] = ""
-        other: "NonexistentType" = None  # type: ignore[name-defined]  # noqa: F821
+        other: NonexistentType = None  # type: ignore[name-defined]  # noqa: F821
 
     Klass.__module__ = mod.__name__
     Klass.__annotations__ = {

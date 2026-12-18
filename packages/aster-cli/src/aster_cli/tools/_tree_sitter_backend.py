@@ -239,7 +239,7 @@ def ts_find_references(
     try:
         source = path.read_bytes()
         tree = parser.parse(source)
-    except (OSError, Exception):
+    except OSError, Exception:
         return None
 
     query_src = _REFERENCE_QUERIES.get(lang)

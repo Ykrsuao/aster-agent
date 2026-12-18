@@ -22,6 +22,7 @@ Design constraints:
   module so ``filter_module_globals`` exposes the caller's types to generated code.
 """
 
+import annotationlib
 import contextvars
 import inspect
 import types
@@ -119,7 +120,7 @@ def _make_adapter(func: Callable[..., Any], strategy: Any = None) -> Callable[..
       resolve forward references (PEP 563 / ``from __future__ import annotations``)
     - carries all ``_plan_*`` / ``_strategy_*`` metadata the runtime reads
     """
-    orig_sig = inspect.signature(func)
+    orig_sig = inspect.signature(func, annotation_format=annotationlib.Format.FORWARDREF)
     new_params = [
         inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD),
         *orig_sig.parameters.values(),
@@ -212,7 +213,10 @@ def create_standalone_wrapper(
     # keep their chat LLM even when called from an agent that has one.
     _uses_decision_model = bool(getattr(strategy, "uses_decision_model", False))
     # A function parameter named decision_model shadows the call-site override.
-    _has_user_decision_model_param = "decision_model" in inspect.signature(func).parameters
+    _has_user_decision_model_param = (
+        "decision_model"
+        in inspect.signature(func, annotation_format=annotationlib.Format.FORWARDREF).parameters
+    )
 
     @wraps(func)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
