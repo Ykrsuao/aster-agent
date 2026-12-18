@@ -163,6 +163,91 @@ class TestMonitorProcessIsolation:
         await asyncio.wait_for(survivor_task, timeout=5)
         assert "survived" in survivor_lines
 
+    async def test_cleanup_retries_kill_when_child_holds_pipe_open(self, monkeypatch):
+        """Cancellation must retry process-group kill instead of hanging on proc.wait()."""
+        waits = 0
+        kills = 0
+        closed = False
+
+        class _FakeStdout:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                await asyncio.sleep(60)
+                return b""
+
+        class _FakeTransport:
+            def close(self):
+                nonlocal closed
+                closed = True
+
+        class _FakeProc:
+            pid = 424242
+            returncode = None
+            stdout = _FakeStdout()
+            stdin = None
+            _transport = _FakeTransport()
+
+            def kill(self):
+                nonlocal kills
+                kills += 1
+
+            async def wait(self):
+                nonlocal waits
+                waits += 1
+                if waits == 1:
+                    await asyncio.sleep(60)
+                self.returncode = -9
+                return -9
+
+        fake_proc = _FakeProc()
+
+        async def _fake_spawn(*args, **kwargs):
+            return fake_proc
+
+        if sys.platform == "win32":
+            monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+            from aster.tools import _windows_process
+
+            class _FakeJob:
+                def __init__(self, pid):
+                    pass
+
+                def terminate(self):
+                    nonlocal kills
+                    kills += 1
+
+                def close(self):
+                    pass
+
+            monkeypatch.setattr(_windows_process, "WindowsJob", _FakeJob)
+            fake_proc.stdin = type(
+                "_Stdin",
+                (),
+                {
+                    "write": lambda self, data: None,
+                    "drain": lambda self: asyncio.sleep(0),
+                    "close": lambda self: None,
+                },
+            )()
+        else:
+            monkeypatch.setattr(asyncio, "create_subprocess_shell", _fake_spawn)
+            monkeypatch.setattr(os, "killpg", lambda pid, sig: (_ for _ in ()).throw(OSError()))
+
+        async def consume():
+            async for _ in monitor("sleep 60"):
+                pass
+
+        task = asyncio.create_task(consume())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=3.0)
+        assert waits == 2
+        assert kills >= 2
+        assert not closed
+
 
 class TestMonitorOutputDecoding:
     """Verify monitor() tolerates command output that is not valid UTF-8."""

@@ -145,22 +145,33 @@ async def monitor(cmd: str):
         # A child can retain stdout after the group leader exits. Its exit
         # status alone must not suppress cleanup of an interrupted stream.
         if not completed:
-            try:
-                if job:
-                    job.terminate()
-                elif sys.platform == "win32":
-                    proc.kill()
-                else:
-                    import os
-                    import signal
-
-                    os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, OSError):
-                if proc.returncode is None:
-                    try:
+            for attempt in range(5):
+                try:
+                    if job:
+                        job.terminate()
+                    elif sys.platform == "win32":
                         proc.kill()
-                    except ProcessLookupError:
-                        pass
-            await proc.wait()
+                    else:
+                        import os
+                        import signal
+
+                        os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, OSError):
+                    if proc.returncode is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=0.5)
+                    break
+                except TimeoutError:
+                    # On macOS a child forked mid-killpg can survive the first signal
+                    # and hold stdout open, blocking proc.wait(); retry before closing.
+                    if attempt == 4:
+                        transport = getattr(proc, "_transport", None)
+                        if transport is not None:
+                            transport.close()
+                        break
         if job:
             job.close()
