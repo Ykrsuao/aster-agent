@@ -218,7 +218,7 @@ def _disable_encrypted_reasoning(entry: dict, status: int) -> dict:
 
 # Default for structured-output arguments: "not given" keeps the saved value,
 # while an explicit None clears it.
-STRUCTURED_OUTPUT_UNSET = object()
+STRUCTURED_OUTPUT_UNSET = sentinel("STRUCTURED_OUTPUT_UNSET")
 
 
 def _validate_structured_output(entry: dict, override=STRUCTURED_OUTPUT_UNSET):
@@ -1663,7 +1663,7 @@ def refresh_plan(proposal: ConnectPlan) -> ConnectPlan:
     )
 
 
-REASONING_SELECTION_UNSET = object()
+REASONING_SELECTION_UNSET = sentinel("REASONING_SELECTION_UNSET")
 
 
 def plan(
@@ -3707,8 +3707,8 @@ async def check_interfaces(
     yield InterfaceResult(results, spent)
 
 
-ALIAS_MISSING = object()
-ALIAS_UNCONDITIONAL = object()
+ALIAS_MISSING = sentinel("ALIAS_MISSING")
+ALIAS_UNCONDITIONAL = sentinel("ALIAS_UNCONDITIONAL")
 
 
 def alias_target(models: dict, alias: str):

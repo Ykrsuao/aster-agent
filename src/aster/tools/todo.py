@@ -18,7 +18,7 @@ from aster.storage.markers import snapshotable
 from aster.storage.persistent_vars import PersistentVars
 from aster.storage.snapshot_vars import SnapshotVars
 
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 _STATUS_MAX_ITEMS = 10
 _STATUS_MAX_CHARS = 2_000
 _STATUS_TITLE_CHARS = 120

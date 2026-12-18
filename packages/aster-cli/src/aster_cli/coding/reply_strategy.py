@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from aster.strategies.codeact import CodeActSession
     from aster.unifiedllm import Tool
 
-_UNKNOWN = object()
+_UNKNOWN = sentinel("_UNKNOWN")
 _REPLY_GUIDANCE = (
     "Ordinary written answers must use the separate return_result tool, with "
     'JSON {"result": {"message": "...", "explanation": "..."}}; put message first. '

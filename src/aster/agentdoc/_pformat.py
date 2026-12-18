@@ -956,7 +956,7 @@ def _format_module_info(
     return "\n".join(lines).rstrip()
 
 
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 
 
 def _get_type_hints(obj_type: type) -> dict[str, Any]:

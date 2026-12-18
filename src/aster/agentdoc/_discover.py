@@ -6,6 +6,7 @@ This module discovers custom types referenced in a class's interface
 (method parameters, return types, field types) for inclusion in doc() output.
 """
 
+import annotationlib
 import inspect
 import typing
 from typing import Any
@@ -242,8 +243,8 @@ def _extract_types_from_field(
         field_type_str: Formatted type string (for reference)
         discovered: Set to add discovered types to (modified in place)
     """
-    # 1. Check if field is a class-level annotation
-    annotations = inspect.get_annotations(cls)
+    # 1. Check if field is a class-level annotation (PEP 649/749 safe on forward refs)
+    annotations = annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF)
     if field_name in annotations:
         _extract_types_from_hint(annotations[field_name], discovered)
 

@@ -71,7 +71,7 @@ from aster.runtime.hooks import call_after_hook, call_before_hook
 
 logger = logging.getLogger(__name__)
 
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 
 
 def _derive_prompt_cache_key(agent_id: str, strategy_tag: str) -> str:

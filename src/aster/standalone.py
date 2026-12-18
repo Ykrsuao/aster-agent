@@ -137,7 +137,10 @@ def _make_adapter(func: Callable[..., Any], strategy: Any = None) -> Callable[..
     adapted.__doc__ = func.__doc__
     adapted.__name__ = func.__name__
     adapted.__qualname__ = func.__qualname__
-    adapted.__annotations__ = dict(func.__annotations__)
+    if func.__annotate__ is not None:
+        adapted.__annotate__ = func.__annotate__
+    else:
+        adapted.__annotations__ = dict(func.__annotations__)
     adapted.__signature__ = new_sig  # type: ignore[attr-defined]
     adapted.__module__ = func.__module__
 

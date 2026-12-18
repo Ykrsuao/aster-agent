@@ -55,7 +55,7 @@ def _has_unreviewable_characters(code: str) -> bool:
     )
 
 
-_REASONING_UNCHANGED = object()
+_REASONING_UNCHANGED = sentinel("_REASONING_UNCHANGED")
 _PERMISSION_MODES = {
     "auto": ("code", "session"),
     "manual": ("code", "ask"),

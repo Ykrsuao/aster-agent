@@ -25,7 +25,7 @@ from typing import Any
 from aster.context_blocks import Context, DynamicContext
 from aster.context_blocks.exceptions import DynamicNotResolvedError, ProtectedBlockError
 
-_SENTINEL = object()
+_SENTINEL = sentinel("_SENTINEL")
 
 
 @dataclass(frozen=True)

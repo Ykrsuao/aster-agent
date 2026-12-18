@@ -46,7 +46,7 @@ class ModelDetails:
     catalogue_model: dict | None = None
 
 
-_INHERIT_KEY = object()
+_INHERIT_KEY = sentinel("_INHERIT_KEY")
 
 
 def token_limit(value):

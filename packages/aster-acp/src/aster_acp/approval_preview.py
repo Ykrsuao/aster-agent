@@ -18,10 +18,10 @@ _MAX_DETAILS = 8
 _MAX_DETAIL_CHARS = 1500
 _MAX_TOTAL_CHARS = 6000
 _REVIEW_NOTICE = "Additional or omitted Python requires full-code review."
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 
 
-class ApprovalPreview(TypedDict):
+class ApprovalPreview(TypedDict, closed=True):
     summary: str
     details: list[str]
     complete: bool

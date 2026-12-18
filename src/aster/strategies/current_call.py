@@ -93,7 +93,7 @@ def merge_call_arguments(
     return merged
 
 
-class SignatureParameterNames(TypedDict):
+class SignatureParameterNames(TypedDict, closed=True):
     """Parameter-name metadata that :class:`CurrentCall` takes from a live signature."""
 
     param_names: list[str] | None

@@ -17,7 +17,7 @@ shown to the user ("passed", "attention", "skipped").
 from typing import Any, TypedDict
 
 
-class ProbeRecord(TypedDict, total=False):
+class ProbeRecord(TypedDict, total=False, extra_items=Any):
     """Known fields of a probe record; all optional (see the module docstring)."""
 
     outcome: str

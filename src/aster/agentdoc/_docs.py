@@ -43,7 +43,7 @@ from typing import Annotated, Any, overload
 
 from aster.agentdoc._metadata import set_docs_metadata, set_field_metadata
 
-_SENTINEL: Any = object()
+_SENTINEL: Any = sentinel("_SENTINEL")
 
 
 def _sync_hidden(target: Any, hidden_value: bool | None) -> None:

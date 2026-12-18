@@ -33,7 +33,7 @@ from aster.llm_types import LLMResponse as LLMResponse
 from aster.llm_types import LLMUsage as LLMUsage
 
 # Sentinel value to distinguish "no return" from "return None"
-_NO_RETURN = object()
+_NO_RETURN = sentinel("_NO_RETURN")
 
 
 # === Execution Signals ===

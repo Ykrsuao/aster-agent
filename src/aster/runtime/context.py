@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from aster.runtime.context_manager import ContextManager
 from aster.skill import Skill
 
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 
 if TYPE_CHECKING:
     from aster.agent import Agent

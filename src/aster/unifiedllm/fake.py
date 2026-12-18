@@ -9,7 +9,6 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from types import MappingProxyType
 from typing import Any, cast
 from uuid import uuid4
 
@@ -57,7 +56,9 @@ def _snapshot(value: Any) -> Any:
             parameters_model=value.parameters_model,
         )
     if isinstance(value, Mapping):
-        return MappingProxyType({key: _snapshot(item) for key, item in value.items()})
+        return frozendict(
+            {key: _snapshot(item) for key, item in value.items()}
+        )  # pyright: ignore[reportCallIssue]
     if isinstance(value, (list, tuple)):
         return tuple(_snapshot(item) for item in value)
     if isinstance(value, (set, frozenset)):
