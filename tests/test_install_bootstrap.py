@@ -72,7 +72,8 @@ function Invoke-WebRequest {
         $filename = if ($config.failure -eq 'checksum_filename') { 'wrong.zip' } else { 'aster-terminal-1.2.3-windows-x64.zip' }
         Set-Content -LiteralPath $OutFile -Value "$digest $($config.checksum_marker)$filename" -Encoding ASCII
     } elseif ($Uri -eq 'https://astral.sh/uv/0.11.4/install.ps1') {
-        return [pscustomobject]@{Content='Invoke-TestUvInstall'}
+        $scriptBody = if ($config.failure -eq 'uv_checksum') { 'throw "tampered"' } else { 'Invoke-TestUvInstall' }
+        [IO.File]::WriteAllText($OutFile, $scriptBody, [Text.UTF8Encoding]::new($false))
     } else {
         throw "Unexpected download: $Uri"
     }
@@ -158,6 +159,12 @@ function Add-UserPath([string]$Directory) {
 }
 '@
 $source = $source.Remove($extent.StartOffset, $extent.EndOffset - $extent.StartOffset).Insert($extent.StartOffset, $replacement)
+# Pin the harness's synthetic uv stub digest while keeping the real SHA-256 verification path active.
+$source = [regex]::Replace(
+    $source,
+    "\`$uvInstallerSha256 = '[0-9a-fA-F]{64}'",
+    "`$uvInstallerSha256 = '$($config.uv_installer_digest)'"
+)
 $runs = @()
 for ($index = 0; $index -lt $config.repeat; $index++) {
     $failure = $null
@@ -207,6 +214,7 @@ def run_installer(
         "installer": str(INSTALLER),
         "archive": str(archive),
         "digest": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "uv_installer_digest": hashlib.sha256(b"Invoke-TestUvInstall").hexdigest(),
         "bin_directory": str(tmp_path / "existing uv commands"),
         "result": str(tmp_path / "result.json"),
         "existing_uv": existing_uv,
@@ -296,6 +304,7 @@ def test_installer_downloads_verifies_and_installs_offline(
         ("download", "Simulated bundle download failure", {"uv_install", "bundle_install"}),
         ("checksum", "checksum does not match", {"uv_install", "bundle_install"}),
         ("checksum_filename", "checksum is missing or invalid", {"uv_install", "bundle_install"}),
+        ("uv_checksum", "uv 0.11.4 installer SHA-256 checksum does not match", {"uv_install", "bundle_install"}),
         ("uv_install", "Simulated uv installation failure", {"bundle_install"}),
         ("bundle_install", "installation failed (exit 19)", {"version", "user_path"}),
         ("version", "did not pass its version check", {"user_path"}),
@@ -359,3 +368,24 @@ def test_installer_accepts_binary_checksum_marker(tmp_path, powershell):
     result, _ = run_installer(tmp_path, shell=powershell, checksum_marker="*")
     assert result["runs"][0]["error"] is None
     assert any(call["kind"] == "bundle_install" for call in result["calls"])
+
+
+def test_installer_uv_version_matches_publish_workflow_and_pins_sha256():
+    import re
+
+    repo_root = Path(__file__).resolve().parents[1]
+    publish = (repo_root / ".github" / "workflows" / "publish.yml").read_text(encoding="utf-8")
+    installer = INSTALLER.read_text(encoding="utf-8")
+
+    publish_match = re.search(r'UV_VERSION:\s*"([0-9]+\.[0-9]+\.[0-9]+)"', publish)
+    installer_match = re.search(r"\$uvVersion\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'", installer)
+    sha_match = re.search(r"\$uvInstallerSha256\s*=\s*'([0-9a-fA-F]{64})'", installer)
+
+    assert publish_match is not None, "UV_VERSION missing from .github/workflows/publish.yml"
+    assert installer_match is not None, "$uvVersion missing from scripts/install.ps1"
+    assert sha_match is not None, "$uvInstallerSha256 (64-hex SHA-256) missing from scripts/install.ps1"
+    assert installer_match.group(1) == publish_match.group(1), (
+        "scripts/install.ps1 $uvVersion drifted from .github/workflows/publish.yml UV_VERSION; "
+        "update both $uvVersion and $uvInstallerSha256 together"
+    )
+

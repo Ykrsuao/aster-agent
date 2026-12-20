@@ -69,7 +69,9 @@ _PYDANTIC = "pydantic"
 _DATACLASS = "dataclass"
 _DICT_CLASS = "dict_class"
 _TUPLE = "tuple"
+_ESCAPED_DICT = "dict"
 _ENVELOPE_TYPES = frozenset({_PYDANTIC, _DATACLASS, _DICT_CLASS, _TUPLE})
+_ALL_ENVELOPE_TAGS = _ENVELOPE_TYPES | {_ESCAPED_DICT}
 # Read historical snapshots without installing the retired distributions or
 # changing the original allowlist contract. New snapshots use current FQNs.
 _LEGACY_CLASS_PREFIXES = {
@@ -329,6 +331,8 @@ def _serialize(value: Any, state: _SerializeState, depth: int) -> Any:
                     elif (serialized := _serialize(v, state, depth)) is not SKIP:
                         result[k] = serialized
                 else:
+                    if result.get("__type__") in _ALL_ENVELOPE_TAGS and "data" in result:
+                        return {"__type__": _ESCAPED_DICT, "data": result}
                     return result
             except _PathError as exc:
                 exc.segments.append(f"[{k!r}]")
@@ -583,6 +587,18 @@ def _deserialize(blob: Any, allowlist: set[str], depth: int) -> Any:
         if depth >= MAX_SNAPSHOT_DEPTH:
             raise _PathError()
         envelope_type = blob.get("__type__")
+        if envelope_type == _ESCAPED_DICT and isinstance(blob.get("data"), dict):
+            result = {}
+            k = None
+            try:
+                for k, v in blob["data"].items():
+                    result[k] = (
+                        v if type(v) in _PRIMITIVE_TYPES else _deserialize(v, allowlist, depth + 1)
+                    )
+            except _PathError as exc:
+                exc.segments.append(f"[{k!r}]")
+                raise
+            return result
         if envelope_type == _TUPLE and "data" in blob:
             return tuple(_deserialize_items(blob["data"], allowlist, depth + 1))
         if envelope_type in _ENVELOPE_TYPES and "__class__" in blob and "data" in blob:
@@ -628,7 +644,7 @@ def _deserialize_envelope(blob: dict[str, Any], allowlist: set[str], depth: int)
         return _validate_model_snapshot(cls, _deserialize_fields(data, allowlist, depth))
 
     if envelope_type == _DATACLASS:
-        # Lenient: filter to accepted kwargs, let defaults fill gaps
+        # Lenient: filter to accepted kwargs, let defaults fill gaps, then restore init=False fields
         deserialized_data = _deserialize_fields(data, allowlist, depth)
         accepted = {
             p.name
@@ -637,7 +653,12 @@ def _deserialize_envelope(blob: dict[str, Any], allowlist: set[str], depth: int)
             ).parameters.values()
         }
         filtered = {k: v for k, v in deserialized_data.items() if k in accepted}
-        return cls(**filtered)
+        obj = cls(**filtered)
+        init_false_fields = {f.name for f in dataclasses.fields(cls) if not f.init}
+        for k, v in deserialized_data.items():
+            if k in init_false_fields:
+                object.__setattr__(obj, k, v)
+        return obj
 
     if envelope_type == _DICT_CLASS:
         # @snapshotable: deserialize data, filter extra keys to __init__ params

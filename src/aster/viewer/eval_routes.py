@@ -76,28 +76,6 @@ _DETAIL_ONLY_KEYS = {"input", "output", "expected", "scores", "trace_file", "dur
 _TRACE_METRIC_KEYS = {"duration_ms", "span_count"}
 
 
-def _build_experiment_summary_item(experiment: str) -> ExperimentSummaryItem | None:
-    """Build summary for a single experiment from indexed sessions."""
-    sessions = otlp_store.list_sessions(experiment=experiment, eval_only=True)
-    if not sessions:
-        return None
-
-    models = sorted(
-        {s["eval"].get("model", "") for s in sessions if s.get("eval", {}).get("model")}
-    )
-    passed = sum(1 for s in sessions if s.get("eval", {}).get("passed"))
-    modified = max((float(s["modified"]) for s in sessions), default=0.0)
-
-    return ExperimentSummaryItem(
-        id=experiment,
-        timestamp=_epoch_to_iso(modified),
-        models=models,
-        test_count=len(sessions),
-        passed_count=passed,
-        status="completed",
-    )
-
-
 def _session_to_test_dict(
     session: dict[str, Any],
     include_detail: bool = False,
@@ -210,6 +188,17 @@ def match_session(
     return {"match": match}
 
 
+def _summary_row_to_item(row: dict[str, Any]) -> ExperimentSummaryItem:
+    return ExperimentSummaryItem(
+        id=row["id"],
+        timestamp=_epoch_to_iso(row["modified"]),
+        models=row["models"],
+        test_count=row["test_count"],
+        passed_count=row["passed_count"],
+        status="completed",
+    )
+
+
 @router.get("/experiments")
 def list_experiments(
     page: int = 1,
@@ -219,24 +208,11 @@ def list_experiments(
     limit = max(1, min(limit, 200))
     page = max(1, page)
 
-    all_experiments = otlp_store.list_experiments()
-
-    summaries: list[ExperimentSummaryItem] = []
-    for name in all_experiments:
-        item = _build_experiment_summary_item(name)
-        if item:
-            summaries.append(item)
-
-    summaries.sort(key=lambda x: x.timestamp, reverse=True)
-
-    if search:
-        search_lower = search.lower()
-        summaries = [s for s in summaries if search_lower in s.id.lower()]
-
-    total = len(summaries)
+    rows = otlp_store.list_experiment_summaries(search=search)
+    total = len(rows)
     start_idx = (page - 1) * limit
     end_idx = start_idx + limit
-    paginated = summaries[start_idx:end_idx]
+    paginated = [_summary_row_to_item(row) for row in rows[start_idx:end_idx]]
 
     return PaginatedExperimentsResponse(
         experiments=paginated,
@@ -249,13 +225,7 @@ def list_experiments(
 
 @router.get("/experiments/all")
 def list_all_experiments() -> list[ExperimentSummaryItem]:
-    summaries: list[ExperimentSummaryItem] = []
-    for name in otlp_store.list_experiments():
-        item = _build_experiment_summary_item(name)
-        if item:
-            summaries.append(item)
-    summaries.sort(key=lambda x: x.timestamp, reverse=True)
-    return summaries
+    return [_summary_row_to_item(row) for row in otlp_store.list_experiment_summaries()]
 
 
 def _collect_column_info(tests: list[dict[str, Any]]) -> list[dict[str, Any]]:

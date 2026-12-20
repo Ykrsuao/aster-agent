@@ -22,6 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.14.2",
+    "pyyaml>=6.0",
     # context_blocks + unifiedllm now ship as aster.context_blocks /
     # aster.unifiedllm subpackages — pull their formerly-external deps in.
     # Connect snapshots use the native Anthropic extra_body admission rules.
@@ -121,13 +122,12 @@ tracing = [
     "opentelemetry-sdk>=1.20.0",
     "openinference-instrumentation>=0.1.42",
     "openinference-semantic-conventions>=0.1.9",
-    "openinference-instrumentation-litellm>=0.1.28",
 ]
 viewer = [
-    "fastapi>=0.100.0",
-    "uvicorn[standard]>=0.20.0",
+    "fastapi>=0.123.4",
+    "uvicorn[standard]>=0.38.0",
     "python-dotenv>=1.0.0",
-    "python-multipart>=0.0.5",
+    "python-multipart>=0.0.20",
 ]
 # trace_explorer is now aster.trace_explorer (internal, no extra deps)
 sandbox = [

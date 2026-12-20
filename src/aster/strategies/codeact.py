@@ -20,6 +20,7 @@ import ast
 import asyncio
 import inspect
 import json
+import keyword
 import logging
 import types
 import typing
@@ -1287,25 +1288,42 @@ Standard Python builtins and agent instance (`self`) are available."""
         Returns Python code string if translatable, None otherwise.
         """
         # Determine how to call the function
+        if not tool_name.isidentifier() or keyword.iskeyword(tool_name):
+            return None
+        for k in args:
+            if not isinstance(k, str) or not k.isidentifier() or keyword.iskeyword(k):
+                return None
+
+        from aster.agentdoc._visibility import is_hidden_field, is_hidden_method
+
         call_target = None
         is_async = False
 
-        # Check if it's a method on the agent (accessible via self.)
+        # Check if it's a visible method on the agent (accessible via self.)
         agent = runtime.agent
-        if (
-            not tool_name.startswith("_")
-            and hasattr(agent, tool_name)
-            and callable(getattr(agent, tool_name))
-        ):
-            call_target = f"self.{tool_name}"
-            is_async = inspect.iscoroutinefunction(getattr(agent, tool_name))
+        if not tool_name.startswith("_"):
+            try:
+                static_attr = inspect.getattr_static(agent, tool_name)
+            except AttributeError:
+                static_attr = None
+            if (
+                static_attr is not None
+                and not is_hidden_method(static_attr)
+                and not is_hidden_field(agent, tool_name)
+            ):
+                bound_attr = getattr(agent, tool_name, None)
+                if callable(bound_attr):
+                    call_target = f"self.{tool_name}"
+                    is_async = inspect.iscoroutinefunction(bound_attr)
         # Check if it's a known builtin (module-level function, etc.)
-        elif tool_name in builtins and callable(builtins.get(tool_name)):
+        if call_target is None and tool_name in builtins and callable(builtins.get(tool_name)):
             call_target = tool_name
             is_async = inspect.iscoroutinefunction(builtins[tool_name])
         # Check session locals (previously defined functions)
-        elif tool_name in session.session_locals and callable(
-            session.session_locals.get(tool_name)
+        elif (
+            call_target is None
+            and tool_name in session.session_locals
+            and callable(session.session_locals.get(tool_name))
         ):
             call_target = tool_name
             is_async = inspect.iscoroutinefunction(session.session_locals[tool_name])
@@ -1462,6 +1480,15 @@ Standard Python builtins and agent instance (`self`) are available."""
                     )
                     return _ToolCallsResult()
                 if result is not None:
+                    if not result.completed and index + 1 < len(tool_calls):
+                        self._defer_tool_calls(
+                            tool_calls[index + 1 :],
+                            runtime,
+                            session,
+                            llm_response_id,
+                            "Not executed: previous tool call failed.",
+                            emit_python_output=False,
+                        )
                     return result
                 continue
 
@@ -1470,6 +1497,15 @@ Standard Python builtins and agent instance (`self`) are available."""
                 guard, action, parsed_args, tool_call, runtime, llm_response_id
             )
             if blocked is not None:
+                if index + 1 < len(tool_calls):
+                    self._defer_tool_calls(
+                        tool_calls[index + 1 :],
+                        runtime,
+                        session,
+                        llm_response_id,
+                        "Not executed: previous tool call was blocked.",
+                        emit_python_output=False,
+                    )
                 return blocked
             first_new = len(runtime.event_manager.keys())
             result = await self._process_one_tool_call(
@@ -1484,6 +1520,15 @@ Standard Python builtins and agent instance (`self`) are available."""
                 return result
             self._loop_guard_after(guard, action, parsed_args, tool_call, runtime, first_new)
             if result is not None:
+                if index + 1 < len(tool_calls):
+                    self._defer_tool_calls(
+                        tool_calls[index + 1 :],
+                        runtime,
+                        session,
+                        llm_response_id,
+                        "Not executed: previous tool call failed.",
+                        emit_python_output=False,
+                    )
                 return result
 
         # All tool calls processed without completion or error-break
@@ -1503,6 +1548,8 @@ Standard Python builtins and agent instance (`self`) are available."""
         session: CodeActSession,
         llm_response_id: str | None,
         feedback: str,
+        *,
+        emit_python_output: bool = True,
     ) -> None:
         """Pair every unexecuted native call without changing its provider response."""
         for tool_call in tool_calls:
@@ -1524,7 +1571,7 @@ Standard Python builtins and agent instance (`self`) are available."""
                     metadata={"not_executed": True},
                 )
             )
-            if tool_call.name == self._python_tool_name():
+            if emit_python_output and tool_call.name == self._python_tool_name():
                 runtime.event_manager.add(
                     PythonOutput(
                         tool_call_id=tool_call.id,
@@ -1884,9 +1931,10 @@ Standard Python builtins and agent instance (`self`) are available."""
 
         # Remove the bad block so subsequent attempts can proceed
         try:
-            _ctx = getattr(runtime, "context", None)
-            if _ctx is not None:
-                _ctx.remove(e.key)
+            _agent = getattr(runtime, "agent", None)
+            _ctx_mgr = getattr(_agent, "context_manager", None)
+            if _ctx_mgr is not None:
+                _ctx_mgr.pop(e.key, None)
                 logger.debug(f"[CODEACT] Removed bad block '{e.key}' from context")
         except Exception as remove_err:
             logger.debug(f"[CODEACT] Could not remove block '{e.key}': {remove_err}")
@@ -1898,10 +1946,10 @@ Standard Python builtins and agent instance (`self`) are available."""
             f"The {_field} parameter must be a valid Python expression.\n"
             f"  Invalid {_field}: {e.expr[:100]}{'...' if len(e.expr) > 100 else ''}\n"
             f"  Error: {e.original_error}\n\n"
-            f"To fix this, use context.set() with value= for static content:\n"
-            f'  context.set("{e.key}", value="your content here")\n'
+            f"To fix this, use self.context.set() with value= for static content:\n"
+            f'  self.context.set("{e.key}", value="your content here")\n'
             f"Or use a valid Python expression:\n"
-            f'  context.set("{e.key}", expr="self.my_variable")'
+            f'  self.context.set("{e.key}", expr="self.my_variable")'
         )
         runtime.event_manager.add(Error(content=error_msg))
 
@@ -2329,13 +2377,23 @@ Standard Python builtins and agent instance (`self`) are available."""
             # Accept empty args, result=None, or no result key - all valid for -> None methods
             # Note: `-> None` annotation gives `None` (the value), not `type(None)` (NoneType)
             if return_type is None or return_type is type(None):
-                # For None return type, just verify result is None (or missing)
+                # For None return type, reject unexpected keys or any non-None value
+                extra_keys = {k for k in args if k != "result"}
                 result_value = args.get("result", None)
-                if result_value is not None:
-                    error_msg = (
-                        f"Method returns None but got result={result_value!r}. "
-                        f"Call return_result() with no arguments."
-                    )
+                if extra_keys or result_value is not None:
+                    session.record_error()
+                    if extra_keys:
+                        error_msg = (
+                            f"Method returns None but got unexpected arguments {sorted(extra_keys)}. "
+                            f"Call return_result() with no arguments."
+                        )
+                    else:
+                        error_msg = (
+                            f"Method returns None but got result={result_value!r}. "
+                            f"Call return_result() with no arguments."
+                        )
+                    if session.is_exhausted():
+                        raise session.build_failure_error()
                     return (None, error_msg)
                 run_postconditions(runtime.agent, None, call, self.config.postconditions)
                 return (None, None)  # Success - return None

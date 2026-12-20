@@ -14,6 +14,7 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -37,6 +38,31 @@ import httpx
 from aster.secrets import _secret_lock
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_oauth_url(url: Any, *, label: str) -> str:
+    """Ensure discovered OAuth URLs use HTTPS (or HTTP on loopback only)."""
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(ord(c) <= 0x1F or ord(c) == 0x7F or c.isspace() for c in url)
+    ):
+        raise ValueError(f"Invalid OAuth {label} URL")
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if not host or "@" in parsed.netloc:
+        raise ValueError(f"Invalid OAuth {label} URL: {url!r}")
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    if ip is not None and ip.is_link_local:
+        raise ValueError(f"OAuth {label} URL must not target link-local address: {url!r}")
+    is_loopback = host.lower() == "localhost" or (ip is not None and ip.is_loopback)
+    if parsed.scheme == "https" or (parsed.scheme == "http" and is_loopback):
+        return url
+    raise ValueError(f"OAuth {label} URL must use https (or http on localhost): {url!r}")
 
 
 @dataclass
@@ -309,8 +335,11 @@ class OAuthHandler:
         if self.config.resource:
             params["resource"] = self.config.resource
 
+        auth_endpoint = _validate_oauth_url(
+            self.config.authorization_endpoint, label="authorization_endpoint"
+        )
         query_string = urlencode(params)
-        return f"{self.config.authorization_endpoint}?{query_string}"
+        return f"{auth_endpoint}?{query_string}"
 
     def _validate_callback_state(self, callback: str) -> None:
         """Reject callback URLs that do not match this authorization request."""
@@ -415,11 +444,14 @@ class OAuthHandler:
         """Register an OAuth client for the already-bound callback URI."""
         if self.config.client_id or not self.config.registration_endpoint:
             return
+        registration_endpoint = _validate_oauth_url(
+            self.config.registration_endpoint, label="registration_endpoint"
+        )
 
         async with httpx.AsyncClient() as client:
             try:
                 response = await client.post(
-                    self.config.registration_endpoint,
+                    registration_endpoint,
                     json={"redirect_uris": [redirect_uri]},
                     timeout=10.0,
                 )
@@ -699,16 +731,16 @@ class OAuthHandler:
         if not self._code_verifier:
             raise RuntimeError("Code verifier not set. Call authorize() first.")
 
+        token_endpoint = _validate_oauth_url(self.config.token_endpoint, label="token_endpoint")
         async with httpx.AsyncClient() as client:
             # Use the redirect_uri that was actually sent to the authorization
             # server (may differ from config due to dynamic port selection).
             redirect_uri_used = self._actual_redirect_uri or self.config.redirect_uri
-            normalized_redirect_uri = redirect_uri_used.rstrip("/")
 
             data = {
                 "grant_type": "authorization_code",
                 "code": code.strip(),
-                "redirect_uri": normalized_redirect_uri,
+                "redirect_uri": redirect_uri_used,
                 "client_id": self.config.client_id,
                 "code_verifier": self._code_verifier,
             }
@@ -719,7 +751,7 @@ class OAuthHandler:
                 data["resource"] = self.config.resource
 
             try:
-                response = await client.post(self.config.token_endpoint, data=data)
+                response = await client.post(token_endpoint, data=data)
                 response.raise_for_status()
                 try:
                     token_data = response.json()
@@ -793,9 +825,10 @@ class OAuthHandler:
         if self.config.resource:
             data["resource"] = self.config.resource
 
+        token_endpoint = _validate_oauth_url(self.config.token_endpoint, label="token_endpoint")
         async with httpx.AsyncClient() as client:
             try:
-                response = await client.post(self.config.token_endpoint, data=data, timeout=30.0)
+                response = await client.post(token_endpoint, data=data, timeout=30.0)
                 response.raise_for_status()
             except httpx.HTTPStatusError as e:
                 raise RuntimeError(
@@ -975,7 +1008,9 @@ async def _resource_metadata_pointer(client: httpx.AsyncClient, server_url: str)
         return None
     header = response.headers.get("www-authenticate", "")
     match = re.search(r'resource_metadata="([^"]+)"', header)
-    return match.group(1) if match else None
+    if not match:
+        return None
+    return _validate_oauth_url(match.group(1), label="resource_metadata")
 
 
 async def _fetch_authorization_server_metadata(
@@ -1099,6 +1134,7 @@ async def _refresh_access_token(
         data["client_secret"] = client_secret
     if resource:
         data["resource"] = resource
+    token_endpoint = _validate_oauth_url(token_endpoint, label="token_endpoint")
     try:
         async with httpx.AsyncClient() as client:
             response = await client.post(token_endpoint, data=data, timeout=10.0)
@@ -1183,7 +1219,7 @@ async def handle_mcp_oauth(
     grant_types: list[str] = []
     resource: str | None = None
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with httpx.AsyncClient(follow_redirects=False) as client:
         resource_metadata = await _fetch_protected_resource_metadata(client, server_url)
         advertised_resource = resource_metadata.get("resource")
         if isinstance(advertised_resource, str) and advertised_resource:
@@ -1204,16 +1240,27 @@ async def handle_mcp_oauth(
                 or not authorization_servers[0]
             ):
                 raise ValueError("OAuth discovery returned invalid authorization_servers")
-            auth_server = authorization_servers[0]
+            auth_server = _validate_oauth_url(
+                authorization_servers[0], label="authorization_server"
+            )
             metadata = await _fetch_authorization_server_metadata(client, auth_server)
             if metadata.get("issuer") is not None and metadata["issuer"] != auth_server:
                 raise ValueError(
                     "OAuth discovery returned a mismatched authorization server issuer"
                 )
             auth_base = auth_server.rstrip("/")
-            auth_endpoint = metadata.get("authorization_endpoint") or auth_base + "/authorize"
-            token_endpoint = metadata.get("token_endpoint") or auth_base + "/token"
-            registration_endpoint = metadata.get("registration_endpoint") or auth_base + "/register"
+            auth_endpoint = _validate_oauth_url(
+                metadata.get("authorization_endpoint") or auth_base + "/authorize",
+                label="authorization_endpoint",
+            )
+            token_endpoint = _validate_oauth_url(
+                metadata.get("token_endpoint") or auth_base + "/token",
+                label="token_endpoint",
+            )
+            registration_endpoint = _validate_oauth_url(
+                metadata.get("registration_endpoint") or auth_base + "/register",
+                label="registration_endpoint",
+            )
             grant_types = metadata.get("grant_types_supported") or []
 
     # 1/2. Reuse a cached token (or refresh it) before prompting for auth again.

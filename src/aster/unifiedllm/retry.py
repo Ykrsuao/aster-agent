@@ -266,9 +266,12 @@ async def with_retry(
                 else config.max_retries
             )
 
-            # Log retry
+            # Log retry (scrub exception text so credentials/signed URLs never leak)
+            from aster.tracing._secret_scrubber import scrub_value
+
+            safe_err = scrub_value(str(e)[:100])
             logger.warning(
-                f"Retry {attempt + 1}/{max_for_logging + 1}: {type(e).__name__}: {str(e)[:100]}... Waiting {delay:.1f}s"
+                f"Retry {attempt + 1}/{max_for_logging + 1}: {type(e).__name__}: {safe_err}... Waiting {delay:.1f}s"
             )
 
             # Call retry callback if provided
@@ -344,9 +347,12 @@ def sync_retry(
                 else config.max_retries
             )
 
-            # Log retry
+            # Log retry (scrub exception text so credentials/signed URLs never leak)
+            from aster.tracing._secret_scrubber import scrub_value
+
+            safe_err = scrub_value(str(e)[:100])
             logger.warning(
-                f"Retry {attempt + 1}/{max_for_logging + 1}: {type(e).__name__}: {str(e)[:100]}... Waiting {delay:.1f}s"
+                f"Retry {attempt + 1}/{max_for_logging + 1}: {type(e).__name__}: {safe_err}... Waiting {delay:.1f}s"
             )
 
             # Call retry callback if provided

@@ -773,18 +773,13 @@ class PredictStrategy(GenerationStrategy):
             if not hidden_names:
                 return return_type
             # Build a model with only public fields so the LLM schema omits hidden fields
-            from pydantic_core import PydanticUndefined
+            import copy
 
             public_fields = {}
             for name, field_info in return_type.model_fields.items():
                 if name in hidden_names:
                     continue
-                ann = field_info.annotation
-                default = field_info.default
-                if default is PydanticUndefined:
-                    public_fields[name] = (ann, ...)
-                else:
-                    public_fields[name] = (ann, default)
+                public_fields[name] = (field_info.annotation, copy.copy(field_info))
             public_name = f"{return_type.__name__}Public"
             public_model = create_model(public_name, **cast(dict[str, Any], public_fields))
             public_model.model_rebuild(_types_namespace=vars(__import__("typing")))

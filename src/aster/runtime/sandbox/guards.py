@@ -335,7 +335,7 @@ def _build_no_inet_filter() -> bytes:
         [
             ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 4),  # A = arch
             ins(BPF_JMP | BPF_JEQ | BPF_K, 1, 0, _AUDIT_ARCH),  # native? -> continue
-            ins(BPF_RET | BPF_K, 0, 0, RET_ALLOW),  # foreign arch -> allow
+            ins(BPF_RET | BPF_K, 0, 0, RET_ERRNO | EACCES),  # foreign ABI -> deny
             ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 0),  # A = nr
             ins(BPF_JMP | BPF_JEQ | BPF_K, 0, 4, _NR_SOCKET),  # nr!=socket -> allow(+4)
             ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 16),  # A = args[0] (domain)

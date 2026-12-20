@@ -1039,3 +1039,28 @@ async def test_file_results_and_activity_match_normal_tools(
     assert [tuple(getattr(event, field) for field in fields) for event in events] == [
         tuple(getattr(event, field) for field in fields) for event in expected_events
     ]
+
+
+async def test_revoked_permission_aborts_prepared_file_edit(tmp_path, observed_events):
+    manager, events = observed_events
+    target = tmp_path / "note.txt"
+    target.write_text("original\n")
+    code = "await self.shell.write_file('note.txt', 'updated\\n')"
+    still_allowed = True
+    executor = file_edit_executor(
+        code,
+        cwd=tmp_path,
+        event_manager=manager,
+        max_file_bytes=4096,
+        timeout=1,
+        allowed=lambda: still_allowed,
+    )
+    assert executor is not None
+
+    still_allowed = False
+    result = await executor.run_cell(code)
+    assert isinstance(result.error, PermissionError)
+    assert "permission mode changed" in str(result.error)
+    assert target.read_text() == "original\n"
+    assert events == []
+

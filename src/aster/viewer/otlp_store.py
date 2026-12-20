@@ -1104,6 +1104,50 @@ def list_experiments() -> list[str]:
     return [r[0] for r in rows]
 
 
+def list_experiment_summaries(search: str | None = None) -> list[dict[str, Any]]:
+    """Aggregate summary stats for all eval experiments in a single SQL query."""
+    db = _get_db()
+    clauses = ["eval_metadata IS NOT NULL"]
+    params: list[Any] = []
+    if search:
+        escaped = search.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.append("LOWER(experiment) LIKE ? ESCAPE '\\'")
+        params.append(f"%{escaped}%")
+    where = " WHERE " + " AND ".join(clauses)
+    rows = db.execute(
+        f"""SELECT
+                experiment,
+                COUNT(*) AS test_count,
+                SUM(CASE WHEN eval_passed != 0 THEN 1 ELSE 0 END) AS passed_count,
+                MAX(modified) AS max_modified,
+                json_group_array(
+                    DISTINCT CASE
+                        WHEN json_valid(eval_metadata)
+                        THEN json_extract(eval_metadata, '$.model')
+                        ELSE NULL
+                    END
+                ) AS models_json
+            FROM sessions{where}
+            GROUP BY experiment
+            ORDER BY max_modified DESC""",
+        params,
+    ).fetchall()
+    summaries: list[dict[str, Any]] = []
+    for r in rows:
+        raw_models = json.loads(r["models_json"]) if r["models_json"] else []
+        models = sorted({m for m in raw_models if isinstance(m, str) and m})
+        summaries.append(
+            {
+                "id": r["experiment"],
+                "modified": float(r["max_modified"] or 0.0),
+                "models": models,
+                "test_count": int(r["test_count"]),
+                "passed_count": int(r["passed_count"] or 0),
+            }
+        )
+    return summaries
+
+
 def get_experiment_summary(experiment: str) -> dict[str, Any]:
     """Compute aggregated eval metrics for an experiment."""
     db = _get_db()
@@ -1473,6 +1517,49 @@ def _reconstruct_span_rows(session_id: str, rows: list[sqlite3.Row]) -> list[dic
         if call is not None:
             span["attributes"] = _augment_span_attrs(span.get("attributes", []), call, blocks)
     return spans
+
+
+def get_session_span_count(session_id: str) -> int:
+    """Return the stored span_count for a single session, or raise FileNotFoundError."""
+    db = _get_db()
+    row = db.execute(
+        "SELECT span_count FROM sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"Session not found: {session_id}")
+    return int(row["span_count"])
+
+
+def get_session_spans_page(
+    session_id: str,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Return a page of reconstructed OTLP spans and total span count for a session."""
+    db = _get_db()
+    exists = db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if not exists:
+        raise FileNotFoundError(f"Session not found: {session_id}")
+
+    total_row = db.execute(
+        "SELECT COUNT(*) AS cnt FROM spans WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    total_count = int(total_row["cnt"]) if total_row is not None else 0
+
+    if limit is not None:
+        rows = db.execute(
+            "SELECT * FROM spans WHERE session_id = ? ORDER BY start_time_ns LIMIT ? OFFSET ?",
+            (session_id, limit, offset),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            "SELECT * FROM spans WHERE session_id = ? ORDER BY start_time_ns",
+            (session_id,),
+        ).fetchall()
+    return _reconstruct_span_rows(session_id, rows), total_count
 
 
 def session_exists(session_id: str) -> bool:
@@ -2149,35 +2236,37 @@ def get_error_spans(session_id: str) -> list[dict[str, Any]]:
 def get_descendant_spans(session_id: str, root_span_id: str) -> list[dict[str, Any]]:
     """Return a span and all its descendants within a session.
 
-    Walks the parent_span_id tree starting from root_span_id,
-    loading only the relevant subtree rather than all session spans.
+    Walks the parent_span_id tree starting from root_span_id using a cycle-safe
+    recursive CTE (UNION deduplicates visited span_ids), loading only the
+    relevant subtree in a single query.
     Returns OTLP-format spans with resources and journal-reconstructed messages.
 
     Returns empty list if root_span_id is not found in the session.
     """
     db = _get_db()
 
-    # Verify the root span exists in this session
-    root_row = db.execute(
-        "SELECT * FROM spans WHERE session_id = ? AND span_id = ?",
-        (session_id, root_span_id),
-    ).fetchone()
-    if not root_row:
+    collected_rows = db.execute(
+        """
+        WITH RECURSIVE subtree(span_id) AS (
+            SELECT span_id
+            FROM spans
+            WHERE session_id = ? AND span_id = ?
+            UNION
+            SELECT s.span_id
+            FROM spans s
+            JOIN subtree t ON s.parent_span_id = t.span_id
+            WHERE s.session_id = ?
+        )
+        SELECT s.*
+        FROM spans s
+        JOIN subtree t ON s.span_id = t.span_id
+        WHERE s.session_id = ?
+        ORDER BY s.start_time_ns
+        """,
+        (session_id, root_span_id, session_id, session_id),
+    ).fetchall()
+    if not collected_rows:
         return []
-
-    # BFS to collect all descendant span_ids
-    collected_rows = [root_row]
-    queue = [root_span_id]
-
-    while queue:
-        parent_id = queue.pop(0)
-        child_rows = db.execute(
-            "SELECT * FROM spans WHERE session_id = ? AND parent_span_id = ?",
-            (session_id, parent_id),
-        ).fetchall()
-        for row in child_rows:
-            collected_rows.append(row)
-            queue.append(row["span_id"])
 
     return _reconstruct_span_rows(session_id, collected_rows)
 

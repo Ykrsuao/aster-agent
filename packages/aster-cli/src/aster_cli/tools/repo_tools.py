@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
 
+from aster._platform import is_native_windows
 from aster.agentdoc import hidden, spec
 from aster.skill import Skill
 from aster.tools._bash_session import BashSession
@@ -305,17 +306,18 @@ def _symbol_anchors(path: Path, symbols: list[str]) -> list[Match]:
     return [anchor for _, anchor in _symbol_anchor_pairs(path, symbols)]
 
 
+_MATCH_LINE_RE = re.compile(r"^(.+?):(\d+)(?::(.*))?$")
+
+
 def _anchor_from_match_line(line: str, root: Path) -> Match | None:
-    path_text, sep, rest = line.partition(":")
-    if not sep:
-        return None
-    m = re.match(r"\s*(\d+)\b", rest)
+    m = _MATCH_LINE_RE.match(line)
     if not m:
         return None
+    path_text, line_num = m.group(1), int(m.group(2))
     fpath = Path(path_text)
     if not fpath.is_absolute():
         fpath = root / fpath
-    return _line_match(fpath, int(m.group(1)))
+    return _line_match(fpath, line_num)
 
 
 def _format_match(anchor: Match, root: Path) -> str:
@@ -512,13 +514,11 @@ class RepoTools(Skill):
     async def _check_rg(self) -> bool:
         """Check if rg (ripgrep) is available, caching the result."""
         if self._has_rg is None:
-            if self._session:
+            if self._session and not is_native_windows():
                 _, _, code = await self._session.run("command -v rg", timeout=5)
                 self._has_rg = code == 0
             else:
-                import shutil
-
-                self._has_rg = shutil.which("rg") is not None
+                self._has_rg = False
         return self._has_rg
 
     # ------------------------------------------------------------------
@@ -832,7 +832,7 @@ class RepoTools(Skill):
         search_name = re.escape(name)
         pattern = f"\\b{search_name}\\b"
 
-        if self._session:
+        if self._session and await self._check_rg():
             cmd = f"rg -n --color=never {shlex.quote(pattern)} {shlex.quote(str(resolved))} 2>/dev/null | head -{max_results * 3}"
             stdout, _, code = await self._session.run(cmd, timeout=30)
             if code != 0 or not stdout:
@@ -842,7 +842,7 @@ class RepoTools(Skill):
             raw_lines = []
             for fpath in self._iter_source_files(resolved, max_files=200):
                 try:
-                    text = fpath.read_text(errors="replace")
+                    text = fpath.read_text(encoding="utf-8", errors="replace")
                     for i, line in enumerate(text.splitlines(), 1):
                         if re.search(rf"\b{re.escape(name)}\b", line):
                             rel = fpath.relative_to(self._root)
@@ -856,11 +856,11 @@ class RepoTools(Skill):
         for raw in raw_lines:
             if len(matches) >= max_results:
                 break
-            # Parse file:line:content
-            parts = raw.split(":", 2)
-            if len(parts) < 3:
+            # Parse file:line:content safely (handles Windows drive letters like E:\...)
+            m = _MATCH_LINE_RE.match(raw)
+            if not m or m.group(3) is None:
                 continue
-            content = parts[2].strip()
+            file_part, line_part, content = m.group(1), m.group(2), m.group(3).strip()
             # Skip definitions
             if _is_definition_line(content, name.split(".")[-1]):
                 continue
@@ -871,7 +871,7 @@ class RepoTools(Skill):
             anchor = _anchor_from_match_line(raw, self._root)
             if anchor is None:
                 continue
-            matches.append(f"{parts[0]}:{parts[1]}: {content}")
+            matches.append(f"{file_part}:{line_part}: {content}")
             anchors.append(anchor)
 
         truncated = len(matches) >= max_results
@@ -896,8 +896,8 @@ class RepoTools(Skill):
                 continue
             if _detect_lang(fpath) == "unknown":
                 continue
-            # Skip common non-source dirs
-            parts = fpath.parts
+            # Skip common non-source dirs relative to root (so dot-prefixed roots work)
+            parts = fpath.relative_to(root).parts
             if any(
                 p.startswith(".")
                 or p in ("node_modules", "__pycache__", "venv", ".venv", "build", "dist")

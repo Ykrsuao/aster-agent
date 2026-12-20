@@ -430,6 +430,7 @@ class RuntimeControls:
             return None
         from aster_acp._file_edits import file_edit_executor
 
+        revision = self._permission_revision
         shell = self.agent._base_shell
         return file_edit_executor(
             code,
@@ -441,6 +442,12 @@ class RuntimeControls:
             workspace=getattr(self.agent, "cwd", None),
             extra_roots=self._sandbox_roots if self.execution_backend == "sandbox" else (),
             journal=getattr(self.agent, "_action_journal", None),
+            allowed=lambda: (
+                self.mode == "code"
+                and self.approval == "accept_edits"
+                and not self._recovery_pending()
+                and self._permission_revision == revision
+            ),
         )
 
     def _recovery_pending(self) -> bool:

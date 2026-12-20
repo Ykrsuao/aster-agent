@@ -487,6 +487,8 @@ class MxcExecutor(SandboxedExecutor):
                 chunk = await asyncio.to_thread(proc.read_stdout)
                 if not chunk:
                     reader.finish()
+                    if self._proc is None:
+                        return
                     exit_info = await asyncio.to_thread(proc.wait)
                     if self._resource_error is not None:
                         failure = self._resource_error

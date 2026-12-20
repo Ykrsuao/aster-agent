@@ -3,12 +3,10 @@
 """SkillWriting — scaffold, lint, and manage persistent skill libraries."""
 
 import ast
-import inspect
-import re
+import json
+import keyword
 import sys
 import textwrap
-import types
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,7 +26,7 @@ class LintReport:
     written: True if the file was written to disk.
     loaded:  True if the library was (re-)loaded on the agent.
     errors:  Hard errors — E001 (forbidden builtins), E003 (star imports).
-    warnings: Soft issues — E002 (import not in agent's allowed set).
+    warnings: Soft issues emitted by SecurityValidator.
     """
 
     written: bool = False
@@ -166,6 +164,22 @@ class SkillWriting(Skill):
             LibraryManager.install(self._agent, libs_dir=self._path)
         super().__init__()
 
+    def _validate_lib_name(self, lib_name: str) -> str:
+        """Validate that lib_name is a safe Python package identifier."""
+        if not lib_name.isidentifier() or keyword.iskeyword(lib_name) or lib_name.startswith("_"):
+            raise ValueError(
+                f"Invalid library name {lib_name!r}: must be a public Python identifier"
+            )
+        return lib_name
+
+    def _contained_path(self, *parts: str) -> Path:
+        """Resolve parts under self._path, rejecting directory traversal."""
+        root = self._path.resolve()
+        candidate = root.joinpath(*parts).resolve()
+        if not candidate.is_relative_to(root):
+            raise ValueError(f"Path escapes libraries root: {'/'.join(parts)!r}")
+        return candidate
+
     def path(self, lib_name: str, relative: str = "") -> str:
         """Return the absolute path for a file within a library.
 
@@ -177,10 +191,10 @@ class SkillWriting(Skill):
         Returns:
             Absolute path as a string (suitable for self.shell.write/edit/view).
         """
-        p = self._path / lib_name
+        self._validate_lib_name(lib_name)
         if relative:
-            p = p / relative
-        return str(p)
+            return str(self._contained_path(lib_name, relative))
+        return str(self._contained_path(lib_name))
 
     async def list(self) -> list[str]:
         """Return sorted names of all libraries (directories with a pyproject.toml)."""
@@ -201,28 +215,29 @@ class SkillWriting(Skill):
         Returns:
             Confirmation string with the library path.
         """
-        lib_dir = self._path / lib_name
+        self._validate_lib_name(lib_name)
+        lib_dir = self._contained_path(lib_name)
         lib_dir.mkdir(parents=True, exist_ok=True)
 
         first_line = description.strip().split("\n")[0]
         pyproject = textwrap.dedent(f"""\
             [project]
-            name = "{lib_name}"
+            name = {json.dumps(lib_name)}
             version = "0.1.0"
-            description = "{first_line}"
+            description = {json.dumps(first_line)}
             dependencies = []
         """)
-        (lib_dir / "pyproject.toml").write_text(pyproject)
+        (lib_dir / "pyproject.toml").write_text(pyproject, encoding="utf-8")
 
         # Scaffold a Skill subclass so doc(self.<lib>) shows methods.
         class_name = "".join(w.capitalize() for w in lib_name.split("_"))
         init_content = (
-            f'""" {description}"""\n'
+            f"{description!r}\n"
             f"from aster.skill import Skill\n\n\n"
             f"class {class_name}(Skill):\n"
-            f'    """{first_line}"""\n'
+            f"    {first_line!r}\n"
         )
-        (lib_dir / "__init__.py").write_text(init_content)
+        (lib_dir / "__init__.py").write_text(init_content, encoding="utf-8")
 
         return f"Created library '{lib_name}' at {lib_dir}"
 
@@ -238,18 +253,17 @@ class SkillWriting(Skill):
         Returns:
             LintReport string describing the result.
         """
-        lib_dir = self._path / lib_name
+        self._validate_lib_name(lib_name)
+        lib_dir = self._contained_path(lib_name)
         if not lib_dir.is_dir():
             return f"Library '{lib_name}' not found at {lib_dir}"
 
-        # Lint all .py files (except __init__.py)
+        # Lint all .py files including __init__.py so Skill entrypoints cannot bypass validation
         all_errors: list[str] = []
         all_warnings: list[str] = []
 
         for py_file in lib_dir.rglob("*.py"):
-            if py_file.name == "__init__.py":
-                continue
-            source = py_file.read_text()
+            source = py_file.read_text(encoding="utf-8")
             report = self._lint_source(source)
             rel = py_file.relative_to(lib_dir)
             all_errors.extend(f"{rel}: {e}" for e in report.errors)
@@ -291,7 +305,7 @@ class SkillWriting(Skill):
         Returns:
             Tree output as a string.
         """
-        root = (self._path / directory) if directory != "." else self._path
+        root = self._contained_path(directory) if directory != "." else self._path.resolve()
         if not root.exists():
             return f"{root} does not exist"
         lines = []
@@ -313,8 +327,9 @@ class SkillWriting(Skill):
         import shlex
         import sys as _sys
 
+        self._validate_lib_name(lib_name)
         shell = self._agent.shell
-        tests_dir = self._path / lib_name / "tests"
+        tests_dir = self._contained_path(lib_name, "tests")
         if _sys.platform == "win32":
             libraries, python, tests = (
                 "'" + str(path).replace("'", "''") + "'"
@@ -367,41 +382,3 @@ class SkillWriting(Skill):
                 warnings.append(msg)
 
         return LintReport(errors=errors, warnings=warnings)
-
-    def _lint_pyproject(self, deps: Sequence[str]) -> LintReport:
-        """Check declared dependencies against agent's importable modules."""
-        importable = self._importable_modules()
-        warnings = [
-            f"E002: '{dep}' is declared but not in agent's importable modules"
-            for dep in deps
-            if dep not in importable
-        ]
-        return LintReport(warnings=warnings)
-
-    def _importable_modules(self) -> set[str]:
-        """Get the set of module names visible in the agent's module namespace."""
-        agent_module = inspect.getmodule(type(self._agent))
-        ns = agent_module.__dict__ if agent_module else {}
-        return {obj.__name__ for obj in ns.values() if isinstance(obj, types.ModuleType)}
-
-    def _get_declared_deps(self, lib_name: str) -> set[str]:
-        """Parse declared dependencies from the library's pyproject.toml."""
-        pyproject_path = self._path / lib_name / "pyproject.toml"
-        if not pyproject_path.exists():
-            return set()
-        return set(self._parse_pyproject_deps(pyproject_path.read_text()))
-
-    def _parse_pyproject_deps(self, content: str) -> Sequence[str]:
-        """Extract dependency names from pyproject.toml content."""
-        m = re.search(r"dependencies\s*=\s*\[(.*?)\]", content, re.DOTALL)
-        if not m:
-            return []
-        deps: list[str] = []
-        for line in m.group(1).splitlines():
-            m2 = re.search(r'["\'](.*?)["\']', line)
-            if m2:
-                dep_spec = m2.group(1)
-                dep_name = re.split(r"[>=<!,;]", dep_spec)[0].strip()
-                if dep_name:
-                    deps.append(dep_name)
-        return deps

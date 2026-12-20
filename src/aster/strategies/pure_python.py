@@ -47,7 +47,8 @@ from aster.strategies.generated_code import (
     ReturnValueValidator,
 )
 from aster.strategies.template import TemplateStrategy
-from aster.unifiedllm import ReasoningReplayError
+from aster.task_budget import TaskBudgetError
+from aster.unifiedllm import AdmissionError, AdmissionQueueFullError, ReasoningReplayError
 
 # Import httpx timeout exceptions if available (used by litellm)
 try:
@@ -280,7 +281,7 @@ class PurePythonStrategy(CompositeStrategy):
         if self.prefill:
             try:
                 await self._run_prefill(runtime, call, builtins, session)
-            except ReasoningReplayError:
+            except ReasoningReplayError, TaskBudgetError, AdmissionError:
                 raise
             except Exception as e:
                 logger.warning(f"[PURE_PYTHON] Prefill error (continuing): {e}")
@@ -319,7 +320,7 @@ class PurePythonStrategy(CompositeStrategy):
                 generate_event_id: str | None = None
                 try:
                     code, generate_event_id = await self._generate_code(runtime, session)
-                except ReasoningReplayError as e:
+                except (ReasoningReplayError, TaskBudgetError, AdmissionError) as e:
                     turn_final = True
                     turn_exception = type(e).__name__
                     raise
@@ -429,6 +430,10 @@ class PurePythonStrategy(CompositeStrategy):
                     )
 
                 if result.error:
+                    if isinstance(result.error, (TaskBudgetError, AdmissionQueueFullError)):
+                        turn_final = True
+                        turn_exception = type(result.error).__name__
+                        raise result.error
                     session.record_error()
                     await self._send_execution_error(
                         runtime,
@@ -753,13 +758,11 @@ class PurePythonStrategy(CompositeStrategy):
         validator = GeneratedCodeValidator()
         validation_errors = validator.validate(code, runtime.agent)
         if validation_errors:
-            session.record_error()
             error_msg = "**Error**: Code validation failed:\n\n" + "\n\n".join(
                 f"• {err}" for err in validation_errors
             )
-            runtime.event_manager.add(Error(content=error_msg))
             logger.warning(f"[PURE_PYTHON] Validation errors: {validation_errors}")
-            return ExecutionResult(stdout="", error=None, defined_methods={})
+            return ExecutionResult(stdout="", error=ValueError(error_msg), defined_methods={})
 
         execution_builtins = {**builtins, **session.session_locals}
 

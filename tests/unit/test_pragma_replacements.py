@@ -44,17 +44,20 @@ class TestHandleBlockSyntaxError:
         )
 
     def test_removes_bad_block_from_context(self):
-        """The bad block should be removed via runtime.context.remove()."""
+        """The bad block should be removed from runtime.agent.context_manager."""
+        from aster.runtime.context_manager import ContextManager
         from aster.strategies.codeact import CodeActStrategy
 
         session = self._make_session()
         runtime = MagicMock()
-        runtime.context = MagicMock()
+        ctx_mgr = ContextManager()
+        ctx_mgr["my_block"] = "placeholder"
+        runtime.agent.context_manager = ctx_mgr
 
         err = self._make_error(key="my_block")
         CodeActStrategy._handle_block_syntax_error(err, session, runtime)
 
-        runtime.context.remove.assert_called_once_with("my_block")
+        assert "my_block" not in ctx_mgr
 
     def test_adds_error_event_with_fix_instructions(self):
         """An Error event with fix instructions should be added to event_manager."""
@@ -62,7 +65,6 @@ class TestHandleBlockSyntaxError:
 
         session = self._make_session()
         runtime = MagicMock()
-        runtime.context = MagicMock()
 
         err = self._make_error(key="my_block", expr="bad expr")
         CodeActStrategy._handle_block_syntax_error(err, session, runtime)
@@ -71,8 +73,8 @@ class TestHandleBlockSyntaxError:
         error_event = args[0]
         assert "invalid Python syntax" in error_event.content
         assert "my_block" in error_event.content
-        assert 'context.set("my_block", value=' in error_event.content
-        assert 'context.set("my_block", expr=' in error_event.content
+        assert 'self.context.set("my_block", value=' in error_event.content
+        assert 'self.context.set("my_block", expr=' in error_event.content
 
     def test_records_iteration_not_error(self):
         """Should call session.record_iteration(), not record_error()."""
@@ -92,13 +94,12 @@ class TestHandleBlockSyntaxError:
         assert session.error_count == initial_error  # unchanged
 
     def test_survives_context_remove_failure(self):
-        """If context.remove() raises, the handler should still add error feedback."""
+        """If context_manager.pop() raises, the handler should still add error feedback."""
         from aster.strategies.codeact import CodeActStrategy
 
         session = self._make_session()
         runtime = MagicMock()
-        runtime.context = MagicMock()
-        runtime.context.remove.side_effect = RuntimeError("remove failed")
+        runtime.agent.context_manager.pop.side_effect = RuntimeError("remove failed")
 
         err = self._make_error()
         # Should not raise

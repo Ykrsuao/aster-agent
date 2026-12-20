@@ -8,6 +8,8 @@ Uses otlp_store for trace storage/retrieval (OTLP JSON in SQLite).
 import json
 import logging
 import os
+import tempfile
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -45,6 +47,7 @@ if _MODELS_CONFIG_ENV is None:
 MODELS_CONFIG_FILE = Path(_MODELS_CONFIG_ENV) if _MODELS_CONFIG_ENV else Path.cwd() / "models.yaml"
 
 CUSTOM_MODELS_FILE = Path.cwd() / "custom_models.json"
+_CUSTOM_MODELS_LOCK = threading.Lock()
 
 # Log requests that take longer than this threshold (ms).
 _SLOW_REQUEST_MS = 200
@@ -149,9 +152,22 @@ def load_custom_models() -> list[dict]:
 
 
 def save_custom_models(models: list[dict]):
-    """Save custom models to file."""
-    with open(CUSTOM_MODELS_FILE, "w") as f:
-        json.dump(models, f, indent=2)
+    """Atomically save custom models to file."""
+    target = Path(CUSTOM_MODELS_FILE)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".custom_models.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(models, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _normalize_model_pair(model: Mapping[str, Any]) -> tuple[str | None, str | None]:
@@ -345,11 +361,8 @@ def list_experiments_api() -> list[str]:
 def get_trace_count(session_id: str) -> dict:
     """Get span count for a specific session."""
     try:
-        sessions = otlp_store.list_sessions()
-        for s in sessions:
-            if s["id"] == session_id:
-                return {"path": session_id, "event_count": s["span_count"]}
-        raise FileNotFoundError(session_id)
+        span_count = otlp_store.get_session_span_count(session_id)
+        return {"path": session_id, "event_count": span_count}
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=f"Session not found: {session_id}") from e
 
@@ -358,15 +371,15 @@ def get_trace_count(session_id: str) -> dict:
 def get_trace(session_id: str, limit: int | None = None, offset: int = 0) -> dict:
     """Load a specific session's OTLP spans."""
     overall_start = time.time()
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="offset must be >= 0")
+    if limit is not None and limit < 1:
+        raise HTTPException(status_code=422, detail="limit must be >= 1")
     try:
-        spans = otlp_store.get_session_spans(session_id)
-        total_count = len(spans)
-
-        if limit is not None:
-            spans = spans[offset : offset + limit]
-            has_more = offset + limit < total_count
-        else:
-            has_more = False
+        spans, total_count = otlp_store.get_session_spans_page(
+            session_id, limit=limit, offset=offset
+        )
+        has_more = (offset + len(spans) < total_count) if limit is not None else False
 
         result = {
             "format": "otlp",
@@ -389,7 +402,7 @@ def get_trace(session_id: str, limit: int | None = None, offset: int = 0) -> dic
 
 
 @router.get("/api/trace/export")
-async def export_trace(session_id: str):
+def export_trace(session_id: str):
     """Export a trace as a downloadable .jsonl file (OTLP format + annotations)."""
     try:
         bodies = otlp_store.export_session_otlp(session_id)
@@ -508,15 +521,15 @@ def get_playground_models():
 @router.post("/api/playground/models")
 def add_custom_model(model: CustomModel):
     """Add a custom model configuration."""
-    models = load_custom_models()
-
     _validate_custom_model_pair(model.model_dump())
+    sanitized = _sanitize_custom_model(model.model_dump())
 
-    if any(m["model_id"] == model.model_id for m in models):
-        raise HTTPException(status_code=400, detail="Model with this ID already exists")
-
-    models.append(_sanitize_custom_model(model.model_dump()))
-    save_custom_models(models)
+    with _CUSTOM_MODELS_LOCK:
+        models = load_custom_models()
+        if any(m["model_id"] == model.model_id for m in models):
+            raise HTTPException(status_code=400, detail="Model with this ID already exists")
+        models.append(sanitized)
+        save_custom_models(models)
 
     return {"status": "success", "message": f"Model '{model.name}' added"}
 
@@ -524,15 +537,13 @@ def add_custom_model(model: CustomModel):
 @router.delete("/api/playground/models/{model_id:path}")
 def delete_custom_model(model_id: str):
     """Delete a custom model configuration."""
-    models = load_custom_models()
-
-    original_count = len(models)
-    models = [m for m in models if m["model_id"] != model_id]
-
-    if len(models) == original_count:
-        raise HTTPException(status_code=404, detail="Model not found")
-
-    save_custom_models(models)
+    with _CUSTOM_MODELS_LOCK:
+        models = load_custom_models()
+        original_count = len(models)
+        models = [m for m in models if m["model_id"] != model_id]
+        if len(models) == original_count:
+            raise HTTPException(status_code=404, detail="Model not found")
+        save_custom_models(models)
 
     return {"status": "success", "message": "Model deleted"}
 

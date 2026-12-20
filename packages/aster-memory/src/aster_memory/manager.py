@@ -154,6 +154,8 @@ class MemoryManager:
         # hook state
         self._unsubs: list[Callable[[], None]] = []
         self._pending: list[asyncio.Task[Any]] = []
+        self._stop_reflect = threading.Event()
+        self._manual_reflect_thread: threading.Thread | None = None
         self._call_depth = 0
         self._reflecting = False
         self._last_query_hash: int | None = None
@@ -271,10 +273,14 @@ class MemoryManager:
             except Exception:
                 pass
         self._unsubs.clear()
+        self._stop_reflect.set()
         for task in self._pending:
             if not task.done():
                 task.cancel()
         self._pending.clear()
+        thread = self._manual_reflect_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
         # Uninstalling an unused disabled manager must not initialize its store.
         store = self.__dict__.get("store")
         if store is not None:
@@ -609,17 +615,24 @@ class MemoryManager:
         on the ARC fleet). Stats/bookkeeping update when the pass completes.
         """
         if self.config.reflection.background:
-            thread = getattr(self, "_manual_reflect_thread", None)
+            thread = self._manual_reflect_thread
             if thread is not None and thread.is_alive():
                 return ReflectionReport()  # a pass is already running — don't stack
 
             self._emit(ReflectionStarted(trigger=trigger))
 
             def _run() -> None:
-                report = self.reflection_engine.consolidate(
-                    reasoner=self._reasoner, reconciler=self._reconciler
-                )
-                self._finish_reflection(report, trigger=trigger)
+                try:
+                    report = self.reflection_engine.consolidate_interruptible(
+                        should_stop=self._stop_reflect.is_set,
+                        reasoner=self._reasoner,
+                        reconciler=self._reconciler,
+                    )
+                    if not self._stop_reflect.is_set():
+                        self._finish_reflection(report, trigger=trigger)
+                except Exception:
+                    if not self._stop_reflect.is_set():
+                        logger.warning("memory: background reflection failed", exc_info=True)
 
             thread = threading.Thread(target=_run, name="memory-reflect", daemon=True)
             self._manual_reflect_thread = thread
@@ -696,11 +709,9 @@ class MemoryManager:
 
     def _open_todos(self, k: int) -> list[Memory]:
         """Open todos by importance (desc) then age (oldest first), capped at k."""
-        todos = [
-            m
-            for m in self.store.all_memories(owner=self.role)
-            if m.type is MemoryType.TODO and m.status == "open"
-        ]
+        todos = self.store.all_memories(
+            owner=self.role, mem_type=MemoryType.TODO, status="open"
+        )
         todos.sort(key=lambda m: (-m.importance, m.created_at))
         return todos[:k]
 
@@ -869,15 +880,25 @@ class MemoryManager:
         await loop.run_in_executor(None, self._consolidate_after_task, ctx)
 
     def _consolidate_after_task(self, ctx: Any) -> None:
-        if self._reflecting:
+        if self._reflecting or self._stop_reflect.is_set():
             return
         self._reflecting = True
         try:
             if self.config.write.write_episodic:
                 self._write_episode(ctx)
-            self.reflect(trigger="post_task")  # counts + emits + logs the consolidation
+            # Already running on an executor thread when background=True, so run
+            # interruptible consolidation inline rather than spawning a second thread.
+            self._emit(ReflectionStarted(trigger="post_task"))
+            report = self.reflection_engine.consolidate_interruptible(
+                should_stop=self._stop_reflect.is_set,
+                reasoner=self._reasoner,
+                reconciler=self._reconciler,
+            )
+            if not self._stop_reflect.is_set():
+                self._finish_reflection(report, trigger="post_task")
         except Exception:
-            logger.warning("memory: reflection failed", exc_info=True)
+            if not self._stop_reflect.is_set():
+                logger.warning("memory: reflection failed", exc_info=True)
         finally:
             self._reflecting = False
 

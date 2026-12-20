@@ -2110,23 +2110,6 @@ class TestSkillWritingLintAndDeps:
         report = lw._lint_source(code)
         assert any("E001" in e for e in report.errors)
 
-    def test_get_declared_deps_no_pyproject(self, tmp_path):
-        """Line 358: Missing pyproject.toml → empty set()."""
-        lw = self._make_lw(tmp_path)
-        (tmp_path / "mylib").mkdir()
-        result = lw._get_declared_deps("mylib")
-        assert result == set()
-
-    def test_parse_pyproject_deps_no_deps_section(self, tmp_path):
-        """Line 365: pyproject.toml with no [dependencies] section → empty list."""
-        lw = self._make_lw(tmp_path)
-        (tmp_path / "mylib").mkdir()
-        (tmp_path / "mylib" / "pyproject.toml").write_text(
-            '[tool.poetry]\nname = "mylib"\nversion = "0.1.0"'
-        )
-        result = lw._get_declared_deps("mylib")
-        assert result == set()
-
 
 # =============================================================================
 # strategies/current_call.py

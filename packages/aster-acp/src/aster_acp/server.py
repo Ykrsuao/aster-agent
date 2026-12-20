@@ -1009,6 +1009,7 @@ class CodingACPAdapter:
             raise RequestError.internal_error({"reason": "ACP client is not connected"})
         agent: CodingAgent | None = None
         mcp: SessionMCP | None = None
+        bridge: ACPEventBridge | None = None
         commands: CodingSlashCommandRegistry | None = None
         value: _ACPSession | None = None
         try:
@@ -1107,6 +1108,8 @@ class CodingACPAdapter:
             elif agent is not None and hasattr(agent, "skills"):
                 if mcp is not None:
                     await mcp.close()
+                if bridge is not None:
+                    await bridge.close()
                 if commands is not None:
                     commands.close()
                 await agent.close()
