@@ -15,6 +15,8 @@ class _FrozenObject(Mapping):
     """Deeply immutable, not hashable; immutability need not hash provider blobs."""
 
     _values: Mapping
+    # Intentionally unhashable even though _values is a hashable frozendict (Python 3.15).
+    __hash__ = None  # type: ignore[assignment]
 
     def __init__(self, values):
         """Freeze a JSON object after validating its key types."""

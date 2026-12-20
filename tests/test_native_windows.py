@@ -188,7 +188,12 @@ async def test_native_shell_preserves_native_exit_code_with_stderr(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native PowerShell")
 async def test_native_search_anchors_handle_single_quotes(tmp_path):
+    import shutil
+
     from aster.tools.shell_tools import ShellTools
+
+    if shutil.which("rg") is None:
+        pytest.skip("rg is not installed")
 
     target = tmp_path / "a'b.txt"
     target.write_text("quoted\n", encoding="utf-8")

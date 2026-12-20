@@ -340,9 +340,19 @@ pub async fn search_files(workspace: &Path, query: &str) -> Result<FileSearch> {
                 "-g",
                 "!.aster/sessions/**",
             ]);
-            list_files(&mut rg)
-                .await
-                .context("Could not search workspace files; Git or ripgrep must be available")?
+            match list_files(&mut rg).await {
+                Ok(output) => output,
+                Err(_) => {
+                    let root = workspace.to_path_buf();
+                    timeout(
+                        SEARCH_TIMEOUT,
+                        tokio::task::spawn_blocking(move || walk_workspace_files(&root)),
+                    )
+                    .await
+                    .context("Workspace file search timed out")?
+                    .context("Workspace file search stopped")??
+                }
+            }
         }
     };
     let workspace = workspace.to_path_buf();
@@ -393,6 +403,61 @@ async fn list_files(command: &mut Command) -> Result<(Vec<u8>, bool)> {
         bytes.truncate(MAX_LIST_BYTES);
         // Only complete NUL-delimited paths can be selected from bounded output.
         bytes.truncate(bytes.iter().rposition(|b| *b == 0).map_or(0, |i| i + 1));
+    }
+    Ok((bytes, truncated))
+}
+
+fn walk_workspace_files(workspace: &Path) -> Result<(Vec<u8>, bool)> {
+    let root = workspace
+        .canonicalize()
+        .context("Could not locate workspace")?;
+    let mut stack = vec![root.clone()];
+    let mut bytes = Vec::new();
+    let mut count = 0_usize;
+    let mut truncated = false;
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) if dir != root => continue,
+            Err(err) => return Err(err).context("Could not list workspace directory"),
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            // Never follow symlinks during fallback traversal.
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(rel) = path.strip_prefix(&root) else {
+                continue;
+            };
+            let Some(rel_str) = rel.to_str() else {
+                continue;
+            };
+            let rel_norm = rel_str.replace('\\', "/");
+            if rel_norm == ".git"
+                || rel_norm.starts_with(".git/")
+                || rel_norm == ".aster/tui-drafts"
+                || rel_norm.starts_with(".aster/tui-drafts/")
+                || rel_norm == ".aster/sessions"
+                || rel_norm.starts_with(".aster/sessions/")
+            {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                if count >= MAX_CANDIDATES || bytes.len() + rel_norm.len() + 1 > MAX_LIST_BYTES {
+                    truncated = true;
+                    return Ok((bytes, truncated));
+                }
+                bytes.extend_from_slice(rel_norm.as_bytes());
+                bytes.push(0);
+                count += 1;
+            }
+        }
     }
     Ok((bytes, truncated))
 }
@@ -570,5 +635,20 @@ mod tests {
         let result = search_files(workspace.path(), "anything").await.unwrap();
         assert!(result.files.is_empty());
         assert!(!result.truncated);
+    }
+
+    #[test]
+    fn walk_workspace_files_lists_regular_files_and_skips_private_dirs() {
+        let workspace = tempfile::tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join("src")).unwrap();
+        fs::write(workspace.path().join("src/main.rs"), "fn main() {}").unwrap();
+        fs::create_dir_all(workspace.path().join(".aster/tui-drafts")).unwrap();
+        fs::write(workspace.path().join(".aster/tui-drafts/secret.json"), "{}").unwrap();
+        fs::create_dir_all(workspace.path().join(".git")).unwrap();
+        fs::write(workspace.path().join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        let (bytes, truncated) = walk_workspace_files(workspace.path()).unwrap();
+        assert!(!truncated);
+        let search = select_files(workspace.path(), "", &bytes, truncated).unwrap();
+        assert_eq!(search.files, ["src/main.rs"]);
     }
 }

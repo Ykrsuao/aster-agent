@@ -69,9 +69,10 @@ def test_broker_stdin_wait_catches_keyboardinterrupt():
     replicate the exact guard and assert a KeyboardInterrupt raised inside does
     NOT escape (the pre-fix ``except Exception`` let it through)."""
     src = (EXAMPLE_DIR / "scorecard_broker.py").read_text(encoding="utf-8")
-    assert "except (Exception, KeyboardInterrupt):" in src, (
-        "broker stdin wait must catch KeyboardInterrupt, not just Exception"
-    )
+    assert (
+        "except Exception, KeyboardInterrupt:" in src
+        or "except (Exception, KeyboardInterrupt):" in src
+    ), "broker stdin wait must catch KeyboardInterrupt, not just Exception"
 
     # Behavioural check of the pattern itself.
     reached_close = False

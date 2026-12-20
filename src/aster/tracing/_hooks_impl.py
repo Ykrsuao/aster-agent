@@ -1001,9 +1001,11 @@ class OpenInferenceHooks:
                 max_string=_TRACE_MAX_STRING,
             )
         if hasattr(result, "returned_value"):
+            from aster.events import _NO_RETURN
+
             rv = result.returned_value
             # Check for _NO_RETURN sentinel or None
-            if rv is None or (hasattr(rv, "__class__") and rv.__class__.__name__ == "object"):
+            if rv is None or rv is _NO_RETURN or type(rv) is object:
                 data["returned_value"] = None
             else:
                 data["returned_value"] = truncating_pformat(
