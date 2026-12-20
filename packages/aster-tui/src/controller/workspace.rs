@@ -398,7 +398,7 @@ impl Controller {
         actions
     }
 
-
+    /// A plain launch owns a new draft. Saved input is loaded only on request.
     pub fn attach_drafts(&mut self, store: DraftStore) {
         let loaded = match &self.startup {
             Some(ListPurpose::Resume(id)) => store.load(Some(id)),
@@ -783,5 +783,4 @@ impl Controller {
                 .notice("Recovered input is paused in the queue (Ctrl+E).", false);
         }
     }
-
 }

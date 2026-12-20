@@ -1095,7 +1095,9 @@ def save_model(state: WizardState) -> bool:
             scrub_setup(state, "Use --show-config to preview the full YAML settings."),
             dim=True,
         )
-    if shadow := _wizard().shadowing_source(state.alias, state.path, extra_priority=bool(state.working_dir)):
+    if shadow := _wizard().shadowing_source(
+        state.alias, state.path, extra_priority=bool(state.working_dir)
+    ):
         view.line(
             scrub_setup(
                 state,

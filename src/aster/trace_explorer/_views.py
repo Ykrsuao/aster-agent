@@ -1545,4 +1545,3 @@ class _TraceViewsMixin:
                 returned_value=turn.returned_value,
                 duration_ms=turn.duration_ms,
             )
-

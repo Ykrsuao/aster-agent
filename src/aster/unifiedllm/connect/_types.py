@@ -371,7 +371,6 @@ class ProbeUpdate:
     outcome: dict[str, Any]
 
 
-
 @dataclass(frozen=True)
 class Discovery:
     """Result of ``discover``: the models an endpoint lists.
@@ -400,4 +399,3 @@ class DiscoveryError(ValueError):
         super().__init__(message)
         self.status_code = status_code
         self.request_count = request_count
-

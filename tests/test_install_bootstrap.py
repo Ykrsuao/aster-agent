@@ -304,7 +304,11 @@ def test_installer_downloads_verifies_and_installs_offline(
         ("download", "Simulated bundle download failure", {"uv_install", "bundle_install"}),
         ("checksum", "checksum does not match", {"uv_install", "bundle_install"}),
         ("checksum_filename", "checksum is missing or invalid", {"uv_install", "bundle_install"}),
-        ("uv_checksum", "uv 0.11.4 installer SHA-256 checksum does not match", {"uv_install", "bundle_install"}),
+        (
+            "uv_checksum",
+            "uv 0.11.4 installer SHA-256 checksum does not match",
+            {"uv_install", "bundle_install"},
+        ),
         ("uv_install", "Simulated uv installation failure", {"bundle_install"}),
         ("bundle_install", "installation failed (exit 19)", {"version", "user_path"}),
         ("version", "did not pass its version check", {"user_path"}),
@@ -383,9 +387,10 @@ def test_installer_uv_version_matches_publish_workflow_and_pins_sha256():
 
     assert publish_match is not None, "UV_VERSION missing from .github/workflows/publish.yml"
     assert installer_match is not None, "$uvVersion missing from scripts/install.ps1"
-    assert sha_match is not None, "$uvInstallerSha256 (64-hex SHA-256) missing from scripts/install.ps1"
+    assert sha_match is not None, (
+        "$uvInstallerSha256 (64-hex SHA-256) missing from scripts/install.ps1"
+    )
     assert installer_match.group(1) == publish_match.group(1), (
         "scripts/install.ps1 $uvVersion drifted from .github/workflows/publish.yml UV_VERSION; "
         "update both $uvVersion and $uvInstallerSha256 together"
     )
-

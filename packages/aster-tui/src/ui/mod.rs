@@ -21,11 +21,11 @@ use unicode_width::UnicodeWidthChar;
 mod overlays;
 mod transcript;
 
-pub(crate) use transcript::TranscriptCache;
-use overlays::*;
-use transcript::*;
 use crate::state::{clean, Entry, Overlay, Phase, State};
 use crate::text_selection::{self, Document, Region, RowSource, ScrollTarget};
+use overlays::*;
+pub(crate) use transcript::TranscriptCache;
+use transcript::*;
 
 #[derive(Default)]
 pub struct HitAreas {
@@ -161,7 +161,6 @@ impl RowMut for Arc<Row> {
         &mut Arc::make_mut(self).line
     }
 }
-
 
 fn width(text: &str) -> usize {
     text.chars().map(|c| c.width().unwrap_or(0)).sum()
@@ -360,7 +359,6 @@ fn activity_status_line(
     Line::from(spans)
 }
 
-
 pub(crate) fn wrap(line: Line<'static>, max_width: usize) -> Vec<Line<'static>> {
     text_selection::wrap(line, max_width)
         .into_iter()
@@ -482,7 +480,6 @@ fn text_region<R: Borrow<Row>>(
     }
 }
 
-
 fn session_header(state: &State, columns: usize, p: Palette) -> Vec<Line<'static>> {
     let directory = clean(&state.workspace);
     vec![
@@ -501,7 +498,6 @@ fn session_header(state: &State, columns: usize, p: Palette) -> Vec<Line<'static
         Line::styled(fit(&format!("     {directory}"), columns), p.muted()),
     ]
 }
-
 
 pub fn render<B: Backend>(
     terminal: &mut Terminal<B>,

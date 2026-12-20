@@ -21,7 +21,6 @@ use crate::state::{
     Tool,
 };
 
-
 mod input;
 mod runtime;
 mod sessions;
@@ -382,7 +381,6 @@ impl Controller {
         )
     }
 
-
     pub fn registered(&mut self, id: u64, pending: Pending) {
         self.pending.insert(id, pending);
     }
@@ -495,8 +493,6 @@ impl Controller {
         self.deadline = Some(Instant::now() + Duration::from_secs(60));
         vec![self.initialize()]
     }
-
-    /// A plain launch owns a new draft. Saved input is loaded only on request.
 
     pub fn diagnostic(&mut self, message: String) {
         let text = clean(&message);
@@ -674,7 +670,6 @@ impl Controller {
         self.state.commands_received = false;
     }
 
-
     pub fn cancel(&mut self) -> Vec<Action> {
         if self.operation != "prompt" {
             self.state.queue_paused = true;
@@ -791,7 +786,6 @@ impl Controller {
             None => vec![Action::Exit],
         }
     }
-
 }
 
 fn approval_preview(value: &Value) -> Option<ApprovalPreview> {

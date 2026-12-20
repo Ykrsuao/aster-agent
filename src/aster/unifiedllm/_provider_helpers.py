@@ -771,5 +771,3 @@ def _check_native_output_request(request):
 async def _acheck_native_output_request(request):
     """Async version of ``_check_native_output_request`` for ``httpx.AsyncClient``."""
     _check_native_output_request(request)
-
-

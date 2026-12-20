@@ -856,7 +856,7 @@ async def test_cpu_guard_kills_spin_loop(max_cpu_seconds):
     try:
         idle = await _run(
             ex,
-            "import sys, time\nself.value = 17\nsentinel = 'kept'\ntime.sleep(1.2)\nsys.platform",
+            "import sys, time\nself.value = 17\nmarker = 'kept'\ntime.sleep(1.2)\nsys.platform",
         )
         assert idle.error is None, idle.error
         assert idle.returned_value == sys.platform
@@ -885,7 +885,7 @@ async def test_cpu_guard_kills_spin_loop(max_cpu_seconds):
         after = await _run(ex, "self.value + 1", 3)
         assert after.error is None, after.error
         assert after.returned_value == 18
-        local = await _run(ex, "sentinel", 4)
+        local = await _run(ex, "marker", 4)
         if max_cpu_seconds:
             assert isinstance(local.error, SandboxExecutionError), local.error
             assert isinstance(local.error.original_error, NameError), local.error

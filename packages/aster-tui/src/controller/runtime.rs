@@ -337,7 +337,11 @@ impl Controller {
         self.apply_runtime_response(operation, value)
     }
 
-    pub(super) fn apply_runtime_response(&mut self, operation: RuntimeRequest, value: &Value) -> Vec<Action> {
+    pub(super) fn apply_runtime_response(
+        &mut self,
+        operation: RuntimeRequest,
+        value: &Value,
+    ) -> Vec<Action> {
         if let RuntimeRequest::Mcp { view, reconnect } = operation {
             self.mcp_response(view, value);
             if reconnect && self.operation == "mcp" {
@@ -1242,7 +1246,6 @@ impl Controller {
         }
         vec![]
     }
-
 
     pub fn message(&mut self, value: Value) -> Vec<Action> {
         if value["method"] == "session/update" {
@@ -2156,5 +2159,4 @@ impl Controller {
             _ => {}
         }
     }
-
 }

@@ -144,7 +144,6 @@ def _extract_prefill_inputs(content: str) -> str | None:
         return None
 
 
-
 # ---------------------------------------------------------------------------
 # OpenInference-first attribute reads
 #
@@ -245,7 +244,6 @@ def _otlp_attrs_to_dict(attrs: list[dict[str, Any]]) -> dict[str, Any]:
         elif "bytesValue" in value_obj:
             result[key] = value_obj["bytesValue"]
     return result
-
 
 
 def _normalize_otlp_span(span: dict[str, Any]) -> dict[str, Any]:
@@ -1067,5 +1065,3 @@ def _populate_session_turns_from_generation(
                 tool_call_id=attrs.get("tool_call_id", ""),
             )
             session.turns.append(turn)
-
-

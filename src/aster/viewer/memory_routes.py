@@ -130,7 +130,9 @@ def _get_store(db: str) -> MemoryStore:
             except MemorySchemaError as e:
                 raise HTTPException(status_code=422, detail=str(e)) from e
             except sqlite3.DatabaseError as e:
-                raise HTTPException(status_code=422, detail=f"Not a sqlite database: {db} ({e})") from e
+                raise HTTPException(
+                    status_code=422, detail=f"Not a sqlite database: {db} ({e})"
+                ) from e
             _stores[key] = store
             while len(_stores) > _MAX_STORES:
                 _, evicted = _stores.popitem(last=False)
@@ -159,7 +161,9 @@ def _borrow_store(db: str):
             except MemorySchemaError as e:
                 raise HTTPException(status_code=422, detail=str(e)) from e
             except sqlite3.DatabaseError as e:
-                raise HTTPException(status_code=422, detail=f"Not a sqlite database: {db} ({e})") from e
+                raise HTTPException(
+                    status_code=422, detail=f"Not a sqlite database: {db} ({e})"
+                ) from e
             _stores[key] = store
             while len(_stores) > _MAX_STORES:
                 _, evicted = _stores.popitem(last=False)
@@ -310,7 +314,9 @@ def get_record(db: str, id: str) -> dict:
                     "weight": e.weight,
                     "target_type": target.type.value if target else None,
                     "target_preview": (
-                        _head(target.title or target.content, _EDGE_PREVIEW_CHARS) if target else None
+                        _head(target.title or target.content, _EDGE_PREVIEW_CHARS)
+                        if target
+                        else None
                     ),
                 }
             )
@@ -348,7 +354,9 @@ def explain(db: str, q: str, k: int = 10, dim: int = 256, owner: str | None = No
     owner = _validate_owner(owner)
     with _borrow_store(db) as store:
         try:
-            engine = RetrievalEngine(store, get_embedder(EmbeddingConfig(dim=dim)), RetrievalConfig())
+            engine = RetrievalEngine(
+                store, get_embedder(EmbeddingConfig(dim=dim)), RetrievalConfig()
+            )
             return engine.explain(q, k=k, owner=owner)
         except ValueError as e:
             raise HTTPException(

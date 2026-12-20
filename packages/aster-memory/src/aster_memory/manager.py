@@ -709,9 +709,7 @@ class MemoryManager:
 
     def _open_todos(self, k: int) -> list[Memory]:
         """Open todos by importance (desc) then age (oldest first), capped at k."""
-        todos = self.store.all_memories(
-            owner=self.role, mem_type=MemoryType.TODO, status="open"
-        )
+        todos = self.store.all_memories(owner=self.role, mem_type=MemoryType.TODO, status="open")
         todos.sort(key=lambda m: (-m.importance, m.created_at))
         return todos[:k]
 

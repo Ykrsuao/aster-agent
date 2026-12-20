@@ -1483,7 +1483,9 @@ async def check_interfaces(
         proposals[style] = replace(proposal, probes=probes)
     for style, proposal in proposals.items():
         proposal = replace(proposal, budget_tokens=max(0, budget_tokens - spent))
-        async with aclosing(_connect_pkg().run_steps(proposal, approved="all", api_key=api_key)) as steps:
+        async with aclosing(
+            _connect_pkg().run_steps(proposal, approved="all", api_key=api_key)
+        ) as steps:
             async for event in steps:
                 if isinstance(event, ConnectResult):
                     results[style] = event
@@ -1491,4 +1493,3 @@ async def check_interfaces(
                 else:
                     yield ProbeUpdate(style, event.outcome)
     yield InterfaceResult(results, spent)
-

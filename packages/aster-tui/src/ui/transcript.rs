@@ -66,7 +66,6 @@ pub(crate) struct TranscriptCache {
     entries: Vec<Option<CachedEntry>>,
 }
 
-
 pub(super) fn markdown_theme(p: Palette) -> crate::markdown::Theme {
     crate::markdown::Theme {
         text: p.text(),
@@ -78,7 +77,6 @@ pub(super) fn markdown_theme(p: Palette) -> crate::markdown::Theme {
         syntax: !p.monochrome,
     }
 }
-
 
 pub(super) fn tool_color(tool: &Tool, p: Palette) -> Color {
     match tool.status.as_str() {
@@ -259,7 +257,6 @@ pub(super) fn diff_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
     }
     rows
 }
-
 
 pub(super) fn showing_waiting_messages(state: &State) -> bool {
     !state.queued.is_empty()
@@ -491,7 +488,11 @@ pub(super) fn render_tool_rows(
     finish_entry_rows(rows, Some(index))
 }
 
-pub(super) fn transcript_rows_shared(state: &mut State, columns: usize, p: Palette) -> Vec<Arc<Row>> {
+pub(super) fn transcript_rows_shared(
+    state: &mut State,
+    columns: usize,
+    p: Palette,
+) -> Vec<Arc<Row>> {
     // Show first submissions immediately without committing unsent drafts to history.
     let waiting: Vec<_> = if showing_waiting_messages(state) {
         state.queued.iter().map(Entry::user).collect()
@@ -804,9 +805,10 @@ pub(super) fn render_rows<R: Borrow<Row>>(
     }
 }
 
-
 pub(super) fn search_row<R: Borrow<Row>>(rows: &[R], entry: usize, query: &str) -> Option<usize> {
-    let start = rows.iter().position(|row| row.borrow().entry == Some(entry))?;
+    let start = rows
+        .iter()
+        .position(|row| row.borrow().entry == Some(entry))?;
     let mut text = String::new();
     let mut boundaries = Vec::new();
     for (index, row) in rows.iter().enumerate().skip(start) {
@@ -973,4 +975,3 @@ pub(super) fn search_preview(text: &str, query: &str, columns: usize) -> String 
         columns,
     )
 }
-

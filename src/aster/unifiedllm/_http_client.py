@@ -312,5 +312,3 @@ class _ClientHttp:
 # Intercept point: JSON extraction and cleanup for structured output.
 # Handles fence removal, control char cleanup, escape fixing, nested
 # extraction. Consider making this an extensible pipeline in the future.
-
-

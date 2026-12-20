@@ -25,6 +25,7 @@ def _explorer_cls():
 
     return TraceExplorer
 
+
 # =============================================================================
 # CLI
 # =============================================================================
@@ -436,6 +437,7 @@ async def _try_thin_client(viewer_url: str, session_id: str) -> TraceExplorerCli
 
 async def _async_main() -> None:
     from aster.trace_explorer.explorer import TraceExplorer
+
     """Async implementation of the CLI."""
     import argparse
 

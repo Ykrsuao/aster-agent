@@ -20,6 +20,7 @@ from ._http_client import _record_llm_metric
 
 logger = logging.getLogger(__name__)
 
+
 def extract_and_parse_json(text: str) -> dict[str, Any]:
     """Extract and parse JSON from text, with multiple fallback strategies"""
     original_text = text
@@ -694,5 +695,3 @@ def _instantiate_output_model(output_model: type[BaseModel], json_data: Any) -> 
     else:
         # Regular BaseModel takes kwargs
         return output_model(**json_data)
-
-

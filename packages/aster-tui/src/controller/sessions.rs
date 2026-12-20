@@ -205,7 +205,11 @@ impl Controller {
         self.state.rendered_rows = None;
     }
 
-    pub(super) fn reject_loaded_tree(&mut self, target: String, status: &'static str) -> Vec<Action> {
+    pub(super) fn reject_loaded_tree(
+        &mut self,
+        target: String,
+        status: &'static str,
+    ) -> Vec<Action> {
         // The original draft scope and input have not been consumed yet. Only
         // the replayed conversation display needs rolling back.
         self.restore_load_backup();
@@ -990,5 +994,4 @@ impl Controller {
             Pending::Prompt,
         )]
     }
-
 }

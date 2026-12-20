@@ -22,7 +22,13 @@ use super::{
     HitAreas, Palette, Row,
 };
 
-pub(super) fn sidebar(frame: &mut Frame, area: Rect, state: &State, p: Palette, hits: &mut HitAreas) {
+pub(super) fn sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &State,
+    p: Palette,
+    hits: &mut HitAreas,
+) {
     if area.width == 0 {
         return;
     }
@@ -132,7 +138,12 @@ pub(super) fn sidebar(frame: &mut Frame, area: Rect, state: &State, p: Palette, 
     }
 }
 
-pub(super) fn approval_overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &mut HitAreas) {
+pub(super) fn approval_overlay(
+    frame: &mut Frame,
+    state: &mut State,
+    p: Palette,
+    hits: &mut HitAreas,
+) {
     state.approval_page_rows = 1;
     let Some(approval) = state.approvals.front() else {
         return;
@@ -516,7 +527,12 @@ pub(super) fn context_viewport(
     viewport
 }
 
-pub(super) fn picker_rows(state: &State, choices: &[Choice], columns: usize, p: Palette) -> Vec<Row> {
+pub(super) fn picker_rows(
+    state: &State,
+    choices: &[Choice],
+    columns: usize,
+    p: Palette,
+) -> Vec<Row> {
     let query = if state.overlay == Some(Overlay::Search) {
         state.query.trim()
     } else {
@@ -2944,7 +2960,13 @@ pub(super) fn attachment_row(
 }
 
 /// Suggestions stay in the conversation surface; the composer keeps keyboard focus.
-pub(super) fn slash_menu(frame: &mut Frame, state: &State, body: Rect, p: Palette, hits: &mut HitAreas) {
+pub(super) fn slash_menu(
+    frame: &mut Frame,
+    state: &State,
+    body: Rect,
+    p: Palette,
+    hits: &mut HitAreas,
+) {
     let choices = state.slash_choices();
     if choices.is_empty() || body.height < 3 || body.width < 8 {
         return;
@@ -3052,4 +3074,3 @@ pub(super) fn slash_menu(frame: &mut Frame, state: &State, body: Rect, p: Palett
         }
     }
 }
-

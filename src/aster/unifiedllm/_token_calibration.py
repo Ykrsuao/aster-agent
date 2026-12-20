@@ -11,6 +11,7 @@ from aster.llm_types import CacheBoundary, LLMResponse, LLMUsage
 
 logger = logging.getLogger(__name__)
 
+
 class TokenCalibration:
     """Per-model EMA calibration of token estimates against API-reported usage.
 
@@ -198,5 +199,3 @@ def _update_token_calibration(
         calibration.update(model, estimated, actual)
     except Exception:
         logger.debug("token calibration skipped (estimate failed)", exc_info=True)
-
-

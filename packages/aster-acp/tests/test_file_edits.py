@@ -1063,4 +1063,3 @@ async def test_revoked_permission_aborts_prepared_file_edit(tmp_path, observed_e
     assert "permission mode changed" in str(result.error)
     assert target.read_text() == "original\n"
     assert events == []
-

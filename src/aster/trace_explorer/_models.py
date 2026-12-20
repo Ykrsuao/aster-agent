@@ -18,7 +18,6 @@ def _short_id(full_id: str | None) -> str:
     return full_id[:6]
 
 
-
 def _first_code_line(code: str, max_len: int = 60) -> str:
     """Return the first non-comment, non-docstring line of *code*, truncated.
 
@@ -84,7 +83,6 @@ def _format_turn_status(error: str | None) -> str:
     if len(msg) > 50:
         msg = msg[:47] + "..."
     return f"[ERR: {msg}]"
-
 
 
 # =============================================================================
@@ -207,7 +205,6 @@ class AgentSession:
     def get_execution_turns(self) -> list[ExecutionTurn]:
         """Get all execution turns."""
         return [t for t in self.turns if isinstance(t, ExecutionTurn)]
-
 
 
 # =============================================================================
@@ -743,5 +740,3 @@ class EvalContextData:
             "output": self.output,
             "trajectory": self.trajectory,
         }
-
-

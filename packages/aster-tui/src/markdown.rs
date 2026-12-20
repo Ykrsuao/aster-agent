@@ -1113,7 +1113,10 @@ mod tests {
             let mut actual = committed.clone();
             actual.extend(update.tail);
             let expected = render_transcript(prefix, th);
-            assert_eq!(actual, expected, "mismatch at prefix byte {end}: {prefix:?}");
+            assert_eq!(
+                actual, expected,
+                "mismatch at prefix byte {end}: {prefix:?}"
+            );
         }
 
         // Replacing with an unrelated shorter string must reset cleanly.

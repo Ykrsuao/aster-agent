@@ -399,7 +399,11 @@ def guided_setup(state: WizardState) -> bool:
     run first, and the plan is rebuilt and shown again if it changed.
     Returns False when setup stops without saving.
     """
-    if not _wizard().select_connection(state) or not _wizard().select_model(state) or not _wizard().prepare_metadata(state):
+    if (
+        not _wizard().select_connection(state)
+        or not _wizard().select_model(state)
+        or not _wizard().prepare_metadata(state)
+    ):
         return False
     if not state.metadata_displayed:
         show_model_metadata(state)  # the model details end the Model step

@@ -91,7 +91,6 @@ def verdict(entry: dict) -> Verdict:
     )
 
 
-
 def reasoning_settings(template: str, style: str, level: str, *, budget: int = 4096) -> dict:
     """Return the request settings for reasoning ``level`` in a given ``template``.
 
@@ -1470,4 +1469,3 @@ def plan(
         estimate += 3 * reply_budget(entry, max(0, budget_tokens - estimate))[2]
         price = None  # Session cost depends on the first reply's length.
     return ConnectPlan(alias, entry, tuple(probes), budget_tokens, estimate, price, session_checks)
-

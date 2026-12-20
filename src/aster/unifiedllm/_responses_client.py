@@ -49,6 +49,7 @@ from .unifiedllm import UnifiedLLM
 
 logger = logging.getLogger(__name__)
 
+
 class ResponsesClient(UnifiedLLM):
     def __init__(
         self,

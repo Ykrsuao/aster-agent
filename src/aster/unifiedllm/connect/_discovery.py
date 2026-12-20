@@ -400,4 +400,3 @@ def fuzzy_match_models(model: str, models: list[dict]) -> list[dict]:
             scored.append((ratio, name, item))
     scored.sort(key=lambda entry: entry[0], reverse=True)
     return [item for _, _, item in scored[:3]]
-

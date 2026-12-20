@@ -787,7 +787,6 @@ class UnifiedLLM(ABC):
         pass
 
 
-
 class CompletionClient(UnifiedLLM):
     def _prepare_call_config(self, overrides: dict[str, Any]) -> dict[str, Any]:
         """Validate and remove a per-call ``structured_output_mode`` before the base logic.
@@ -1615,7 +1614,6 @@ class ReasoningCompletionClient(CompletionClient):
                 response.parsed = parsed
 
         return response
-
 
 
 from ._responses_client import ResponsesClient as ResponsesClient  # noqa: E402

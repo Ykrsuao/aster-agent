@@ -1020,9 +1020,7 @@ fn streaming_filters_split_controls_and_keeps_cancelled_text_distinct_from_repla
     update(&mut c, notify("one", "", "interrupted", false));
     update(&mut c, notify("one", "late", "delta", false));
     assert!(matches!(&c.state.entries[0], Entry::Assistant(text) if text == "visible tail"));
-    assert!(
-        matches!(&c.state.entries[1], Entry::Notice{text,..} if text.contains("incomplete"))
-    );
+    assert!(matches!(&c.state.entries[1], Entry::Notice{text,..} if text.contains("incomplete")));
     c.reset_conversation();
     update(&mut c, notify("one", "replayed first", "complete", true));
     update(&mut c, notify("two", "replayed second", "complete", true));
@@ -2427,9 +2425,7 @@ fn legacy_input_history_bootstrap_is_persisted_without_replaying_conversation() 
     let mut next = ready();
     next.attach_history(store);
     let actions = next.list(ListPurpose::Browse);
-    assert!(
-        matches!(&actions[0], Action::Request { params, .. } if params.get("_meta").is_none())
-    );
+    assert!(matches!(&actions[0], Action::Request { params, .. } if params.get("_meta").is_none()));
     next.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(next.state.editor.lines(), &["  latest", "input  "]);
 }

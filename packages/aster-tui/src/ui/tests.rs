@@ -98,8 +98,7 @@ fn mcp_empty_and_error_states_show_configuration_and_trust_guidance() {
             .0
             .contains("Loading MCP status"));
         state.mcp.loading = false;
-        state.mcp.error =
-            Some("Backend does not support MCP controls. Update aster-acp.".into());
+        state.mcp.error = Some("Backend does not support MCP controls. Update aster-acp.".into());
         let (error, hits) = snapshot(&mut state, columns, 24);
         assert!(
             error.contains("Update") && error.contains("aster-acp"),
@@ -818,9 +817,7 @@ fn native_image_preview_is_fitted_below_controls_and_preserves_the_draft() {
             &scope,
             &hits.text_regions,
             crossterm::event::MouseEvent {
-                kind: crossterm::event::MouseEventKind::Down(
-                    crossterm::event::MouseButton::Left,
-                ),
+                kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
                 column: area.x,
                 row: area.y,
                 modifiers: crossterm::event::KeyModifiers::NONE,
@@ -1110,8 +1107,7 @@ fn attachment_close_targets_are_disabled_while_a_panel_is_open() {
         Overlay::Queue,
         Overlay::Approval,
     ] {
-        let mut controller =
-            crate::controller::Controller::new(attachment_state(), None, false);
+        let mut controller = crate::controller::Controller::new(attachment_state(), None, false);
         assert!(controller.remove_attachment(0));
         controller.state.open(overlay);
         let (_, hits) = snapshot(&mut controller.state, 100, 30);
@@ -1308,24 +1304,21 @@ fn task_status_is_not_repeated_below_the_composer() {
     state.phase = Phase::Busy;
     state.active_turn_id = Some("turn-1".into());
     state.status = "Waiting for model".into();
-    state.tasks =
-        serde_json::json!({"waitReason": "Waiting for model", "steps": [], "jobs": []});
+    state.tasks = serde_json::json!({"waitReason": "Waiting for model", "steps": [], "jobs": []});
     state.hud.config.elements = vec!["tasks".into()];
     state.editor.insert_str("keep this draft");
     for height in [10, 24] {
         let (text, _) = snapshot(&mut state, 100, height);
         assert_eq!(text.matches("Waiting for model").count(), 1, "{text}");
     }
-    state.tasks["steps"] =
-        serde_json::json!([{"title":"Review layout", "status":"in_progress"}]);
+    state.tasks["steps"] = serde_json::json!([{"title":"Review layout", "status":"in_progress"}]);
     let (text, _) = snapshot(&mut state, 100, 24);
     assert!(text.contains("0/1"), "{text}");
     state.tasks["steps"] = serde_json::json!([]);
     state.tasks["currentTask"] = serde_json::json!("Review layout");
     let (text, _) = snapshot(&mut state, 100, 24);
     assert!(text.contains("Review layout"), "{text}");
-    state.tasks["steps"] =
-        serde_json::json!([{"title":"Review layout", "status":"in_progress"}]);
+    state.tasks["steps"] = serde_json::json!([{"title":"Review layout", "status":"in_progress"}]);
     state.tasks["jobs"] = serde_json::json!([{"title":"Check files", "status":"running"}]);
     let (text, _) = snapshot(&mut state, 100, 24);
     assert_eq!(text.matches("0/1").count(), 1, "{text}");
@@ -1947,8 +1940,7 @@ fn git_changes_show_separate_stages_search_and_safe_narrow_layout() {
                 original_path: None,
                 status: "Modified".into(),
                 stage: ChangeStage::Staged,
-                patch: "--- a/src/中文.rs\n+++ b/src/中文.rs\n@@ -1 +1 @@\n-old\n+staged"
-                    .into(),
+                patch: "--- a/src/中文.rs\n+++ b/src/中文.rs\n@@ -1 +1 @@\n-old\n+staged".into(),
             },
             ChangedFile {
                 path: "src/中文.rs".into(),
@@ -2283,8 +2275,7 @@ fn short_codex_layout_keeps_queue_count_and_pause_state_visible() {
             if phase == Phase::Busy {
                 state.active_turn_id = Some("active".into());
             }
-            state.status =
-                "A very long task description that must leave room for the queue".into();
+            state.status = "A very long task description that must leave room for the queue".into();
             state.queued.push_back("next task".into());
             state.queue_paused = paused;
             for (columns, rows) in [(32, 8), (48, 10), (80, 10)] {
