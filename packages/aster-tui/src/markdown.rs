@@ -9,9 +9,10 @@ use ratatui::{
     text::{Line, Span},
 };
 use syntect::{
-    easy::HighlightLines,
-    highlighting::{FontStyle, Theme as SyntaxTheme, ThemeSet},
-    parsing::SyntaxSet,
+    highlighting::{
+        FontStyle, HighlightIterator, HighlightState, Highlighter, Theme as SyntaxTheme, ThemeSet,
+    },
+    parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -39,22 +40,50 @@ fn syntax_resources() -> &'static (SyntaxSet, SyntaxTheme) {
     })
 }
 
-fn syntax_highlighter(info: &str) -> Option<HighlightLines<'static>> {
+#[derive(Clone)]
+struct SyntaxHighlighter {
+    highlight_state: HighlightState,
+    parse_state: ParseState,
+}
+
+impl SyntaxHighlighter {
+    fn new(syntax: &'static SyntaxReference, theme: &'static SyntaxTheme) -> Self {
+        let highlighter = Highlighter::new(theme);
+        Self {
+            highlight_state: HighlightState::new(&highlighter, ScopeStack::new()),
+            parse_state: ParseState::new(syntax),
+        }
+    }
+
+    fn highlight_line<'a>(
+        &mut self,
+        line: &'a str,
+        syntax_set: &'static SyntaxSet,
+        theme: &'static SyntaxTheme,
+    ) -> Result<Vec<(syntect::highlighting::Style, &'a str)>, syntect::Error> {
+        let ops = self.parse_state.parse_line(line, syntax_set)?;
+        let highlighter = Highlighter::new(theme);
+        Ok(HighlightIterator::new(&mut self.highlight_state, &ops, line, &highlighter).collect())
+    }
+}
+
+fn syntax_highlighter(info: &str) -> Option<SyntaxHighlighter> {
     let token = info.split_whitespace().next()?;
     let (syntaxes, theme) = syntax_resources();
     let syntax = syntaxes.find_syntax_by_token(token)?;
-    Some(HighlightLines::new(syntax, theme))
+    Some(SyntaxHighlighter::new(syntax, theme))
 }
 
 fn code_spans(
     code: &str,
-    highlighter: &mut Option<HighlightLines<'static>>,
+    highlighter: &mut Option<SyntaxHighlighter>,
     base: Style,
 ) -> Vec<Span<'static>> {
     if let Some(parser) = highlighter {
         // Newlines keep multiline strings and comments in the correct state.
         let input = format!("{code}\n");
-        if let Ok(highlighted) = parser.highlight_line(&input, &syntax_resources().0) {
+        let (syntaxes, theme) = syntax_resources();
+        if let Ok(highlighted) = parser.highlight_line(&input, syntaxes, theme) {
             let mut spans = Vec::new();
             for (token, text) in highlighted {
                 let text = text.trim_end_matches('\n');
@@ -473,11 +502,44 @@ fn paragraph(line: &str, theme: Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-fn render_lines(text: &str, theme: Theme, transcript: bool) -> Vec<Line<'static>> {
+fn render_fenced_line(
+    line: &str,
+    open: Fence,
+    highlighter: &mut Option<SyntaxHighlighter>,
+    theme: Theme,
+    transcript: bool,
+) -> Line<'static> {
+    let trim = line
+        .bytes()
+        .take_while(|b| *b == b' ')
+        .count()
+        .min(open.indent);
+    let code = expand_tabs(&line[trim..]);
+    let style = if open.diff && code.starts_with('+') {
+        theme.added
+    } else if open.diff && code.starts_with('-') {
+        theme.removed
+    } else {
+        theme.code
+    };
+    let mut spans = if transcript {
+        Vec::new()
+    } else {
+        vec![Span::styled("│ ", theme.muted)]
+    };
+    spans.extend(code_spans(&code, highlighter, style));
+    Line::from(spans).style(theme.code)
+}
+
+fn render_lines_from_state(
+    text: &str,
+    theme: Theme,
+    transcript: bool,
+    mut active: Option<Fence>,
+    mut highlighter: Option<SyntaxHighlighter>,
+) -> Vec<Line<'static>> {
     let lines: Vec<_> = text.lines().collect();
     let mut result = Vec::new();
-    let mut active: Option<Fence> = None;
-    let mut highlighter = None;
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
@@ -491,26 +553,13 @@ fn render_lines(text: &str, theme: Theme, transcript: bool) -> Vec<Line<'static>
                 active = None;
                 highlighter = None;
             } else {
-                let trim = line
-                    .bytes()
-                    .take_while(|b| *b == b' ')
-                    .count()
-                    .min(open.indent);
-                let code = expand_tabs(&line[trim..]);
-                let style = if open.diff && code.starts_with('+') {
-                    theme.added
-                } else if open.diff && code.starts_with('-') {
-                    theme.removed
-                } else {
-                    theme.code
-                };
-                let mut spans = if transcript {
-                    Vec::new()
-                } else {
-                    vec![Span::styled("│ ", theme.muted)]
-                };
-                spans.extend(code_spans(&code, &mut highlighter, style));
-                result.push(Line::from(spans).style(theme.code));
+                result.push(render_fenced_line(
+                    line,
+                    open,
+                    &mut highlighter,
+                    theme,
+                    transcript,
+                ));
             }
         } else if let Some((open, info)) = fence(line) {
             if !transcript {
@@ -548,6 +597,165 @@ fn render_lines(text: &str, theme: Theme, transcript: bool) -> Vec<Line<'static>
         index += 1;
     }
     result
+}
+
+fn render_lines(text: &str, theme: Theme, transcript: bool) -> Vec<Line<'static>> {
+    render_lines_from_state(text, theme, transcript, None, None)
+}
+
+struct LineSpan<'a> {
+    content: &'a str,
+    end: usize,
+    terminated: bool,
+}
+
+fn line_spans(text: &str) -> Vec<LineSpan<'_>> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    while start < bytes.len() {
+        if let Some(rel_nl) = bytes[start..].iter().position(|&b| b == b'\n') {
+            let nl = start + rel_nl;
+            let content_end = if nl > start && bytes[nl - 1] == b'\r' {
+                nl - 1
+            } else {
+                nl
+            };
+            spans.push(LineSpan {
+                content: &text[start..content_end],
+                end: nl + 1,
+                terminated: true,
+            });
+            start = nl + 1;
+        } else {
+            spans.push(LineSpan {
+                content: &text[start..],
+                end: bytes.len(),
+                terminated: false,
+            });
+            break;
+        }
+    }
+    spans
+}
+
+pub(crate) struct IncrementalUpdate {
+    pub reset: bool,
+    pub newly_committed: Vec<Line<'static>>,
+    pub tail: Vec<Line<'static>>,
+}
+
+/// Incrementally renders streaming transcript Markdown so completed lines and
+/// code blocks are parsed and syntax-highlighted once instead of per chunk.
+#[derive(Default)]
+pub(crate) struct IncrementalTranscript {
+    source: String,
+    committed_bytes: usize,
+    active: Option<Fence>,
+    highlighter: Option<SyntaxHighlighter>,
+}
+
+impl IncrementalTranscript {
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub(crate) fn update(&mut self, text: &str, theme: Theme) -> IncrementalUpdate {
+        let reset = text.len() < self.committed_bytes
+            || text.as_bytes()[..self.committed_bytes]
+                != self.source.as_bytes()[..self.committed_bytes];
+        if reset {
+            self.committed_bytes = 0;
+            self.active = None;
+            self.highlighter = None;
+        }
+
+        let base = self.committed_bytes;
+        let spans = line_spans(&text[base..]);
+        let mut newly_committed = Vec::new();
+        let mut i = 0;
+        while i < spans.len() {
+            if !spans[i].terminated {
+                break;
+            }
+            if let Some(open) = self.active {
+                if fence(spans[i].content).is_some_and(|(close, info)| {
+                    close.marker == open.marker && close.count >= open.count && info.is_empty()
+                }) {
+                    self.active = None;
+                    self.highlighter = None;
+                } else {
+                    newly_committed.push(render_fenced_line(
+                        spans[i].content,
+                        open,
+                        &mut self.highlighter,
+                        theme,
+                        true,
+                    ));
+                }
+                self.committed_bytes = base + spans[i].end;
+                i += 1;
+            } else if let Some((open, info)) = fence(spans[i].content) {
+                if theme.syntax && !open.diff {
+                    self.highlighter = syntax_highlighter(info);
+                }
+                self.active = Some(open);
+                self.committed_bytes = base + spans[i].end;
+                i += 1;
+            } else if spans[i].content.contains('|') {
+                let Some(next) = spans.get(i + 1) else {
+                    break;
+                };
+                if !next.terminated {
+                    break;
+                }
+                let alignment = table_alignment(next.content)
+                    .filter(|alignment| cells(spans[i].content).len() == alignment.len());
+                if let Some(alignment) = alignment {
+                    let mut table_lines = vec![spans[i].content];
+                    let mut j = i + 2;
+                    while j < spans.len()
+                        && spans[j].terminated
+                        && spans[j].content.contains('|')
+                        && cells(spans[j].content).len() == alignment.len()
+                    {
+                        table_lines.push(spans[j].content);
+                        j += 1;
+                    }
+                    // Wait until a terminated non-table line confirms the table has ended.
+                    if j >= spans.len() || !spans[j].terminated {
+                        break;
+                    }
+                    newly_committed.extend(table(&table_lines, &alignment, theme));
+                    self.committed_bytes = base + spans[j - 1].end;
+                    i = j;
+                } else {
+                    newly_committed.push(paragraph(spans[i].content, theme));
+                    self.committed_bytes = base + spans[i].end;
+                    i += 1;
+                }
+            } else {
+                newly_committed.push(paragraph(spans[i].content, theme));
+                self.committed_bytes = base + spans[i].end;
+                i += 1;
+            }
+        }
+
+        let tail = render_lines_from_state(
+            &text[self.committed_bytes..],
+            theme,
+            true,
+            self.active,
+            self.highlighter.clone(),
+        );
+        self.source.clear();
+        self.source.push_str(text);
+        IncrementalUpdate {
+            reset,
+            newly_committed,
+            tail,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -866,5 +1074,54 @@ mod tests {
             plain(&render("  ```text\n  \t中文\n  ~~", theme())),
             "┌─ text\n│     中文\n│ ~~"
         );
+    }
+
+    #[test]
+    fn incremental_transcript_matches_full_render_at_every_char_boundary() {
+        let doc = concat!(
+            "# Heading **bold**\n",
+            "Paragraph with `code` and [link](https://example.com).\r\n",
+            "```rust\n",
+            "/* multiline\n",
+            "   comment */\n",
+            "fn answer() -> usize { 42 }\n",
+            "```\n",
+            "| Col A | Col B |\n",
+            "| :--- | ---: |\n",
+            "| 中文 | 123 |\n",
+            "| x | y |\n",
+            "\n",
+            "```diff\n",
+            "-old\n",
+            "+new\n",
+            "```\n",
+            "not | a | table\n",
+            "plain next line\n",
+            "trailing line without newline",
+        );
+        let th = theme();
+        let mut inc = IncrementalTranscript::default();
+        let mut committed = Vec::new();
+        for (idx, ch) in doc.char_indices() {
+            let end = idx + ch.len_utf8();
+            let prefix = &doc[..end];
+            let update = inc.update(prefix, th);
+            if update.reset {
+                committed.clear();
+            }
+            committed.extend(update.newly_committed);
+            let mut actual = committed.clone();
+            actual.extend(update.tail);
+            let expected = render_transcript(prefix, th);
+            assert_eq!(actual, expected, "mismatch at prefix byte {end}: {prefix:?}");
+        }
+
+        // Replacing with an unrelated shorter string must reset cleanly.
+        let update = inc.update("fresh reply\n", th);
+        assert!(update.reset);
+        committed.clear();
+        committed.extend(update.newly_committed);
+        committed.extend(update.tail);
+        assert_eq!(committed, render_transcript("fresh reply\n", th));
     }
 }
