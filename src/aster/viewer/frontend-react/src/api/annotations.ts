@@ -1,4 +1,4 @@
-import { assertOk } from './http';
+import { assertOk } from "./http";
 // --- Annotation types ---
 
 export interface Annotation {
@@ -44,42 +44,51 @@ export interface TagInfo {
 
 // --- API functions ---
 
-export async function fetchAnnotations(sessionId: string): Promise<Annotation[]> {
-  const res = await fetch(`/api/traces/${encodeURIComponent(sessionId)}/annotations`);
-  assertOk(res, 'Failed to fetch annotations');
+export async function fetchAnnotations(
+  sessionId: string,
+): Promise<Annotation[]> {
+  const res = await fetch(
+    `/api/traces/${encodeURIComponent(sessionId)}/annotations`,
+  );
+  assertOk(res, "Failed to fetch annotations");
   return res.json();
 }
 
-export async function createAnnotation(data: AnnotationCreate): Promise<Annotation> {
-  const res = await fetch('/api/annotations', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+export async function createAnnotation(
+  data: AnnotationCreate,
+): Promise<Annotation> {
+  const res = await fetch("/api/annotations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  assertOk(res, 'Failed to create annotation');
+  assertOk(res, "Failed to create annotation");
   return res.json();
 }
 
-export async function updateAnnotation(id: string, data: AnnotationUpdate): Promise<Annotation> {
+export async function updateAnnotation(
+  id: string,
+  data: AnnotationUpdate,
+): Promise<Annotation> {
   const res = await fetch(`/api/annotations/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  assertOk(res, 'Failed to update annotation');
+  assertOk(res, "Failed to update annotation");
   return res.json();
 }
 
 export async function deleteAnnotation(id: string): Promise<void> {
   const res = await fetch(`/api/annotations/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
+    method: "DELETE",
   });
-  assertOk(res, 'Failed to delete annotation');
+  assertOk(res, "Failed to delete annotation");
 }
 
 export async function fetchTags(): Promise<TagInfo[]> {
-  const res = await fetch('/api/tags');
-  assertOk(res, 'Failed to fetch tags');
+  const res = await fetch("/api/tags");
+  assertOk(res, "Failed to fetch tags");
   const data = await res.json();
   return data.tags || [];
 }

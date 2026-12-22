@@ -294,6 +294,63 @@ def _check_writable(path: Path) -> None:
         probe.close()
 
 
+def _ensure_journal_schema(db: sqlite3.Connection) -> None:
+    """Keep call IDs unique within a session, including imported copies."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row["name"]: row["pk"] for row in db.execute("PRAGMA table_info(llm_calls)")}
+        migrate = bool(columns) and not columns.get("session_id")
+        if migrate:
+            db.execute("ALTER TABLE llm_calls RENAME TO llm_calls_previous")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS llm_calls (
+                call_id          TEXT NOT NULL,
+                session_id       TEXT NOT NULL,
+                span_id          TEXT,
+                model            TEXT,
+                ts_start         REAL,
+                ts_end           REAL,
+                input_skeleton   TEXT NOT NULL,
+                output_messages  TEXT NOT NULL,
+                tokens           TEXT,
+                extra            TEXT,
+                PRIMARY KEY (session_id, call_id)
+            )
+        """)
+        if migrate:
+            # Preserve row order and copy only columns present in older databases.
+            names = [
+                row["name"]
+                for row in db.execute("PRAGMA table_info(llm_calls)")
+                if row["name"] in columns
+            ]
+            expressions = names.copy()
+            if "input_hashes" in columns:
+                # v2 stored ordered arrays of references to whole JSON messages.
+                # Inline these in the v3 fields. Missing references stay null.
+                for source, target in (
+                    ("input_hashes", "input_skeleton"),
+                    ("output_hashes", "output_messages"),
+                ):
+                    names.append(target)
+                    expressions.append(f"""(
+                        SELECT json_group_array(json(m.msg))
+                        FROM json_each(llm_calls_previous.{source}) AS h
+                        LEFT JOIN msg_content AS m ON m.hash = h.value
+                    )""")
+            db.execute(
+                f"INSERT INTO llm_calls ({', '.join(names)}) "
+                f"SELECT {', '.join(expressions)} FROM llm_calls_previous ORDER BY rowid"
+            )
+            if "input_hashes" in columns:
+                db.execute("DROP TABLE msg_content")
+            db.execute("DROP TABLE llm_calls_previous")
+        for name in ("span_id", "extra"):
+            if not _has_column(db, "llm_calls", name):
+                db.execute(f"ALTER TABLE llm_calls ADD COLUMN {name} TEXT")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_llm_calls_span ON llm_calls(span_id)")
+
+
 def init_db() -> int:
     """Create tables and return the number of existing sessions.
 
@@ -386,20 +443,6 @@ def init_db() -> int:
         CREATE INDEX IF NOT EXISTS idx_annotations_session ON annotations(session_id);
         CREATE INDEX IF NOT EXISTS idx_annotations_span ON annotations(session_id, span_id);
 
-        CREATE TABLE IF NOT EXISTS llm_calls (
-            call_id          TEXT PRIMARY KEY,
-            session_id       TEXT NOT NULL,
-            span_id          TEXT,
-            model            TEXT,
-            ts_start         REAL,
-            ts_end           REAL,
-            input_skeleton   TEXT NOT NULL,
-            output_messages  TEXT NOT NULL,
-            tokens           TEXT
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
-
         -- Content-addressed message blocks. The journal wire protocol POSTs
         -- block contents separately from call records; the call's
         -- input_skeleton/output_messages reference block hashes, and we
@@ -416,38 +459,7 @@ def init_db() -> int:
     if _has_column(_db, "sessions", "eval_model"):
         _migrate_v1_to_v2(_db)
 
-    # Journal v3 renamed input_hashes/output_hashes → input_skeleton/output_messages
-    # and dropped the msg_content table. Older DBs still have the v2 shape, and
-    # CREATE TABLE IF NOT EXISTS above won't replace them — so INSERTs into
-    # input_skeleton raise OperationalError. Journal data is regenerable trace
-    # display state; drop-recreate when the new column is missing.
-    if not _has_column(_db, "llm_calls", "input_skeleton"):
-        log.info("Migrating llm_calls to v3 schema (skeleton + blocks)")
-        _db.execute("DROP TABLE IF EXISTS llm_calls")
-        _db.execute("DROP TABLE IF EXISTS msg_content")
-        _db.execute("""
-            CREATE TABLE llm_calls (
-                call_id          TEXT PRIMARY KEY,
-                session_id       TEXT NOT NULL,
-                span_id          TEXT,
-                model            TEXT,
-                ts_start         REAL,
-                ts_end           REAL,
-                input_skeleton   TEXT NOT NULL,
-                output_messages  TEXT NOT NULL,
-                tokens           TEXT
-            )
-        """)
-        _db.execute("CREATE INDEX idx_llm_calls_session ON llm_calls(session_id)")
-
-    # Add span_id to llm_calls if missing (added in journal v2)
-    if not _has_column(_db, "llm_calls", "span_id"):
-        _db.execute("ALTER TABLE llm_calls ADD COLUMN span_id TEXT")
-    # Always ensure the span index exists (safe to re-create)
-    _db.execute("CREATE INDEX IF NOT EXISTS idx_llm_calls_span ON llm_calls(span_id)")
-    # Free-form JSON a client attaches to its call record (journal_llm_call(extra=...)).
-    if not _has_column(_db, "llm_calls", "extra"):
-        _db.execute("ALTER TABLE llm_calls ADD COLUMN extra TEXT")
+    _ensure_journal_schema(_db)
 
     # FTS5 index for fast text search across span content
     _db.execute("""
@@ -532,27 +544,22 @@ def _extract_session_and_experiment(body: dict) -> tuple[str, str]:
     """
     experiment = "default"
 
-    # Primary: resource attributes — also collect experiment for the fallback path
+    sessions: set[str] = set()
     for rs in body.get("resourceSpans", []):
-        resource = rs.get("resource", {})
-        attrs = otlp_attrs_to_dict(resource.get("attributes", []))
-        exp = attrs.get("experiment")
-        if exp:
-            experiment = exp
-        session_id = attrs.get("session.id", "")
-        if session_id:
-            return session_id, experiment
-
-    # Fallback: span attributes (SessionSpanProcessor always stamps session.id there)
-    for rs in body.get("resourceSpans", []):
-        for ss in rs.get("scopeSpans", []):
-            for span in ss.get("spans", []):
-                span_attrs = otlp_attrs_to_dict(span.get("attributes", []))
-                session_id = span_attrs.get("session.id", "")
-                if session_id:
-                    return session_id, experiment
-
-    return "", experiment
+        attrs = otlp_attrs_to_dict(rs.get("resource", {}).get("attributes", []))
+        experiment = attrs.get("experiment") or experiment
+        if session_id := attrs.get("session.id"):
+            # Imports intentionally override the session at resource level.
+            sessions.add(session_id)
+            continue
+        for scope in rs.get("scopeSpans", []):
+            for span in scope.get("spans", []):
+                attrs = otlp_attrs_to_dict(span.get("attributes", []))
+                if session_id := attrs.get("session.id"):
+                    sessions.add(session_id)
+    if len(sessions) > 1:
+        raise ValueError("Submit one session per OTLP request")
+    return next(iter(sessions), ""), experiment
 
 
 def _extract_eval_fields(body: dict) -> tuple[int | None, dict[str, Any]]:
@@ -821,9 +828,8 @@ def ingest(body: dict) -> dict[str, Any]:
     Use ingest_batch_write() from the writer executor thread instead.
     """
     db = _get_db()
-    result = _ingest_one(body, db)
-    db.commit()
-    return result
+    with db:
+        return _ingest_one(body, db)
 
 
 def _log_oversized_payload(body: dict, raw_bytes: int) -> None:
@@ -860,22 +866,8 @@ def ingest_batch_write_bytes(payloads: list[bytes]) -> list[dict[str, Any]]:
     import time as _time
 
     t0 = _time.monotonic()
-    db = _get_write_db()
-    results: list[dict[str, Any]] = []
     total_bytes = sum(len(r) for r in payloads)
-    for raw in payloads:
-        try:
-            body = json.loads(raw)
-            # Log oversized payloads with the biggest span names/attributes.
-            # We deliberately do NOT dump the raw payload to disk: it contains
-            # full trace contents and previously landed in a fixed, world-readable
-            # /tmp path. _log_oversized_payload() provides the diagnostics needed.
-            if len(raw) > 1 * 1024 * 1024:  # 1 MB
-                _log_oversized_payload(body, len(raw))
-            results.append(_ingest_one(body, db))
-        except Exception:
-            log.exception("[ingest_batch_write_bytes] Failed to process one payload, skipping")
-    db.commit()
+    results = _write_payloads(payloads)
     elapsed_ms = (_time.monotonic() - t0) * 1000
     if elapsed_ms > 500 or total_bytes > 50 * 1024 * 1024:
         sessions = {r.get("session_id", "?") for r in results}
@@ -903,14 +895,31 @@ def ingest_batch_write(bodies: list[dict]) -> list[dict[str, Any]]:
     Per-payload exceptions are caught and logged so one malformed payload
     cannot prevent the rest of the batch from being committed.
     """
+    return _write_payloads(bodies)
+
+
+def _write_payloads(payloads: list[bytes] | list[dict]) -> list[dict[str, Any]]:
     db = _get_write_db()
-    results: list[dict[str, Any]] = []
-    for body in bodies:
-        try:
-            results.append(_ingest_one(body, db))
-        except Exception:
-            log.exception("[ingest_batch_write] Failed to process one payload, skipping")
-    db.commit()
+    results = []
+    with db:
+        # An outer transaction keeps RELEASE from committing one payload at a time.
+        db.execute("BEGIN IMMEDIATE")
+        for payload in payloads:
+            db.execute("SAVEPOINT payload")
+            try:
+                if isinstance(payload, bytes):
+                    body = json.loads(payload)
+                    if len(payload) > 1024 * 1024:
+                        _log_oversized_payload(body, len(payload))
+                else:
+                    body = payload
+                result = _ingest_one(body, db)
+            except Exception:
+                db.execute("ROLLBACK TO payload")
+                log.exception("Failed to ingest OTLP payload, rolled back")
+            else:
+                results.append(result)
+            db.execute("RELEASE payload")
     return results
 
 
@@ -1549,16 +1558,10 @@ def get_session_spans_page(
     ).fetchone()
     total_count = int(total_row["cnt"]) if total_row is not None else 0
 
-    if limit is not None:
-        rows = db.execute(
-            "SELECT * FROM spans WHERE session_id = ? ORDER BY start_time_ns LIMIT ? OFFSET ?",
-            (session_id, limit, offset),
-        ).fetchall()
-    else:
-        rows = db.execute(
-            "SELECT * FROM spans WHERE session_id = ? ORDER BY start_time_ns",
-            (session_id,),
-        ).fetchall()
+    rows = db.execute(
+        "SELECT * FROM spans WHERE session_id = ? ORDER BY start_time_ns, id LIMIT ? OFFSET ?",
+        (session_id, limit if limit is not None else -1, offset),
+    ).fetchall()
     return _reconstruct_span_rows(session_id, rows), total_count
 
 
@@ -1995,11 +1998,11 @@ def ingest_journal_blocks(session_id: str, items: list[dict[str, Any]]) -> dict[
         rows.append((session_id, h, c))
     if not rows:
         return {"stored": 0}
-    db.executemany(
-        "INSERT OR IGNORE INTO msg_blocks (session_id, hash, content) VALUES (?, ?, ?)",
-        rows,
-    )
-    db.commit()
+    with db:
+        db.executemany(
+            "INSERT OR IGNORE INTO msg_blocks (session_id, hash, content) VALUES (?, ?, ?)",
+            rows,
+        )
     return {"stored": len(rows)}
 
 
@@ -2081,12 +2084,12 @@ def ingest_journal_call(call: dict[str, Any]) -> dict[str, Any]:
         values.append(extra_json)
 
     t0 = _time.monotonic()
-    db.execute(
-        f"INSERT OR REPLACE INTO llm_calls ({', '.join(columns)}) "
-        f"VALUES ({', '.join('?' * len(columns))})",
-        values,
-    )
-    db.commit()
+    with db:
+        db.execute(
+            f"INSERT OR REPLACE INTO llm_calls ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' * len(columns))})",
+            values,
+        )
     elapsed_ms = (_time.monotonic() - t0) * 1000
     if elapsed_ms > 200:
         log.warning(

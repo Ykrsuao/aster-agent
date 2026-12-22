@@ -1,6 +1,11 @@
-import { useState, useCallback, useEffect } from 'react';
-import type { Annotation, AnnotationCreate } from '@/api/annotations';
-import { createAnnotation, updateAnnotation, deleteAnnotation, fetchTags } from '@/api/annotations';
+import { useState, useCallback, useEffect } from "react";
+import type { Annotation, AnnotationCreate } from "@/api/annotations";
+import {
+  createAnnotation,
+  updateAnnotation,
+  deleteAnnotation,
+  fetchTags,
+} from "@/api/annotations";
 
 interface AnnotationFormProps {
   sessionId: string;
@@ -11,16 +16,24 @@ interface AnnotationFormProps {
 }
 
 const LABEL_OPTIONS = [
-  { value: 'positive', text: 'Good', cls: 'bg-green-900/40 text-green-300 border-green-700' },
-  { value: 'negative', text: 'Bad', cls: 'bg-red-900/40 text-red-300 border-red-700' },
+  {
+    value: "positive",
+    text: "Good",
+    cls: "bg-green-900/40 text-green-300 border-green-700",
+  },
+  {
+    value: "negative",
+    text: "Bad",
+    cls: "bg-red-900/40 text-red-300 border-red-700",
+  },
 ] as const;
 
 const DEFAULT_TAGS = [
-  'correct',
-  'incorrect',
-  'hallucination',
-  'hypothesis:prompt-unclear',
-  'hypothesis:model-limitation',
+  "correct",
+  "incorrect",
+  "hallucination",
+  "hypothesis:prompt-unclear",
+  "hypothesis:model-limitation",
 ];
 
 export function AnnotationForm({
@@ -33,10 +46,12 @@ export function AnnotationForm({
   const editing = existing.length > 0 ? existing[0] : null;
 
   const [label, setLabel] = useState<string | null>(editing?.label ?? null);
-  const [score, setScore] = useState<string>(editing?.score != null ? String(editing.score) : '');
-  const [comment, setComment] = useState(editing?.comment ?? '');
+  const [score, setScore] = useState<string>(
+    editing?.score != null ? String(editing.score) : "",
+  );
+  const [comment, setComment] = useState(editing?.comment ?? "");
   const [tags, setTags] = useState<string[]>(editing?.tags ?? []);
-  const [tagInput, setTagInput] = useState('');
+  const [tagInput, setTagInput] = useState("");
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,17 +68,17 @@ export function AnnotationForm({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === "Escape") onClose();
     };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
   }, [onClose]);
 
   const handleSave = useCallback(async () => {
     setSaving(true);
     setError(null);
     try {
-      const scoreVal = score !== '' ? parseFloat(score) : null;
+      const scoreVal = score !== "" ? parseFloat(score) : null;
       if (editing) {
         await updateAnnotation(editing.id, {
           label,
@@ -75,23 +90,33 @@ export function AnnotationForm({
         const data: AnnotationCreate = {
           session_id: sessionId,
           span_id: spanId,
-          name: 'manual',
+          name: "manual",
           label,
           score: scoreVal,
           comment: comment || null,
           tags,
-          source: 'human',
+          source: "human",
         };
         await createAnnotation(data);
       }
       onSaved();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save');
+      setError(err instanceof Error ? err.message : "Failed to save");
     } finally {
       setSaving(false);
     }
-  }, [editing, sessionId, spanId, label, score, comment, tags, onSaved, onClose]);
+  }, [
+    editing,
+    sessionId,
+    spanId,
+    label,
+    score,
+    comment,
+    tags,
+    onSaved,
+    onClose,
+  ]);
 
   const handleDelete = useCallback(async () => {
     if (!editing) return;
@@ -101,7 +126,7 @@ export function AnnotationForm({
       onSaved();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete');
+      setError(err instanceof Error ? err.message : "Failed to delete");
     } finally {
       setSaving(false);
     }
@@ -111,7 +136,7 @@ export function AnnotationForm({
     (tag: string) => {
       const t = tag.trim();
       if (t && !tags.includes(t)) setTags((prev) => [...prev, t]);
-      setTagInput('');
+      setTagInput("");
     },
     [tags],
   );
@@ -122,10 +147,10 @@ export function AnnotationForm({
 
   const handleTagKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ',') {
+      if (e.key === "Enter" || e.key === ",") {
         e.preventDefault();
         addTag(tagInput);
-      } else if (e.key === 'Backspace' && tagInput === '' && tags.length > 0) {
+      } else if (e.key === "Backspace" && tagInput === "" && tags.length > 0) {
         setTags((prev) => prev.slice(0, -1));
       }
     },
@@ -134,27 +159,31 @@ export function AnnotationForm({
 
   const filteredSuggestions = tagInput
     ? suggestions.filter(
-        (s) => s.toLowerCase().includes(tagInput.toLowerCase()) && !tags.includes(s),
+        (s) =>
+          s.toLowerCase().includes(tagInput.toLowerCase()) && !tags.includes(s),
       )
     : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div
-        className="bg-gray-900 border border-gray-700 rounded-lg shadow-xl w-full max-w-md mx-4"
-      >
+      <div className="bg-gray-900 border border-gray-700 rounded-lg shadow-xl w-full max-w-md mx-4">
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-800">
           <h3 className="text-sm font-medium text-gray-200">
-            {editing ? 'Edit Annotation' : 'Add Annotation'}
+            {editing ? "Edit Annotation" : "Add Annotation"}
           </h3>
-          <button onClick={onClose} className="text-gray-500 hover:text-gray-300 text-sm">
+          <button
+            onClick={onClose}
+            className="text-gray-500 hover:text-gray-300 text-sm"
+          >
             x
           </button>
         </div>
 
         <div className="px-4 py-3 space-y-4">
           {error && (
-            <div className="text-xs text-red-400 bg-red-900/20 rounded px-2 py-1">{error}</div>
+            <div className="text-xs text-red-400 bg-red-900/20 rounded px-2 py-1">
+              {error}
+            </div>
           )}
 
           {/* Label (Good/Bad) */}
@@ -164,11 +193,13 @@ export function AnnotationForm({
               {LABEL_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
-                  onClick={() => setLabel((prev) => (prev === opt.value ? null : opt.value))}
+                  onClick={() =>
+                    setLabel((prev) => (prev === opt.value ? null : opt.value))
+                  }
                   className={`px-3 py-1.5 text-xs rounded border transition-colors ${
                     label === opt.value
                       ? opt.cls
-                      : 'border-gray-700 text-gray-500 hover:text-gray-300'
+                      : "border-gray-700 text-gray-500 hover:text-gray-300"
                   }`}
                 >
                   {opt.text}
@@ -256,16 +287,27 @@ export function AnnotationForm({
               </div>
               <div className="space-y-1 max-h-24 overflow-y-auto">
                 {existing.map((ann) => (
-                  <div key={ann.id} className="flex items-center gap-2 text-[10px] text-gray-400">
+                  <div
+                    key={ann.id}
+                    className="flex items-center gap-2 text-[10px] text-gray-400"
+                  >
                     {ann.label && (
                       <span
-                        className={ann.label === 'positive' ? 'text-green-400' : 'text-red-400'}
+                        className={
+                          ann.label === "positive"
+                            ? "text-green-400"
+                            : "text-red-400"
+                        }
                       >
                         {ann.label}
                       </span>
                     )}
                     {ann.score != null && <span>{ann.score}</span>}
-                    {ann.comment && <span className="truncate max-w-[200px]">{ann.comment}</span>}
+                    {ann.comment && (
+                      <span className="truncate max-w-[200px]">
+                        {ann.comment}
+                      </span>
+                    )}
                     <span className="text-gray-600 ml-auto">
                       {new Date(ann.created_at).toLocaleDateString()}
                     </span>
@@ -301,7 +343,7 @@ export function AnnotationForm({
               disabled={saving}
               className="px-3 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-500 disabled:opacity-50"
             >
-              {saving ? 'Saving...' : editing ? 'Update' : 'Save'}
+              {saving ? "Saving..." : editing ? "Update" : "Save"}
             </button>
           </div>
         </div>

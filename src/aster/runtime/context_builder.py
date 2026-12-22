@@ -18,6 +18,8 @@ The only side effect (updating ContextApi's resolved cache) is performed
 by the caller in _prepare_context(), not by build_context() itself.
 """
 
+from __future__ import annotations
+
 import logging
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, NamedTuple

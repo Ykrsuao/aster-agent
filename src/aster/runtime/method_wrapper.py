@@ -29,6 +29,8 @@ Three behaviours differ from the non-generator wrappers, deliberately:
   early is ordinary control flow, not a failure.
 """
 
+from __future__ import annotations
+
 import annotationlib
 import asyncio
 import inspect

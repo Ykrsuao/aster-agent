@@ -23,9 +23,8 @@ Each result includes:
 
 import asyncio
 import logging
-import urllib.request
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -38,6 +37,7 @@ from eval_pipeline.concurrency import (
 
 from ._utils import classify_error_type as _classify_error_type
 from ._utils import merge_eval_metadata as _merge_eval_metadata
+from ._utils import model_key, sync_trace_backend, trace_session_id
 from ._utils import sanitize_for_json as _sanitize_for_json
 from .eval_types import EvalTestResult, ScoreDetail, Tier
 from .execute import Agent, execute_task
@@ -47,25 +47,9 @@ from .trace_eval_span import post_eval_span_to_otlp, write_eval_span_to_trace
 
 
 class ExperimentWriterProtocol(Protocol):
-    """Protocol for experiment writers."""
-
-    def start(
-        self,
-        suite_name: str | None = None,
-        models: list | None = None,
-        config_file: str | None = None,
-        tests: list[str] | None = None,
-        runs: int = 1,
-        variants: list[str] | None = None,
-    ) -> Path | None: ...
+    """The evaluator owns startup and finalization. The pipeline writes results."""
 
     def append_result(self, result: EvalTestResult | dict[str, Any]) -> None: ...
-
-    def finalize(
-        self,
-        status: str = "completed",
-        extra_metrics: dict[str, Any] | None = None,
-    ) -> None: ...
 
 
 @dataclass
@@ -127,7 +111,7 @@ class PipelineConfig:
                         If None (default), no timeout is applied.
         engine_type: Execution engine type - "asyncio" (default, I/O-bound LLM APIs)
                     or "subprocess" (CPU-bound local model inference).
-        batch_size: Tasks per subprocess when using subprocess engine (default: 1).
+        batch_size: Maximum tasks per subprocess (default: reuse workers without a limit).
                    Higher values reduce process spawn overhead.
         use_otlp: If True, send traces to viewer API (OTLP) and post eval spans there.
         experiment_name: Experiment name for OTLP (required when use_otlp is True).
@@ -141,7 +125,7 @@ class PipelineConfig:
     pass_threshold: float = 0.5
     timeout_seconds: float | None = None
     engine_type: str = "asyncio"
-    batch_size: int = 1
+    batch_size: int | None = None
     use_otlp: bool = False
     no_files: bool = False
     experiment_name: str | None = None
@@ -149,6 +133,17 @@ class PipelineConfig:
     memory_limit_mb: int | None = None
     otlp_base_url: str | None = None  # headless backend base URL (for scoring fetches)
     viewer_endpoint: str | None = None  # external viewer /v1/traces URL (if running)
+
+
+def _sample_session_id(sample: Sample, config: PipelineConfig) -> str:
+    sample_id = sample.sample_id or datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    return trace_session_id(
+        sample.agent_class,
+        sample.model or "default",
+        sample.method,
+        str(sample_id),
+        config.experiment_name,
+    )
 
 
 async def process_sample(
@@ -172,19 +167,9 @@ async def process_sample(
     Returns:
         The EvalTestResult that was written
     """
-    # Generate trace file path using sample_id (deterministic, set at creation time)
-    # Fall back to timestamp if sample_id not set (backwards compatibility)
-    model_short = sample.model.split("/")[-1] if sample.model else "default"
-    if sample.sample_id:
-        trace_filename = (
-            f"{sample.agent_class}_{model_short}_{sample.method}_{sample.sample_id}.jsonl"
-        )
-    else:
-        # Fallback for samples created without sample_id
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        trace_filename = f"{sample.agent_class}_{model_short}_{sample.method}_{timestamp}.jsonl"
-    trace_file = config.trace_dir / trace_filename
-    session_id = trace_file.stem
+    model_short = model_key(sample.model)
+    session_id = _sample_session_id(sample, config)
+    trace_file = config.trace_dir / f"{session_id}.jsonl"
 
     # Set session for this async context (supports concurrent samples)
     try:
@@ -225,13 +210,7 @@ async def process_sample(
             # all spans are exported synchronously on span end.  After
             # flush_traces() the data is in the backend's ingest queue;
             # /v1/sync waits for the queue to drain before we read.
-            try:
-                urllib.request.urlopen(
-                    urllib.request.Request(f"{config.otlp_base_url}/v1/sync", method="POST"),
-                    timeout=30,
-                )
-            except Exception:
-                pass
+            await asyncio.to_thread(sync_trace_backend, config.otlp_base_url)
             try:
                 from aster.trace_explorer import TraceExplorer
 
@@ -340,7 +319,7 @@ async def process_sample(
         post_eval_span_to_otlp(
             session_id=session_id,
             experiment=config.experiment_name,
-            test_id=f"{sample.task.id}_{model_short}_run{run_id}",
+            test_id=unique_test_id,
             passed=passed,
             weighted_score=weighted_score,
             model=sample.model or "unknown",
@@ -359,7 +338,7 @@ async def process_sample(
         # JSONL-only mode: write eval span directly into the trace file
         write_eval_span_to_trace(
             trace_file=trace_file,
-            test_id=f"{sample.task.id}_{model_short}_run{run_id}",
+            test_id=unique_test_id,
             passed=passed,
             weighted_score=weighted_score,
             model=sample.model or "unknown",
@@ -436,7 +415,9 @@ async def run_evaluation(
     for i, sample in enumerate(samples_list):
         # Generate unique task ID for this sample
         sample_id = sample.sample_id or f"sample_{i:06d}"
-        sample_map[sample_id] = sample
+        if sample_id in sample_map:
+            raise ValueError(f"Duplicate sample ID: {sample_id}")
+        sample_map[sample_id] = sample if sample.sample_id else replace(sample, sample_id=sample_id)
         task_ids.append(sample_id)
 
     # Track progress
@@ -494,24 +475,18 @@ async def run_evaluation(
 
             logging.getLogger(__name__).exception(f"Sample {sample.display_name} failed")
             run_id = getattr(sample.task, "run_id", 1)
-            model_short = sample.model.split("/")[-1] if sample.model else "unknown"
+            model_short = model_key(sample.model)
             base_test_id = f"{sample.task.id}_{model_short}"
             unique_test_id = f"{base_test_id}_run{run_id}"
             error_msg = str(e)
 
-            # Try to find any trace file that was created for this sample, or use session_id when OTLP
-            trace_file_str = ""
-            if config.use_otlp:
-                model_short = sample.model.split("/")[-1] if sample.model else "unknown"
-                trace_file_str = f"{sample.agent_class}_{model_short}_{sample.method}_{sample.sample_id or 'unknown'}"
-            else:
-                try:
-                    pattern = f"{sample.agent_class}_{model_short}_{sample.method}_*.jsonl"
-                    matching_files = sorted(config.trace_dir.glob(pattern), reverse=True)
-                    if matching_files:
-                        trace_file_str = str(matching_files[0])
-                except Exception:
-                    pass
+            # Concurrent samples can have the same agent, model and method.
+            # Only link a failed result to that sample's own trace.
+            session_id = _sample_session_id(sample, config)
+            trace_file = config.trace_dir / f"{session_id}.jsonl"
+            trace_file_str = session_id if config.use_otlp else ""
+            if not config.use_otlp and trace_file.is_file():
+                trace_file_str = str(trace_file)
 
             result = EvalTestResult(
                 test_id=unique_test_id,
@@ -579,7 +554,7 @@ async def run_evaluation(
                 ),
                 scorers=[ScorerSpec(**s) for s in (sample.scorer_specs or [])],
                 sample_id=sample.sample_id or sample_id,
-                model=sample.model or "unknown",
+                model=sample.model or "default",
                 test_name=sample.test_name,
                 display_name=sample.display_name,
                 tier=sample.tier.value if hasattr(sample.tier, "value") else str(sample.tier),
@@ -597,23 +572,28 @@ async def run_evaluation(
             )
             task_data[sample_id] = task_input.model_dump_json()
 
-        # Subprocess on_task_complete: parent writes results
+        # Return the same failure record that the parent writes for worker crashes.
+        worker_errors: dict[str, EvalTestResult] = {}
+
         def subprocess_on_complete(task_id: str, result: EvalTestResult | Exception) -> None:
             completed[0] += 1
             if isinstance(result, Exception):
                 # Worker crashed or communication failed — create an error result
                 # so it appears in the output file and progress reporting.
-                sample = sample_map.get(task_id)
-                run_id = getattr(sample.task, "run_id", 1) if sample else 1
+                sample = sample_map[task_id]
+                run_id = getattr(sample.task, "run_id", 1)
+                base_test_id = f"{sample.task.id}_{model_key(sample.model)}"
+                label = sample.agent_label or config.agent_label
                 result = EvalTestResult(
-                    test_id=task_id,
-                    base_test_id=task_id,
+                    test_id=f"{base_test_id}_run{run_id}",
+                    base_test_id=base_test_id,
                     run_id=run_id,
-                    test_case=task_id,
-                    agent_class=sample.agent_class if sample else "unknown",
-                    method=sample.method if sample else "unknown",
-                    model=sample.model or "unknown" if sample else "unknown",
-                    variant=f"run{run_id}",
+                    test_case=sample.task.id,
+                    test_name=sample.test_name,
+                    agent_class=sample.agent_class,
+                    method=sample.method,
+                    model=sample.model or "unknown",
+                    variant=f"{label}_run{run_id}" if label else f"run{run_id}",
                     passed=False,
                     scores={},
                     input=None,
@@ -621,8 +601,10 @@ async def run_evaluation(
                     expected=None,
                     error=str(result),
                     error_type="SubprocessError",
-                    eval_metadata=_build_eval_metadata(sample) if sample else {},
+                    trace_file=_sample_session_id(sample, config) if config.use_otlp else "",
+                    eval_metadata=_build_eval_metadata(sample),
                 )
+                worker_errors[task_id] = result
             if result.passed:
                 passed[0] += 1
             try:
@@ -638,6 +620,7 @@ async def run_evaluation(
         engine_config = ConcurrencyConfig(
             max_concurrent=max_concurrent,
             timeout_seconds=None,  # timeout handled by subprocess worker
+            max_tasks_per_worker=config.batch_size,
         )
         results = await engine.run_tasks(
             task_ids=task_ids,
@@ -645,6 +628,11 @@ async def run_evaluation(
             config=engine_config,
             on_task_complete=subprocess_on_complete,
         )
+        if worker_errors:
+            results = [
+                worker_errors.get(tid, result)
+                for tid, result in zip(task_ids, results, strict=True)
+            ]
     else:
         engine = ConcurrencyEngine()
         engine_config = ConcurrencyConfig(

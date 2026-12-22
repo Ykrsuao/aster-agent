@@ -21,6 +21,8 @@ Example:
     TokenBudgetSummarizer.install(agent, config=TokenBudgetConfig(max_tokens=80_000))
 """
 
+from __future__ import annotations
+
 import asyncio
 import contextvars
 import json

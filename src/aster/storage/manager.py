@@ -13,6 +13,8 @@ agent's stable EventManager — only the persistence target changes.
 
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:

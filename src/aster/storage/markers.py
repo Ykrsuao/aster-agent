@@ -17,6 +17,8 @@ import sys
 import typing
 from typing import Annotated, Any
 
+from aster._forward_refs import _ForwardRefNS, _UnresolvedRef
+
 
 class _NoSnapshot:
     """Annotation marker for fields that should be excluded from snapshots.
@@ -67,11 +69,12 @@ def _resolve_single(klass: type, name: str) -> Any:
     if raw is None or not isinstance(raw, str):
         return raw
     mod = sys.modules.get(klass.__module__)
-    ns = vars(mod) if mod else {}
+    ns = _ForwardRefNS(vars(mod) if mod else {})
     try:
-        return eval(raw, ns)  # noqa: S307
+        value = eval(raw, ns)  # noqa: S307
     except Exception:
         return None
+    return None if isinstance(value, _UnresolvedRef) else value
 
 
 def is_nosnapshot_value(value: Any) -> bool:

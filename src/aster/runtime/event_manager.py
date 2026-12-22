@@ -10,6 +10,8 @@ EventManager is a unified event pipeline:
 Design: phase-2-strategy-middleware.md
 """
 
+from __future__ import annotations
+
 import asyncio
 import itertools
 import logging

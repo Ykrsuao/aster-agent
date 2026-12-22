@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Single-tool CodeAct V2 strategy."""
 
+from __future__ import annotations
+
 import inspect
 from html import escape
 from types import ModuleType

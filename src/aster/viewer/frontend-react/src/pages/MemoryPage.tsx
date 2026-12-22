@@ -18,7 +18,15 @@ import type { DataColumn } from "@/components/DataTable";
 
 const PAGE_SIZE = 50;
 
-const MEMORY_TYPES = ["info", "skill", "episode", "intent", "todo", "reflection", "scratch"];
+const MEMORY_TYPES = [
+  "info",
+  "skill",
+  "episode",
+  "intent",
+  "todo",
+  "reflection",
+  "scratch",
+];
 const TODO_STATUSES = ["open", "done", "dropped"];
 const VIEWS = ["records", "dashboard", "explain"] as const;
 type View = (typeof VIEWS)[number];
@@ -116,7 +124,9 @@ function RecordsView({ db }: { db: string }) {
       key: "owner",
       label: "Owner",
       className: "w-24 truncate",
-      render: (r) => <span className="text-gray-400 text-xs">{r.owner || "(unowned)"}</span>,
+      render: (r) => (
+        <span className="text-gray-400 text-xs">{r.owner || "(unowned)"}</span>
+      ),
     },
     {
       key: "importance_label",
@@ -139,7 +149,9 @@ function RecordsView({ db }: { db: string }) {
       label: "Last accessed",
       className: "w-32",
       render: (r) => (
-        <span className="text-gray-400 text-xs">{formatRelativeTime(r.last_accessed_at)}</span>
+        <span className="text-gray-400 text-xs">
+          {formatRelativeTime(r.last_accessed_at)}
+        </span>
       ),
     },
     {
@@ -148,7 +160,9 @@ function RecordsView({ db }: { db: string }) {
       className: "max-w-md truncate",
       render: (r) => (
         <span title={r.preview}>
-          {r.title && <span className="text-gray-200 font-medium">{r.title} — </span>}
+          {r.title && (
+            <span className="text-gray-200 font-medium">{r.title} — </span>
+          )}
           <span className="text-gray-400">{r.preview}</span>
         </span>
       ),
@@ -178,7 +192,11 @@ function RecordsView({ db }: { db: string }) {
           placeholder="Owner"
           className={`${inputClass} w-28`}
         />
-        <select value={type} onChange={(e) => setParam("type", e.target.value)} className={selectClass}>
+        <select
+          value={type}
+          onChange={(e) => setParam("type", e.target.value)}
+          className={selectClass}
+        >
           <option value="">All types</option>
           {MEMORY_TYPES.map((t) => (
             <option key={t} value={t}>
@@ -202,7 +220,9 @@ function RecordsView({ db }: { db: string }) {
           <input
             type="checkbox"
             checked={includeArchived}
-            onChange={(e) => setParam("archived", e.target.checked ? "true" : "")}
+            onChange={(e) =>
+              setParam("archived", e.target.checked ? "true" : "")
+            }
             className="rounded border-gray-700 bg-gray-800 w-3.5 h-3.5 accent-gray-500"
           />
           Include archived
@@ -217,7 +237,9 @@ function RecordsView({ db }: { db: string }) {
           columns={columns}
           getKey={(r) => r.id}
           onRowClick={(r) =>
-            navigate(`/memory/record?db=${encodeURIComponent(db)}&id=${encodeURIComponent(r.id)}`)
+            navigate(
+              `/memory/record?db=${encodeURIComponent(db)}&id=${encodeURIComponent(r.id)}`,
+            )
           }
           total={total}
           page={page}
@@ -238,13 +260,23 @@ function RecordsView({ db }: { db: string }) {
 function StatTile({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="bg-gray-900 rounded-lg border border-gray-800 px-4 py-3">
-      <div className="text-xs text-gray-500 uppercase tracking-wide">{label}</div>
-      <div className="text-lg text-gray-100 font-semibold mt-1">{value ?? "—"}</div>
+      <div className="text-xs text-gray-500 uppercase tracking-wide">
+        {label}
+      </div>
+      <div className="text-lg text-gray-100 font-semibold mt-1">
+        {value ?? "—"}
+      </div>
     </div>
   );
 }
 
-function CountTable({ title, counts }: { title: string; counts: Record<string, number> }) {
+function CountTable({
+  title,
+  counts,
+}: {
+  title: string;
+  counts: Record<string, number>;
+}) {
   const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   return (
     <div className="bg-gray-900 rounded-lg border border-gray-800">
@@ -254,8 +286,13 @@ function CountTable({ title, counts }: { title: string; counts: Record<string, n
       <table className="w-full text-sm">
         <tbody>
           {rows.map(([key, count]) => (
-            <tr key={key} className="border-b border-gray-800/50 last:border-b-0">
-              <td className="px-4 py-1.5 text-gray-300 font-mono text-xs">{key}</td>
+            <tr
+              key={key}
+              className="border-b border-gray-800/50 last:border-b-0"
+            >
+              <td className="px-4 py-1.5 text-gray-300 font-mono text-xs">
+                {key}
+              </td>
               <td className="px-4 py-1.5 text-right text-gray-400">{count}</td>
             </tr>
           ))}
@@ -286,7 +323,8 @@ function DashboardView({ db }: { db: string }) {
   }, [db]);
 
   if (error) return <div className="text-sm text-red-400">{error}</div>;
-  if (!stats) return <div className="text-gray-500 py-12 text-center">Loading...</div>;
+  if (!stats)
+    return <div className="text-gray-500 py-12 text-center">Loading...</div>;
 
   const pct = (v: number | null | undefined) => (v == null ? null : `${v}%`);
   const rate = (v: number | null | undefined) =>
@@ -305,7 +343,10 @@ function DashboardView({ db }: { db: string }) {
         <StatTile label="Dedup reinforces" value={stats.dedup_reinforces} />
         <StatTile label="With references" value={stats.with_references} />
         <StatTile label="Injected memories" value={stats.injected_memories} />
-        <StatTile label="Injected-used rate" value={rate(stats.injected_used_rate)} />
+        <StatTile
+          label="Injected-used rate"
+          value={rate(stats.injected_used_rate)}
+        />
         <StatTile label="Open todos" value={stats.todos_open} />
         <StatTile label="Closed todos" value={stats.todos_closed} />
         <StatTile
@@ -321,7 +362,9 @@ function DashboardView({ db }: { db: string }) {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {stats.by_type && <CountTable title="By type" counts={stats.by_type} />}
-        {stats.by_owner && <CountTable title="By owner" counts={stats.by_owner} />}
+        {stats.by_owner && (
+          <CountTable title="By owner" counts={stats.by_owner} />
+        )}
       </div>
 
       <div className="bg-gray-900 rounded-lg border border-gray-800">
@@ -329,7 +372,9 @@ function DashboardView({ db }: { db: string }) {
           Maintenance history
         </div>
         {stats.maintenance.length === 0 ? (
-          <div className="px-4 py-6 text-sm text-gray-500 text-center">No maintenance runs yet</div>
+          <div className="px-4 py-6 text-sm text-gray-500 text-center">
+            No maintenance runs yet
+          </div>
         ) : (
           <table className="w-full text-sm">
             <thead>
@@ -344,27 +389,43 @@ function DashboardView({ db }: { db: string }) {
             </thead>
             <tbody>
               {stats.maintenance.map((entry, i) => {
-                const { trigger, interrupted, stopped_in, duration_ms, ...rest } = entry.report;
+                const {
+                  trigger,
+                  interrupted,
+                  stopped_in,
+                  duration_ms,
+                  ...rest
+                } = entry.report;
                 return (
-                  <tr key={i} className="border-b border-gray-800/50 last:border-b-0">
+                  <tr
+                    key={i}
+                    className="border-b border-gray-800/50 last:border-b-0"
+                  >
                     <td className="px-4 py-1.5 text-gray-400 text-xs">
                       {formatRelativeTime(entry.ts)}
                     </td>
-                    <td className="px-4 py-1.5 text-gray-300 font-mono text-xs">{entry.kind}</td>
+                    <td className="px-4 py-1.5 text-gray-300 font-mono text-xs">
+                      {entry.kind}
+                    </td>
                     <td className="px-4 py-1.5 text-gray-400 font-mono text-xs">
                       {typeof trigger === "string" ? trigger : "—"}
                     </td>
                     <td className="px-4 py-1.5 text-xs">
                       {interrupted ? (
                         <span className="text-amber-400">
-                          interrupted{typeof stopped_in === "string" && stopped_in ? ` @ ${stopped_in}` : ""}
+                          interrupted
+                          {typeof stopped_in === "string" && stopped_in
+                            ? ` @ ${stopped_in}`
+                            : ""}
                         </span>
                       ) : (
                         <span className="text-gray-400">completed</span>
                       )}
                     </td>
                     <td className="px-4 py-1.5 text-gray-400 font-mono text-xs">
-                      {typeof duration_ms === "number" ? `${duration_ms.toFixed(0)} ms` : "—"}
+                      {typeof duration_ms === "number"
+                        ? `${duration_ms.toFixed(0)} ms`
+                        : "—"}
                     </td>
                     <td className="px-4 py-1.5 text-gray-400 font-mono text-xs truncate max-w-md">
                       {JSON.stringify(rest)}
@@ -426,7 +487,9 @@ function ExplainView({ db }: { db: string }) {
             min={1}
             max={100}
             value={k}
-            onChange={(e) => setK(Math.max(1, parseInt(e.target.value, 10) || 10))}
+            onChange={(e) =>
+              setK(Math.max(1, parseInt(e.target.value, 10) || 10))
+            }
             className={`${inputClass} w-16`}
           />
         </label>
@@ -439,8 +502,9 @@ function ExplainView({ db }: { db: string }) {
         </button>
       </div>
       <p className="text-xs text-gray-600 mb-3">
-        Dry-run recall: scores the store's candidates for the query without touching or logging.
-        Uses the offline hashing embedder — cosine is only meaningful for hashing-backed stores.
+        Dry-run recall: scores the store's candidates for the query without
+        touching or logging. Uses the offline hashing embedder — cosine is only
+        meaningful for hashing-backed stores.
       </p>
 
       {error && <div className="mb-3 text-sm text-red-400">{error}</div>}
@@ -457,7 +521,9 @@ function ExplainView({ db }: { db: string }) {
                 <th className="px-3 py-2 font-medium w-14 text-right">Rel</th>
                 <th className="px-3 py-2 font-medium w-14 text-right">Rec</th>
                 <th className="px-3 py-2 font-medium w-14 text-right">Imp</th>
-                <th className="px-3 py-2 font-medium w-14 text-right">Spread</th>
+                <th className="px-3 py-2 font-medium w-14 text-right">
+                  Spread
+                </th>
                 <th className="px-3 py-2 font-medium w-20">Type</th>
                 <th className="px-3 py-2 font-medium w-24">Owner</th>
                 <th className="px-3 py-2 font-medium">Head</th>
@@ -485,15 +551,34 @@ function ExplainView({ db }: { db: string }) {
                     <td className="px-3 py-1.5 text-right text-gray-200 font-mono text-xs">
                       {num(r.score)}
                     </td>
-                    <td className="px-3 py-1.5 text-gray-400 text-xs">{r.source}</td>
-                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">{num(r.cos)}</td>
-                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">{num(r.rel)}</td>
-                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">{num(r.rec)}</td>
-                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">{num(r.imp)}</td>
-                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">{num(r.spread)}</td>
-                    <td className="px-3 py-1.5 text-gray-300 font-mono text-xs">{r.type}</td>
-                    <td className="px-3 py-1.5 text-gray-400 text-xs truncate">{r.owner || "(unowned)"}</td>
-                    <td className="px-3 py-1.5 text-gray-400 text-xs truncate max-w-md" title={r.head}>
+                    <td className="px-3 py-1.5 text-gray-400 text-xs">
+                      {r.source}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">
+                      {num(r.cos)}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">
+                      {num(r.rel)}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">
+                      {num(r.rec)}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">
+                      {num(r.imp)}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-gray-400 font-mono text-xs">
+                      {num(r.spread)}
+                    </td>
+                    <td className="px-3 py-1.5 text-gray-300 font-mono text-xs">
+                      {r.type}
+                    </td>
+                    <td className="px-3 py-1.5 text-gray-400 text-xs truncate">
+                      {r.owner || "(unowned)"}
+                    </td>
+                    <td
+                      className="px-3 py-1.5 text-gray-400 text-xs truncate max-w-md"
+                      title={r.head}
+                    >
                       {r.head}
                     </td>
                   </tr>

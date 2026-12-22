@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """In-memory StorageManager — no persistence, drop-in for current behavior."""
 
+from __future__ import annotations
+
 import copy
 from typing import TYPE_CHECKING, Any
 

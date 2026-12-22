@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from aster.tracing._context_sideband import (
@@ -41,7 +42,7 @@ def _encode_image(img: Any) -> str:
     return json.dumps(img, sort_keys=True, separators=(",", ":"))
 
 
-def build_journal_payload(messages: list[Any]) -> JournalPayload:
+def build_journal_payload(messages: Sequence[Any]) -> JournalPayload:
     """Build a :class:`JournalPayload` from a rendered message list.
 
     Walks each ``RenderedMessage.parts`` (populated by block-aware
@@ -125,7 +126,7 @@ def build_journal_payload(messages: list[Any]) -> JournalPayload:
     return JournalPayload(skeleton=skeleton, blocks=blocks)
 
 
-def set_journal_payload_from_messages(messages: list[Any]) -> None:
+def set_journal_payload_from_messages(messages: Sequence[Any]) -> None:
     """Public entry point for the runtime: build + publish in one call.
 
     Pass an iterable of ``RenderedMessage``-shaped objects (anything with

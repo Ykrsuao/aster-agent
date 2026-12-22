@@ -153,14 +153,9 @@ async fn main() -> Result<()> {
         hook(info);
     }));
     let result = run(&mut controller, &mut transport, &config).await;
-    let result = result.and(
-        controller
-            .state
-            .hud
-            .flush()
-            .await
-            .context("Could not save HUD usage"),
-    );
+    if let Err(error) = controller.state.hud.flush().await {
+        eprintln!("Warning: Could not save HUD usage: {error:#}");
+    }
     let result = if controller.persist_draft() {
         result
     } else {

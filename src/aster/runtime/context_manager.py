@@ -18,6 +18,8 @@ Cache lifecycle for DynamicContext blocks:
     self.context["key"]         → returns cached value from _dynamic_cache
 """
 
+from __future__ import annotations
+
 from collections.abc import ItemsView, Iterator, KeysView
 from dataclasses import dataclass
 from typing import Any

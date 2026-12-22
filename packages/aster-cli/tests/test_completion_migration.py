@@ -108,3 +108,29 @@ def test_fish_install_preserves_custom_previous_named_files(isolated_home, monke
     assert custom.read_bytes() == b"# File manager completion\ncomplete -c nemo -l browser\n"
     assert aster_custom.read_bytes().startswith(own_content)
     assert b"_ASTER_COMPLETE=fish_complete" in aster_custom.read_bytes()
+
+
+def test_powershell_completion_script_emits_register_argument_completer():
+    from aster_cli import cli
+
+    result = CliRunner().invoke(cli, ["completion", "powershell"])
+    assert result.exit_code == 0, result.output
+    assert "Register-ArgumentCompleter -Native -CommandName aster" in result.output
+    assert "_ASTER_COMPLETE" in result.output
+    assert "powershell_complete" in result.output
+
+
+def test_powershell_completes_real_cli_commands():
+    from aster_cli import cli
+
+    result = CliRunner().invoke(
+        cli,
+        prog_name="aster",
+        env={
+            "_ASTER_COMPLETE": "powershell_complete",
+            "COMP_WORDS": "aster con",
+            "COMP_CWORD": "1",
+        },
+    )
+    assert result.exit_code == 0, result.output
+    assert {"config", "connect"} <= set(result.output.splitlines())

@@ -6,6 +6,8 @@ GenerationStrategy ABC - all strategies inherit from this.
 RuntimeServices Protocol - what strategies can use from the runtime.
 """
 
+from __future__ import annotations
+
 import inspect
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable

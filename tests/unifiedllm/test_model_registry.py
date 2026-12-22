@@ -781,3 +781,26 @@ class TestReloadRegistry:
         assert not bad_observations, bad_observations
         # End state: registry holds the alias.
         assert "raceable" in MODELS
+
+    def test_auto_load_populates_secrets_for_get_llm_client(self, tmp_path, monkeypatch):
+        """Standalone `get_llm_client(alias)` must load layered secrets.yaml for api_key_env."""
+        from aster.unifiedllm import registry as _registry
+
+        env_name = "ASTER_TEST_AUTO_SECRET_KEY"
+        monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.delenv("ASTER_SECRETS", raising=False)
+        (_user_dir(tmp_path) / "secrets.yaml").write_text(f"env:\n  {env_name}: sk-from-secrets\n")
+        _write_user_config(
+            _user_dir(tmp_path),
+            f"""\
+            models:
+              connected-alias:
+                model_name: openai/connected-model
+                api_base: https://gw.example.com/v1
+                api_key_env: {env_name}
+            """,
+        )
+
+        _registry._loaded = False
+        client = get_llm_client("connected-alias")
+        assert client.config.get("api_key") == "sk-from-secrets"

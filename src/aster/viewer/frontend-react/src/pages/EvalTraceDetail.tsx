@@ -20,7 +20,10 @@ export function EvalTraceDetail() {
   const [allTests, setAllTests] = useState<TestResult[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const filters = useMemo(() => readFiltersFromParams(searchParams), [searchParams]);
+  const filters = useMemo(
+    () => readFiltersFromParams(searchParams),
+    [searchParams],
+  );
   const filterStr = useMemo(() => buildFilterParams(filters), [filters]);
 
   useEffect(() => {
@@ -81,11 +84,12 @@ export function EvalTraceDetail() {
         : "FAIL"
     : null;
 
-  const statusCls = statusLabel === "PASS"
-    ? "bg-green-900 text-green-200"
-    : statusLabel === "ERROR"
-      ? "bg-orange-900 text-orange-200"
-      : "bg-red-900 text-red-200";
+  const statusCls =
+    statusLabel === "PASS"
+      ? "bg-green-900 text-green-200"
+      : statusLabel === "ERROR"
+        ? "bg-orange-900 text-orange-200"
+        : "bg-red-900 text-red-200";
 
   return (
     <div className="max-w-[100rem] mx-auto px-4 py-6">
@@ -105,7 +109,9 @@ export function EvalTraceDetail() {
         </h1>
 
         {statusLabel && (
-          <span className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusCls}`}>
+          <span
+            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusCls}`}
+          >
             {statusLabel}
           </span>
         )}
@@ -133,7 +139,8 @@ export function EvalTraceDetail() {
               ▲
             </button>
             <span className="text-xs text-gray-500 tabular-nums">
-              {currentIndex >= 0 ? currentIndex + 1 : "?"} / {filteredTests.length}
+              {currentIndex >= 0 ? currentIndex + 1 : "?"} /{" "}
+              {filteredTests.length}
             </span>
             <button
               onClick={() => nextTest && goToTrace(nextTest)}

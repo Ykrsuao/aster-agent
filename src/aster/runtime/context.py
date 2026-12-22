@@ -8,6 +8,8 @@ by default. Subclasses opt in by calling spec(self, "context", hidden=False) in 
 ContextApi wraps agent.context_manager (ContextManager) — the state always lives there.
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterator, Set
 from typing import TYPE_CHECKING, Any
 

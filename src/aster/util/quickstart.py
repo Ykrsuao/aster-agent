@@ -19,17 +19,20 @@ from aster.unifiedllm.registry import get_llm_client
 # Load environment variables
 load_dotenv(override=True)
 
-# The examples run against any litellm-supported provider. By default they pick
-# whichever credential you have set (see the README's "API Keys"):
+# Pick a model from explicit ASTER_MODEL first, then provider env keys:
+#   * ASTER_MODEL              -> configured alias (via `aster connect`) or litellm model name
 #   * NVIDIA_API_KEY           -> NVIDIA build.nvidia.com NIM (public), served at
 #                                 integrate.api.nvidia.com (litellm `nvidia_nim/`)
 #   * OPENAI_API_KEY           -> OpenAI (public)
 #   * NVIDIA_INFERENCE_API_KEY -> NVIDIA internal inference gateway
 #                                 (inference-api.nvidia.com; NVIDIA employees)
-# To use a specific model, set MODEL to any litellm name and provide its key,
-# e.g. MODEL = "claude-haiku-4-5" with ANTHROPIC_API_KEY.
+# To use a specific model, set ASTER_MODEL or MODEL to any alias/litellm name.
+_aster_model = os.getenv("ASTER_MODEL", "").strip()
 _internal_key = os.getenv("NVIDIA_INFERENCE_API_KEY") or os.getenv("NVIDIA_INTERNAL_API_KEY")
-if os.getenv("NVIDIA_API_KEY"):
+if _aster_model:
+    MODEL = _aster_model
+    llm = get_llm_client(MODEL)
+elif os.getenv("NVIDIA_API_KEY"):
     # build.nvidia.com NIM. litellm routes `nvidia_nim/*` to
     # integrate.api.nvidia.com; it reads the key from NVIDIA_NIM_API_KEY, so
     # pass NVIDIA_API_KEY (the build.nvidia.com convention) explicitly.

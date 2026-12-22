@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Actor runtime: serialized execution with signal queue."""
 
+from __future__ import annotations
+
 import annotationlib
 import ast
 import asyncio
@@ -1221,17 +1223,18 @@ class ActorRuntime:
                     )
                     call_params["prompt_cache_key"] = ctx.params["prompt_cache_key"]
                     sent_context = _replayable_dynamic_context(ctx.messages)
-                    ctx.response = await llm_client.acall(
+                    reply = await llm_client.acall(
                         ctx.messages,
                         output_model=om,
                         **call_params,
                     )
                     response_from_client = True
-                    ctx.response.dynamic_context = sent_context
-                    ctx.response.replay_dynamic_context = bool(sent_context)
-                    ctx.response.context_update = (
+                    reply.dynamic_context = sent_context
+                    reply.replay_dynamic_context = bool(sent_context)
+                    reply.context_update = (
                         context_update if sent_context == expected_context else None
                     )
+                    ctx.response = reply
                     return ctx
 
                 _emit_llm_start()
@@ -1819,8 +1822,11 @@ class ActorRuntime:
 
                 if wrap_in_function:
                     exec_globals["__repl_captured_locals__"] = {}
-                    # Compile here so host annotation evaluation keeps its future flags.
-                    exec(compile(cell.execution_source(), cell_filename, "exec"), exec_globals)
+                    # Host cells use Python defaults, independent of this module's future flags.
+                    exec(
+                        compile(cell.execution_source(), cell_filename, "exec", dont_inherit=True),
+                        exec_globals,
+                    )
                     # Execute with async safety (blocks Future.result() etc from event loop)
                     from aster.runtime.async_safety import agent_async_safety_context
 
@@ -1852,7 +1858,10 @@ class ActorRuntime:
 
                     # Execute function definitions
                     if cell.helper_ast is not None:
-                        exec(compile(cell.helper_ast, cell_filename, "exec"), exec_globals)
+                        exec(
+                            compile(cell.helper_ast, cell_filename, "exec", dont_inherit=True),
+                            exec_globals,
+                        )
 
                     # Execute other statements
                     if other_stmts:
@@ -1869,7 +1878,10 @@ class ActorRuntime:
                                 wrapper.splitlines(keepends=True),
                                 cell_filename,
                             )
-                            exec(compile(wrapper, cell_filename, "exec"), exec_globals)
+                            exec(
+                                compile(wrapper, cell_filename, "exec", dont_inherit=True),
+                                exec_globals,
+                            )
                             # Execute with async safety (blocks Future.result() etc)
                             from aster.runtime.async_safety import (
                                 agent_async_safety_context,
@@ -1894,7 +1906,10 @@ class ActorRuntime:
                             )
 
                             with agent_async_safety_context():
-                                exec(compile(other_tree, cell_filename, "exec"), exec_globals)
+                                exec(
+                                    compile(other_tree, cell_filename, "exec", dont_inherit=True),
+                                    exec_globals,
+                                )
 
                 # Helpers stay as REPL locals (captured via __repl_captured_locals__).
                 # The names list is kept in ExecutionResult.defined_methods for feedback only.

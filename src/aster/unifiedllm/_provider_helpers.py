@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Provider call execution, stream collection, usage extraction, and response parsing helpers."""
 
+from __future__ import annotations
+
 import asyncio
 import copy
 import inspect

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Durable checkpoints preserve event versions as well as their active order."""
 
+import math
 import sqlite3
 from contextlib import closing
 
@@ -98,6 +99,23 @@ def test_missing_checkpoint_and_nonempty_target_leave_target_intact(tmp_path):
         with pytest.raises(ValueError, match="empty"):
             source.fork_checkpoint("available", target, retain=[])
         assert target.event_backend.get(existing).content == "keep me"
+
+
+def test_nonfinite_values_survive_current_state_and_checkpoint(tmp_path):
+    with (
+        SQLiteStorageManager(tmp_path / "source.db") as source,
+        SQLiteStorageManager(tmp_path / "branch.db") as branch,
+    ):
+        agent = CheckpointAgent(storage=source)
+        agent.scores = [math.nan, math.inf, -math.inf, None]
+        source.save_current_snapshot(agent)
+        source.save_checkpoint("before", agent)
+        source.fork_checkpoint("before", branch, retain=[])
+        for store in (source, branch):
+            restored = CheckpointAgent(storage=store)
+            assert store.restore_current_snapshot(restored)
+            assert math.isnan(restored.scores[0])
+            assert restored.scores[1:] == [math.inf, -math.inf, None]
 
 
 def test_current_snapshot_is_distinct_from_preturn_checkpoints(tmp_path):

@@ -223,7 +223,7 @@ def _post_json(
 
         # A remote viewer rejects unauthenticated writes with 403.
         headers = apply_viewer_auth({"Content-Type": "application/json"})
-        if session_id:
+        if session_id and session_id.isascii():
             # The receiver's /v1/journal/blocks route uses this header to
             # key blocks per session.  /v1/journal/calls reads session_id
             # off the body, but it's harmless to pass on both routes.
@@ -507,6 +507,10 @@ class MessageJournalCallback(CustomLogger):
                 ]
             if not new_entries:
                 continue
+            # Non-ASCII session names must travel in JSON instead of the HTTP header.
+            if not session_id.isascii():
+                for entry in new_entries:
+                    entry["session_id"] = session_id
 
             def _on_success(
                 d: _Destination = dest,

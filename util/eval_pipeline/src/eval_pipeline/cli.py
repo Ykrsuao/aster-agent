@@ -18,6 +18,8 @@ import threading
 import time
 from pathlib import Path
 
+from ._utils import validate_run_options
+
 # Valid strategy names for CLI/config
 VALID_STRATEGIES = [
     "pure_python",
@@ -181,8 +183,8 @@ Examples:
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=1,
-        help="Tasks per subprocess when using --engine subprocess (default: 1)",
+        default=None,
+        help="Maximum tasks per subprocess (default: unlimited, or 1 with --memory-limit)",
     )
     parser.add_argument(
         "--memory-limit",
@@ -269,7 +271,14 @@ Examples:
         action="store_true",
         help="Also save HTTP responses (larger files)",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    try:
+        validate_run_options(
+            parallel=args.parallel, runs=args.runs, batch_size=args.batch_size, limit=args.limit
+        )
+    except ValueError as error:
+        parser.error(str(error).replace("batch_size", "--batch-size"))
+    return args
 
 
 def _load_class_from_file(file_path: str, class_name: str | None) -> tuple[type | None, str | None]:
@@ -651,7 +660,7 @@ async def main_async():
             print(f"Timeout: {args.timeout}s per sample")
         if args.engine != "asyncio":
             engine_info = f"Engine: {args.engine}"
-            if args.batch_size > 1:
+            if args.batch_size is not None and not args.memory_limit:
                 engine_info += f" (batch_size={args.batch_size})"
             print(engine_info)
         if args.memory_limit:

@@ -708,6 +708,14 @@ jobs:
           # reachable from the checked-out PR merge commit instead.
           ./gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="HEAD" .
 
+  tui-msrv:
+    name: Windows terminal on Rust 1.89
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - run: cargo check --locked --manifest-path packages/aster-tui/Cargo.toml
+
   # Verify installed wheels on native Windows, without a platform override or VM.
   windows-core-smoke:
     runs-on: windows-latest

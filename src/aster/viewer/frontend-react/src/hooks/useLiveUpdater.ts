@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback } from "react";
 
 const POLL_INTERVAL_MS = 5000;
 
@@ -38,10 +38,10 @@ export function useLiveUpdater(hasRunning: boolean, onRefresh: () => void) {
       }
     };
 
-    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       stop();
-      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [hasRunning, start, stop]);
 }

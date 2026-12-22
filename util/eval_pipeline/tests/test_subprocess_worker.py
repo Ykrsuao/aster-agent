@@ -221,11 +221,14 @@ class TestSubprocessWorker:
         assert result["passed"] is False
         assert result["error"] is not None
 
-    def test_result_is_valid_pydantic(self, tmp_path):
+    @pytest.mark.parametrize(
+        "model,expected", [("dummy", "dummy"), ("azure/gpt-4", "azure%2Fgpt-4")]
+    )
+    def test_result_is_valid_pydantic(self, tmp_path, model, expected):
         """Worker output can be parsed as EvalTestResult."""
         from eval_pipeline.eval_types import EvalTestResult
 
-        task_input = _build_task_input(trace_dir=str(tmp_path))
+        task_input = _build_task_input(trace_dir=str(tmp_path), model=model)
         proc = subprocess.run(
             [sys.executable, "-m", "eval_pipeline.subprocess_worker"],
             input=json.dumps(task_input).encode(),
@@ -234,8 +237,33 @@ class TestSubprocessWorker:
         )
         assert proc.returncode == 0
         result = EvalTestResult.model_validate_json(proc.stdout)
-        assert result.test_id == "test_001_dummy_run1"
+        assert result.test_id == f"test_001_{expected}_run1"
         assert result.passed is True
+
+
+@pytest.mark.asyncio
+async def test_worker_returns_failed_result_on_trace_sync_error(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from aster import tracing
+    from eval_pipeline import subprocess_worker
+    from eval_pipeline.eval_types import SubprocessTaskInput
+
+    monkeypatch.setattr(tracing, "enable_tracing", Mock())
+    monkeypatch.setattr(tracing, "shutdown_traces", Mock())
+    monkeypatch.setattr(
+        subprocess_worker, "sync_trace_backend", Mock(side_effect=RuntimeError("trace sync error"))
+    )
+    score = Mock()
+    monkeypatch.setattr(subprocess_worker, "score_task", score)
+    task = _build_task_input(
+        trace_dir=str(tmp_path), use_otlp=True, write_trace_file=False, model="azure/gpt-4"
+    )
+    result = await subprocess_worker.run_task(SubprocessTaskInput.model_validate(task))
+    assert result.test_id == "test_001_azure%2Fgpt-4_run1"
+    assert result.passed is False
+    assert result.error == "trace sync error"
+    score.assert_not_called()
 
 
 class TestPersistentWorker:
@@ -397,6 +425,42 @@ class TestPersistentWorker:
 class TestSubprocessEngine:
     """Test the SubprocessEngine orchestration."""
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("batch_size", "groups"), [(None, [0] * 5), (2, [0, 0, 1, 1, 2])])
+    async def test_subprocess_batch_size(self, tmp_path, batch_size, groups):
+        from unittest.mock import MagicMock
+
+        from eval_pipeline.models import Task
+        from eval_pipeline.pipeline import PipelineConfig, Sample, run_evaluation
+
+        agent = tmp_path / "worker_agent.py"
+        agent.write_text(
+            "import os\n"
+            "class WorkerAgent:\n"
+            "    def __init__(self, llm): pass\n"
+            "    async def identify(self): return os.getpid()\n",
+            encoding="utf-8",
+        )
+        samples = [
+            Sample(
+                task=Task(id=str(i), input=((), {}), expected=None),
+                method="identify",
+                agent_class="WorkerAgent",
+                agent_file=str(agent),
+                agent_factory=lambda: None,
+                scorers=[],
+                sample_id=str(i),
+            )
+            for i in range(len(groups))
+        ]
+        config = PipelineConfig(trace_dir=tmp_path, engine_type="subprocess", batch_size=batch_size)
+        results = await run_evaluation(samples, config, MagicMock(), max_concurrent=1)
+        assert all(result.error is None for result in results)
+        pids = [result.output for result in results]
+        workers = list(dict.fromkeys(pids))
+        assert [workers.index(pid) for pid in pids] == groups
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("replacement_fails", [False, True])
     async def test_worker_crash_preserves_other_tasks(
         self, tmp_path, monkeypatch, replacement_fails
@@ -434,6 +498,7 @@ class TestSubprocessEngine:
             pool.shutdown()
         assert all(worker.returncode is not None for worker in pool._workers)
 
+    @pytest.mark.asyncio
     async def test_one_shot_result_survives_failed_replacement(self, tmp_path, monkeypatch):
         from eval_pipeline.concurrency import _WorkerPool
 
@@ -477,6 +542,7 @@ class TestSubprocessEngine:
         assert started[0].returncode is not None
         assert started[0].stdin.closed and started[0].stdout.closed
 
+    @pytest.mark.asyncio
     async def test_failed_replacement_does_not_strand_queued_tasks(self, monkeypatch):
         from eval_pipeline.concurrency import _WorkerPool
 

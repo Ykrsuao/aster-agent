@@ -86,7 +86,7 @@ export interface TraceEvent {
   _tree_rank?: number;
 }
 
-export type ViewState = 'collapsed' | 'concise' | 'expanded';
+export type ViewState = "collapsed" | "concise" | "expanded";
 
 // Eval types
 

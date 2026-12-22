@@ -14,6 +14,8 @@ The return type annotation is used to validate the output. Supports Pydantic mod
 basic types (str, int, bool, dict, list), Optional[T], and nested models.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import types
@@ -873,28 +875,18 @@ class PredictStrategy(GenerationStrategy):
                 return validated_root
             return validated_root.root
 
-        # Regular model validation
         validated = response_model(**response_data)
-
-        # If we used a public-only subset (hidden fields stripped for LLM), rebuild original type
-        original_cls = getattr(response_model, "_agentdoc_original_model", None)
-        if original_cls is not None:
-            return original_cls(**validated.model_dump())
-
-        # If original return type is already a Pydantic model, return as-is
+        # Unwrap scalar and optional results before restoring public-only subsets.
         if isinstance(original_return_type, type) and issubclass(original_return_type, BaseModel):
-            return validated
-
-        # Otherwise, unwrap the "value" field from wrapper model
-        if hasattr(validated, "value"):
-            value = getattr(validated, "value", None)
-            original_cls = getattr(type(value), "_agentdoc_original_model", None)
-            if original_cls is not None and isinstance(value, BaseModel):
-                return original_cls(**value.model_dump())
-            return value
-
-        # Fallback: return the model as-is (shouldn't happen)
-        return validated
+            value = validated
+        else:
+            value = getattr(validated, "value", validated)
+        original_cls = getattr(type(value), "_agentdoc_original_model", None)
+        if original_cls is not None and isinstance(value, BaseModel):
+            return original_cls.model_validate(
+                value.model_dump(by_alias=False), by_name=True, by_alias=False
+            )
+        return value
 
     async def _format_validation_error(
         self, error: Exception, return_type: Any, runtime: RuntimeServices

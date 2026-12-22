@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
@@ -21,6 +22,27 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from aster.tracing._otlp_serialize import build_resource_spans
 
 log = logging.getLogger(__name__)
+
+
+def _post_with_backoff(request: urllib.request.Request) -> int:
+    # Only an explicit queue rejection guarantees replay won't duplicate spans.
+    delays = iter((0.05, 0.15, 0.45))
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            with error:
+                delay = next(delays, None)
+                if delay is None or error.code != 503:
+                    raise
+                try:
+                    rejection = json.loads(error.read(1024))
+                except ValueError:
+                    raise error from None
+                if rejection != {"error": "ingest queue is full"}:
+                    raise
+            time.sleep(delay)
 
 
 class OtlpJsonHttpExporter(SpanExporter):
@@ -113,11 +135,11 @@ class OtlpJsonHttpExporter(SpanExporter):
                 headers=apply_viewer_auth({"Content-Type": "application/json"}),
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                if resp.status < 300:
-                    return SpanExportResult.SUCCESS
-                self._record_failure(len(spans), f"HTTP {resp.status}")
-                return SpanExportResult.FAILURE
+            status = _post_with_backoff(req)
+            if 200 <= status < 300:
+                return SpanExportResult.SUCCESS
+            self._record_failure(len(spans), f"HTTP {status}")
+            return SpanExportResult.FAILURE
         except urllib.error.HTTPError as e:
             self._record_failure(
                 len(spans),

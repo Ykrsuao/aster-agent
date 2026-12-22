@@ -6,7 +6,7 @@ import json
 from typing import Annotated
 
 import pytest
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, Field, RootModel
 
 from aster import Agent, hidden, strategy
 from aster.strategies import CodeActStrategy, PredictStrategy
@@ -15,6 +15,26 @@ from aster.unifiedllm import FakeLLMClient, LLMResponse
 
 class Counts(RootModel[dict[str, int]]):
     pass
+
+
+class AliasedMatch(BaseModel):
+    item_count: int = Field(alias="itemCount")
+    secret: Annotated[str, hidden] = "private-default"
+
+
+@pytest.mark.parametrize("optional", [False, True])
+async def test_predict_rebuilds_public_fields_with_aliases(optional):
+    response = {"itemCount": 2}
+    data = {"value": response} if optional else response
+    llm = FakeLLMClient([LLMResponse(content=json.dumps(data))])
+
+    class Extractor(Agent, llm=llm):
+        @strategy(PredictStrategy())
+        async def extract(self) -> AliasedMatch | None if optional else AliasedMatch:
+            """Count matching items."""
+            ...
+
+    assert await Extractor().extract() == AliasedMatch(itemCount=2)
 
 
 class Match(BaseModel):

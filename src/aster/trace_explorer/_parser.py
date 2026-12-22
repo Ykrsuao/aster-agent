@@ -247,7 +247,28 @@ def _otlp_attrs_to_dict(attrs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _normalize_otlp_span(span: dict[str, Any]) -> dict[str, Any]:
-    """Convert an OTLP span to internal flat-attribute format."""
+    """Normalize OTLP spans and preserve already flattened historical records."""
+    if "span_id" in span:
+        start = int(span.get("start_time") or 0)
+        end = int(span.get("end_time") or 0)
+        duration = span.get("duration_ns")
+        if duration is None:
+            duration = end - start if start and end else 0
+        return {
+            "trace_id": "",
+            "parent_span_id": None,
+            "name": "",
+            "kind": None,
+            "events": [],
+            "status": {"status_code": "OK"},
+            "resource": {},
+            **span,
+            "attributes": span.get("attributes") or {},
+            "start_time": start,
+            "end_time": end,
+            "duration_ns": int(duration),
+        }
+
     status = span.get("status", {})
     code = status.get("code", 0)
     # Map OTLP status: 0 (UNSET) and 1 (OK) both map to "OK" for compat
@@ -280,39 +301,73 @@ def _normalize_otlp_span(span: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_spans(trace_path: str | Path) -> list[dict[str, Any]]:
-    """Load all spans from a .jsonl file and normalize to internal format.
+    """Load all spans from a .jsonl or portable .aster.jsonl journal file.
 
-    Handles two formats:
+    Handles three formats:
     - OTLP TracesData envelope: ``{"resourceSpans": [...]}`` (one per line)
+    - Portable ASTER message journal: ``{"asterJournal": {...}}`` interleaved
+      with stripped OTLP ``{"resourceSpans": [...]}`` lines (reconstructed in memory)
     - Flat span objects: ``{"span_id": ..., "name": ..., ...}`` (one per line)
 
     Parse errors are logged to stderr but don't stop loading.
     """
-    spans = []
+    raw_otlp_spans: list[dict[str, Any]] = []
+    flat_spans: list[dict[str, Any]] = []
+    journal_blocks: dict[str, str] = {}
+    journal_calls: dict[str, dict[str, Any]] = {}
     parse_errors = 0
-    with open(trace_path) as f:
+
+    with open(trace_path, encoding="utf-8") as f:
         for line_num, line in enumerate(f, 1):
             line = line.strip()
-            if line:
-                try:
-                    raw = json.loads(line)
-                    if "resourceSpans" in raw:
-                        # OTLP TracesData envelope — unwrap to individual spans
-                        for rs in raw.get("resourceSpans", []):
-                            resource = rs.get("resource", {})
-                            for ss in rs.get("scopeSpans", []):
-                                for span in ss.get("spans", []):
-                                    span["_resource"] = resource
-                                    spans.append(_normalize_otlp_span(span))
-                    else:
-                        # Legacy flat span format
-                        spans.append(_normalize_otlp_span(raw))
-                except json.JSONDecodeError as e:
-                    parse_errors += 1
-                    if not _quiet_mode.get() and parse_errors <= 3:  # Limit noise
-                        print(f"Warning: Parse error at line {line_num}: {e}", file=sys.stderr)
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+                if not isinstance(raw, dict):
+                    continue
+                if "asterJournal" in raw:
+                    envelope = raw["asterJournal"]
+                    if isinstance(envelope, dict):
+                        rec_type = envelope.get("type")
+                        if rec_type == "blocks":
+                            for blk in envelope.get("blocks") or []:
+                                if isinstance(blk, dict) and "hash" in blk and "content" in blk:
+                                    journal_blocks[blk["hash"]] = blk["content"]
+                        elif rec_type == "call":
+                            call = envelope.get("call")
+                            if isinstance(call, dict) and call.get("span_id"):
+                                journal_calls[call["span_id"]] = call
+                elif "resourceSpans" in raw:
+                    # OTLP TracesData envelope — unwrap to individual spans
+                    for rs in raw.get("resourceSpans", []):
+                        resource = rs.get("resource", {})
+                        for ss in rs.get("scopeSpans", []):
+                            for span in ss.get("spans", []):
+                                span["_resource"] = resource
+                                raw_otlp_spans.append(span)
+                elif "span_id" in raw or "spanId" in raw:
+                    flat_spans.append(_normalize_otlp_span(raw))
+            except json.JSONDecodeError as e:
+                parse_errors += 1
+                if not _quiet_mode.get() and parse_errors <= 3:  # Limit noise
+                    print(f"Warning: Parse error at line {line_num}: {e}", file=sys.stderr)
+
     if not _quiet_mode.get() and parse_errors > 3:
         print(f"Warning: {parse_errors} total JSON parse errors in trace file", file=sys.stderr)
+
+    if journal_calls and raw_otlp_spans:
+        from aster.viewer.otlp_store import _augment_span_attrs
+
+        for span in raw_otlp_spans:
+            call = journal_calls.get(span.get("spanId", ""))
+            if call is not None:
+                span["attributes"] = _augment_span_attrs(
+                    span.get("attributes", []), call, journal_blocks
+                )
+
+    spans = [_normalize_otlp_span(span) for span in raw_otlp_spans]
+    spans.extend(flat_spans)
     return spans
 
 
@@ -996,7 +1051,10 @@ def _populate_session_turns_from_generation(
         span_name = span["name"]
         span_attrs = span.get("attributes", {})
 
-        if span_name == "acompletion":
+        if (
+            span_name in ("acompletion", "aresponses")
+            or span_attrs.get("openinference.span.kind") == "LLM"
+        ):
             parent_id = span.get("parent_span_id")
             visited_parents: set[str] = set()
             while parent_id and parent_id not in visited_parents:

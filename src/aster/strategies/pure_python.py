@@ -15,6 +15,8 @@ Strategy Variants:
 - TaskMessagePurePythonStrategy: All instructions in task message (condensed after success)
 """
 
+from __future__ import annotations
+
 import annotationlib
 import ast
 import inspect

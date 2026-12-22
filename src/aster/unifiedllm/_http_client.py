@@ -79,6 +79,14 @@ warnings.filterwarnings(
     message="coroutine 'Logging.async_success_handler' was never awaited",
     category=RuntimeWarning,
 )
+# LiteLLM's Responses API bridge occasionally attaches a plain dict where
+# OpenAI's Pydantic schema expects ResponseAPIUsage, emitting noisy warnings
+# on every Responses API turn.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Pydantic serializer warnings:\s+PydanticSerializationUnexpectedValue\(Expected `ResponseAPIUsage`",
+    category=UserWarning,
+)
 
 
 # ============================================================================

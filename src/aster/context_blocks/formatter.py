@@ -19,6 +19,8 @@ This split keeps the "format" axis (XML / Markdown / Plain) orthogonal to the
 message-shape axis. Neither knows about the other.
 """
 
+from __future__ import annotations
+
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable

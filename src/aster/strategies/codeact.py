@@ -16,6 +16,8 @@ until ready to return a structured result matching the method's return type.
 Reference: "Executable Code Actions Elicit Better LLM Agents" (Wang et al.)
 """
 
+from __future__ import annotations
+
 import ast
 import asyncio
 import inspect

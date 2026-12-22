@@ -311,7 +311,7 @@ fn read_stream<'py>(
     Ok(PyBytes::new(py, &data))
 }
 
-#[pyclass]
+#[pyclass(module = "aster_mxc._aster_mxc")]
 struct MxcProcess {
     pid: u32,
     warnings: Vec<String>,

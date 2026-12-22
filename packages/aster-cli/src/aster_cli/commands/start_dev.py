@@ -61,11 +61,10 @@ def _find_pid_on_port(port: int) -> str | None:
     return None
 
 
-@click.command()
+@click.command(context_settings={"help_option_names": ["-h", "--help"]})
 @click.option("--port", "-p", type=int, default=5001, help="Port number (default: 5001).")
 @click.option(
     "--host",
-    "-h",
     default="127.0.0.1",
     help="Host to bind to (default: 127.0.0.1). Use 0.0.0.0 to accept other machines; "
     "they must present ASTER_VIEWER_AUTH_TOKEN.",

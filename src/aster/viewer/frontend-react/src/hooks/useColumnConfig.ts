@@ -1,5 +1,5 @@
-import { useState, useMemo, useCallback } from 'react';
-import type { DataColumn } from '@/components/DataTable';
+import { useState, useMemo, useCallback } from "react";
+import type { DataColumn } from "@/components/DataTable";
 
 interface StoredConfig {
   hidden: string[];
@@ -17,7 +17,7 @@ export interface ColumnConfig<T> {
   configEntries: ColumnConfigEntry[];
   hiddenCount: number;
   toggleColumn: (key: string) => void;
-  moveColumn: (key: string, direction: 'up' | 'down') => void;
+  moveColumn: (key: string, direction: "up" | "down") => void;
   reorderColumn: (fromKey: string, toKey: string) => void;
   resetConfig: () => void;
 }
@@ -147,18 +147,20 @@ export function useColumnConfig<T>(
   );
 
   const moveColumn = useCallback(
-    (key: string, direction: 'up' | 'down') => {
+    (key: string, direction: "up" | "down") => {
       save((prev) => {
         const currentOrder =
           prev.order.length > 0
             ? prev.order.filter((k) => configurableKeys.includes(k))
             : [...configurableKeys];
-        const missing = configurableKeys.filter((k) => !currentOrder.includes(k));
+        const missing = configurableKeys.filter(
+          (k) => !currentOrder.includes(k),
+        );
         const order = [...currentOrder, ...missing];
 
         const idx = order.indexOf(key);
         if (idx < 0) return prev;
-        const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+        const swapIdx = direction === "up" ? idx - 1 : idx + 1;
         if (swapIdx < 0 || swapIdx >= order.length) return prev;
 
         [order[idx], order[swapIdx]] = [order[swapIdx], order[idx]];
@@ -176,7 +178,9 @@ export function useColumnConfig<T>(
           prev.order.length > 0
             ? prev.order.filter((k) => configurableKeys.includes(k))
             : [...configurableKeys];
-        const missing = configurableKeys.filter((k) => !currentOrder.includes(k));
+        const missing = configurableKeys.filter(
+          (k) => !currentOrder.includes(k),
+        );
         const order = [...currentOrder, ...missing];
 
         const fromIdx = order.indexOf(fromKey);
@@ -200,5 +204,13 @@ export function useColumnConfig<T>(
     setRevision((r) => r + 1);
   }, [storageKey]);
 
-  return { visibleColumns, configEntries, hiddenCount, toggleColumn, moveColumn, reorderColumn, resetConfig };
+  return {
+    visibleColumns,
+    configEntries,
+    hiddenCount,
+    toggleColumn,
+    moveColumn,
+    reorderColumn,
+    resetConfig,
+  };
 }

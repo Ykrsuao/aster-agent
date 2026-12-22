@@ -230,8 +230,6 @@ the callback result—it is not passed to `@strategy`. See
 
 `max_iterations` is a safety net, not the main tuning dial — decompose the task instead of raising the cap. For prefill control, truncation tuning, code restrictions, and the full config surface, see `aster-codeact-advanced`.
 
-**Reserved parameter:** naming an agentic method parameter `reasoning` raises `ValueError` at class creation (chain-of-thought is provided via the injected `reasoning()` builtin instead).
-
 **Prefill:** code between the docstring and the `...` runs first and is shown to the LLM as a starting point. The LLM sees the executed code and its output:
 
 ```python

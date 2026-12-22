@@ -33,7 +33,7 @@ import inspect
 import logging
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from aster.errors.storage import DeserializationError, SerializationError
 from aster.storage.markers import is_nosnapshot_value, is_snapshotable_class
@@ -395,7 +395,11 @@ def _serialize(value: Any, state: _SerializeState, depth: int) -> Any:
             allowlist.add(fqn)
             fields = vars(value)
             lenient = getattr(type(value), "__snapshot_lenient_dict__", None)
-            if not state.strict and isinstance(fields.get(lenient), dict):
+            if (
+                not state.strict
+                and isinstance(lenient, str)
+                and isinstance(fields.get(lenient), dict)
+            ):
                 fields = dict(fields)
                 lenient_dict = fields.pop(lenient)
                 data = _serialize_fields(fields.items(), state, depth, {})
@@ -688,6 +692,8 @@ def _validate_model_snapshot(cls: type[BaseModel], data: dict[str, Any]) -> Base
         # An application-supplied validation entry point retains its existing
         # input contract, just like an explicit __restore_snapshot__ hook.
         return cls.model_validate(data)
+    if issubclass(cls, RootModel):
+        return cls.model_validate(data["root"], by_name=True, by_alias=False)
     return cls.model_validate(data, by_name=True, by_alias=False)
 
 

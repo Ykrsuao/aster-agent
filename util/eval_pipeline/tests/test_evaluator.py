@@ -348,6 +348,66 @@ class TestEvaluatorRunTaskIds:
         evaluator._model_metadata = {"m": {"id": "m", "model_name": "test/model"}}
         return evaluator
 
+    @pytest.mark.parametrize(
+        "option", [{"parallel": 0}, {"limit": -1}, {"runs": 0}, {"batch_size": 0}]
+    )
+    @pytest.mark.asyncio
+    async def test_invalid_options_before_backend_start(self, tmp_path, monkeypatch, option):
+        evaluator = self._make_evaluator(tmp_path)
+        monkeypatch.setattr(
+            evaluator, "_start_tracing", lambda *args: pytest.fail("unexpected backend")
+        )
+        with pytest.raises(ValueError, match=next(iter(option))):
+            await evaluator.run(**option)
+        assert not list(tmp_path.iterdir())
+
+    @pytest.mark.parametrize("option", ["--parallel", "--runs", "--batch-size", "--limit"])
+    def test_invalid_cli_options(self, monkeypatch, option):
+        from eval_pipeline.cli import parse_args
+
+        value = "-1" if option == "--limit" else "0"
+        monkeypatch.setattr("sys.argv", ["eval_pipeline", "--config", "test.yaml", option, value])
+        with pytest.raises(SystemExit) as error:
+            parse_args()
+        assert error.value.code == 2
+
+    @pytest.mark.asyncio
+    async def test_zero_limit_runs_no_tasks(self, tmp_path):
+        evaluator = self._make_evaluator(tmp_path)
+        evaluator.add_test(
+            name="one",
+            agent_class=MockAgent,
+            method="classify",
+            data=[{"kwargs": {"text": "test"}, "expected": "negative"}],
+            scorers=[MockScorer()],
+        )
+        assert (await evaluator.run(limit=0)).total == 0
+
+    @pytest.mark.asyncio
+    async def test_same_model_name_from_distinct_providers(self, tmp_path):
+        from eval_pipeline.eval_parser import EvalFileParser
+
+        class ProviderAgent(MockAgent):
+            async def classify(self, text):
+                return self.llm
+
+        models = {"openai/gpt-4": "A", "azure/gpt-4": "B", "Azure/gpt-4": "C"}
+        evaluator = Evaluator(models=models, output_dir=tmp_path, name="providers")
+        evaluator.add_test(
+            name="one",
+            agent_class=ProviderAgent,
+            method="classify",
+            data=[{"kwargs": {"text": "test"}, "expected": "B"}],
+            scorers=[MockScorer()],
+        )
+        results = await evaluator.run(parallel=2)
+        assert results.passed == 1
+        _, saved, _, _ = EvalFileParser().parse_file(results.output_file)
+        for rows in (results.results, saved):
+            assert {row.model: row.output for row in rows} == models
+            assert len({row.test_id for row in rows}) == len(models)
+            assert len({row.trace_file.casefold() for row in rows}) == len(models)
+
     @pytest.mark.asyncio
     async def test_task_ids_filters_tasks(self, tmp_path):
         """task_ids runs only the specified subset of tasks."""

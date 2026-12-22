@@ -10,7 +10,7 @@ from PyPI without compiling Rust.
 
 ## Build and check locally
 
-Start in the repository root with Python 3.15, uv, Rust 1.88+, and the native
+Start in the repository root with Python 3.15, uv, Rust 1.89+, and the native
 compiler toolchain. Source installation uses the local workspace packages.
 
 ```powershell

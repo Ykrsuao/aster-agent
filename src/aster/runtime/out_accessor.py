@@ -18,6 +18,8 @@ Example in LLM-generated code:
     # Out[2]: 45000
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Any
 
 from aster.agentdoc import truncating_pformat

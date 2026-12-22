@@ -18,6 +18,8 @@ Usage:
         ...  # Cannot use 'with' statement in ellipsis body
 """
 
+from __future__ import annotations
+
 import contextvars
 from typing import TYPE_CHECKING, Any
 

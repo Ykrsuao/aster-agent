@@ -28,6 +28,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Annotated, Any, cast
 
+from aster._forward_refs import _ForwardRefNS, _UnresolvedRef
+
 
 class _TypeHintCache:
     def __init__(self) -> None:
@@ -248,11 +250,12 @@ def _resolve_single_annotation(klass: type, name: str) -> Any:
         return raw
 
     mod = sys.modules.get(klass.__module__)
-    ns = vars(mod) if mod else {}
+    ns = _ForwardRefNS(vars(mod) if mod else {})
     try:
-        return eval(raw, ns)  # noqa: S307
+        value = eval(raw, ns)  # noqa: S307
     except NameError, AttributeError, TypeError, SyntaxError, ValueError:
         return None
+    return None if isinstance(value, _UnresolvedRef) else value
 
 
 def is_hidden_module_variable(module: types.ModuleType, name: str) -> bool:
@@ -265,7 +268,7 @@ def is_hidden_module_variable(module: types.ModuleType, name: str) -> bool:
     if ann is None:
         return False
     if isinstance(ann, str):
-        ns = vars(module).copy()
+        ns = _ForwardRefNS(vars(module))
         try:
             ann = eval(ann, ns)  # noqa: S307
         except NameError, AttributeError, TypeError, SyntaxError, ValueError:

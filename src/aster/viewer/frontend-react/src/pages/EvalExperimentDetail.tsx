@@ -123,60 +123,71 @@ export function EvalExperimentDetail() {
   }, [detail]);
 
   const hasActiveFilters =
-    filterKeyword !== "" ||
-    Object.values(metaFilters).some((v) => v !== "");
+    filterKeyword !== "" || Object.values(metaFilters).some((v) => v !== "");
 
   const handlePageChange = useCallback(
     (newPage: number) => {
-      setSearchParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.set("page", String(newPage));
-        return next;
-      }, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("page", String(newPage));
+          return next;
+        },
+        { replace: true },
+      );
     },
     [setSearchParams],
   );
 
   const handleSort = useCallback(
     (key: string | null, dir: SortDir) => {
-      setSearchParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.set("page", "1");
-        if (key) {
-          next.set("sort", key);
-          next.set("dir", dir);
-        } else {
-          next.delete("sort");
-          next.delete("dir");
-        }
-        return next;
-      }, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("page", "1");
+          if (key) {
+            next.set("sort", key);
+            next.set("dir", dir);
+          } else {
+            next.delete("sort");
+            next.delete("dir");
+          }
+          return next;
+        },
+        { replace: true },
+      );
     },
     [setSearchParams],
   );
 
   const setFilterKeyword = useCallback(
     (val: string) => {
-      setSearchParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.set("page", "1");
-        if (val) next.set("q", val);
-        else next.delete("q");
-        return next;
-      }, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("page", "1");
+          if (val) next.set("q", val);
+          else next.delete("q");
+          return next;
+        },
+        { replace: true },
+      );
     },
     [setSearchParams],
   );
 
   const setMetaFilter = useCallback(
     (key: string, val: string) => {
-      setSearchParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.set("page", "1");
-        if (val) next.set(key, val);
-        else next.delete(key);
-        return next;
-      }, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("page", "1");
+          if (val) next.set(key, val);
+          else next.delete(key);
+          return next;
+        },
+        { replace: true },
+      );
     },
     [setSearchParams],
   );
@@ -273,7 +284,8 @@ export function EvalExperimentDetail() {
     ];
 
     for (const col of columns) {
-      const isNumeric = col.values.length > 0 && col.values.every((v) => !isNaN(Number(v)));
+      const isNumeric =
+        col.values.length > 0 && col.values.every((v) => !isNaN(Number(v)));
       const filterable = col.values.length <= 30;
       const allLabel = FILTER_LABELS[col.key] ?? `All ${columnLabel(col.key)}`;
 
@@ -327,7 +339,8 @@ export function EvalExperimentDetail() {
       {
         key: "duration_ms",
         label: "Duration",
-        className: "w-24 text-right font-mono text-xs text-gray-400 tabular-nums",
+        className:
+          "w-24 text-right font-mono text-xs text-gray-400 tabular-nums",
         render: (t) =>
           typeof t.duration_ms === "number" && Number.isFinite(t.duration_ms)
             ? formatDurationMs(t.duration_ms)
@@ -336,7 +349,8 @@ export function EvalExperimentDetail() {
       {
         key: "span_count",
         label: "Spans",
-        className: "w-20 text-right font-mono text-xs text-gray-400 tabular-nums",
+        className:
+          "w-20 text-right font-mono text-xs text-gray-400 tabular-nums",
         render: (t) =>
           typeof t.span_count === "number" && Number.isFinite(t.span_count)
             ? Math.round(t.span_count).toLocaleString()
@@ -628,7 +642,9 @@ function TierBreakdown({
             const rate = Math.round((d.passed / d.total) * 100);
             return (
               <span key={tier}>
-                <span className={TIER_COLORS[tier] || "text-gray-400"}>{rate}%</span>
+                <span className={TIER_COLORS[tier] || "text-gray-400"}>
+                  {rate}%
+                </span>
                 <span className="text-gray-600 ml-1">{tier}</span>
               </span>
             );
@@ -642,13 +658,17 @@ function TierBreakdown({
           const hist = historicalAvgs[tier];
           return (
             <div key={tier}>
-              <div className={`text-2xl font-bold ${TIER_COLORS[tier] || "text-gray-400"}`}>
+              <div
+                className={`text-2xl font-bold ${TIER_COLORS[tier] || "text-gray-400"}`}
+              >
                 {rate}%
               </div>
               <div className="text-xs text-gray-500">
                 {tier} ({d.passed}/{d.total})
                 {hist != null && (
-                  <span className="text-gray-600 ml-1">{hist.toFixed(0)}% avg</span>
+                  <span className="text-gray-600 ml-1">
+                    {hist.toFixed(0)}% avg
+                  </span>
                 )}
               </div>
             </div>
@@ -659,10 +679,7 @@ function TierBreakdown({
   );
 }
 
-function renderCellValue(
-  test: TestResult,
-  col: ColumnInfo,
-): React.ReactNode {
+function renderCellValue(test: TestResult, col: ColumnInfo): React.ReactNode {
   const val = test[col.key];
   const str = val != null ? String(val) : "";
 
@@ -676,22 +693,30 @@ function renderCellValue(
           ? "bg-orange-900 text-orange-200"
           : "bg-red-900 text-red-200";
     return (
-      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${cls}`}>
+      <span
+        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${cls}`}
+      >
         {status.toUpperCase()}
       </span>
     );
   }
   if (col.key === "score" || col.key === "weighted_score") {
-    const score = col.key === "score"
-      ? (test.weighted_score ?? test.score ?? (test.passed ? 1 : 0))
-      : val;
+    const score =
+      col.key === "score"
+        ? (test.weighted_score ?? test.score ?? (test.passed ? 1 : 0))
+        : val;
     return score != null ? (
-      <span className="font-mono text-gray-300">{Number(score).toFixed(2)}</span>
+      <span className="font-mono text-gray-300">
+        {Number(score).toFixed(2)}
+      </span>
     ) : null;
   }
   if (col.key === "error") {
     return str ? (
-      <span className="text-red-400 truncate max-w-xs" title={str}>{str.slice(0, 40)}{str.length > 40 ? "..." : ""}</span>
+      <span className="text-red-400 truncate max-w-xs" title={str}>
+        {str.slice(0, 40)}
+        {str.length > 40 ? "..." : ""}
+      </span>
     ) : null;
   }
   if (col.key === "tier") {
@@ -704,7 +729,9 @@ function renderCellValue(
             ? "bg-orange-900 text-orange-200"
             : "bg-gray-800 text-gray-400";
     return str ? (
-      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${cls}`}>
+      <span
+        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${cls}`}
+      >
         {str}
       </span>
     ) : null;

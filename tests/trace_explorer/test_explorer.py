@@ -1050,6 +1050,32 @@ class TestNormalizeOtlpSpan:
 class TestLoadSpansOtlp:
     """Test that _load_spans normalizes OTLP format."""
 
+    def test_legacy_flat_span(self, tmp_path):
+        from aster.trace_explorer.explorer import _load_spans
+
+        path = tmp_path / "legacy.jsonl"
+        record = {
+            "span_id": "child",
+            "parent_span_id": "parent",
+            "trace_id": "trace",
+            "name": "agent.run",
+            "start_time": "123",
+            "end_time": "128",
+            "attributes": {"session.id": "demo"},
+            "status": {"status_code": "ERROR"},
+        }
+        path.write_text(json.dumps(record) + '\n{"annotations":[]}', encoding="utf-8")
+        [span] = _load_spans(path)
+        assert span == {
+            **record,
+            "start_time": 123,
+            "end_time": 128,
+            "duration_ns": 5,
+            "events": [],
+            "resource": {},
+            "kind": None,
+        }
+
     def test_loads_otlp_jsonl(self):
         """Full round-trip: OTLP JSONL → _load_spans → internal format."""
         otlp_spans = [

@@ -10,6 +10,8 @@ Use by setting _block_formatter on your agent:
         _block_formatter = PlainBlockFormatter()
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from aster.agentdoc import pformat

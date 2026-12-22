@@ -50,17 +50,17 @@ from aster_memory import MemoryConfig, MemoryManager, MemoryToolsMixin
 
 class MyAgent(MemoryToolsMixin, Agent, llm=my_llm):
     async def work(self, task: str) -> str:
-        # Do {task}; recall with self.recall(...) and save with self.remember(...).
+        """Complete the task. Recall with self.recall() and save with self.remember()."""
         ...
 
 agent = MyAgent()
-MemoryManager.install(agent, config=MemoryConfig(enabled=True))
+manager = MemoryManager.install(agent, config=MemoryConfig(enabled=True))
 
 # The agent now writes/reads its own memory; you can too:
 agent.remember("Deploy with `make ship`.", type="skill", importance="HIGH")
 hits = agent.recall("how do I deploy?")          # list[Memory]
-report = agent.reflect()                          # offline consolidation
-print(agent.memory_stats().summary())             # usage counters
+report = manager.reflect()                        # offline consolidation
+print(manager.memory_stats().summary())           # usage counters
 ```
 
 Default config needs **no external services**: a local SQLite file + a

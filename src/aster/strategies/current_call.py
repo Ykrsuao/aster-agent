@@ -5,6 +5,8 @@
 Captures all context needed by strategies to generate code for a method call.
 """
 
+from __future__ import annotations
+
 import annotationlib
 import inspect
 from collections.abc import Callable

@@ -280,6 +280,12 @@ def reload_registry(*paths: Path) -> dict[str, dict[str, Any]]:
         # Imported lazily so the unifiedllm package doesn't pull in
         # aster.llm_config / paths at module-load time.
         from aster.llm_config import llm_config_chain
+        from aster.secrets import load_secrets_into_env
+
+        try:
+            load_secrets_into_env()
+        except Exception:
+            logger.debug("Failed to load secrets.yaml during registry reload", exc_info=True)
 
         paths = tuple(llm_config_chain())
 

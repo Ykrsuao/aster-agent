@@ -72,7 +72,9 @@ function applyFilters(events: TraceEvent[], filter: FilterState): TraceEvent[] {
   // Call-tree order: DFS preorder, siblings by start time, so concurrent subtrees
   // stay contiguous at every depth. Degrades to a flat timestamp sort for traces
   // with no nesting. Eval-summary spans are floated to the top, as before.
-  result = [...result].sort((a, b) => (a._tree_rank ?? 0) - (b._tree_rank ?? 0));
+  result = [...result].sort(
+    (a, b) => (a._tree_rank ?? 0) - (b._tree_rank ?? 0),
+  );
   if (result.some((e) => e.type.startsWith("span.eval"))) {
     const evalEvents = result.filter((e) => e.type.startsWith("span.eval"));
     const rest = result.filter((e) => !e.type.startsWith("span.eval"));
@@ -207,12 +209,9 @@ export function TraceView({ sessionId, onBack }: TraceViewProps) {
     });
   }, []);
 
-  const handleEventClick = useCallback(
-    (index: number) => {
-      setSelectedIndex(index);
-    },
-    [],
-  );
+  const handleEventClick = useCallback((index: number) => {
+    setSelectedIndex(index);
+  }, []);
 
   const handleQuickFeedback = useCallback(
     async (spanId: string, label: "positive" | "negative") => {
@@ -249,16 +248,19 @@ export function TraceView({ sessionId, onBack }: TraceViewProps) {
     }
   }, [sidebarCollapsed, toggleSidebar]);
 
-  const handleSetAllViewState = useCallback((state: ViewState) => {
-    const count = filteredEvents.length;
-    setEventStates((prev) => {
-      const next = new Map(prev);
-      for (let i = 0; i < count; i++) {
-        next.set(i, state);
-      }
-      return next;
-    });
-  }, [filteredEvents]);
+  const handleSetAllViewState = useCallback(
+    (state: ViewState) => {
+      const count = filteredEvents.length;
+      setEventStates((prev) => {
+        const next = new Map(prev);
+        for (let i = 0; i < count; i++) {
+          next.set(i, state);
+        }
+        return next;
+      });
+    },
+    [filteredEvents],
+  );
 
   useKeyboardNav({
     getItemCount: () => filteredEvents.length,

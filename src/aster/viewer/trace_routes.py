@@ -5,6 +5,8 @@
 Uses otlp_store for trace storage/retrieval (OTLP JSON in SQLite).
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os
@@ -14,6 +16,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     import litellm
@@ -423,10 +426,16 @@ def export_trace(session_id: str):
         .replace("\r", "")
         .replace("\n", "")
     )
+    filename = f"{safe_name}.jsonl"
+    disposition = f'attachment; filename="{filename}"'
+    if not filename.isascii():
+        disposition = (
+            f"attachment; filename=\"trace.jsonl\"; filename*=UTF-8''{quote(filename, safe='')}"
+        )
     return StreamingResponse(
         generate(),
         media_type="application/x-ndjson",
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}.jsonl"'},
+        headers={"Content-Disposition": disposition},
     )
 
 

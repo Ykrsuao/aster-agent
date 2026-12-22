@@ -28,8 +28,12 @@ interface PlaygroundProps {
 }
 
 export function Playground({ request, onClose }: PlaygroundProps) {
-  const [messages, setMessages] = useState<PlaygroundMessage[]>(request.messages);
-  const [activeTab, setActiveTab] = useState<"structured" | "raw">("structured");
+  const [messages, setMessages] = useState<PlaygroundMessage[]>(
+    request.messages,
+  );
+  const [activeTab, setActiveTab] = useState<"structured" | "raw">(
+    "structured",
+  );
   const [rawJson, setRawJson] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
 
@@ -52,7 +56,10 @@ export function Playground({ request, onClose }: PlaygroundProps) {
         setModels(m);
         if (request.model) {
           const traceModel = request.model;
-          const all = [...m.builtin.map((b) => b.id), ...m.custom.map((c) => c.model_id)];
+          const all = [
+            ...m.builtin.map((b) => b.id),
+            ...m.custom.map((c) => c.model_id),
+          ];
           const match =
             all.find((id) => id === traceModel) ||
             all.find((id) => traceModel.endsWith(id)) ||
@@ -136,20 +143,17 @@ export function Playground({ request, onClose }: PlaygroundProps) {
     }
   }, [selectedModel, messages, activeTab, rawJson, temperature]);
 
-  const handleAddModel = useCallback(
-    async (model: CustomModel) => {
-      try {
-        await addCustomModel(model);
-        const m = await fetchPlaygroundModels();
-        setModels(m);
-        setSelectedModel(model.model_id);
-        setShowAddModel(false);
-      } catch (err) {
-        alert(err instanceof Error ? err.message : "Failed to add model");
-      }
-    },
-    [],
-  );
+  const handleAddModel = useCallback(async (model: CustomModel) => {
+    try {
+      await addCustomModel(model);
+      const m = await fetchPlaygroundModels();
+      setModels(m);
+      setSelectedModel(model.model_id);
+      setShowAddModel(false);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to add model");
+    }
+  }, []);
 
   const resultContent = result?.response?.content || null;
   const resultToolCalls = result?.response?.tool_calls || [];
@@ -180,7 +184,10 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                     <option
                       key={m.id}
                       value={m.id}
-                      disabled={!!m.api_key_env && !models.available_api_keys.includes(m.api_key_env)}
+                      disabled={
+                        !!m.api_key_env &&
+                        !models.available_api_keys.includes(m.api_key_env)
+                      }
                     >
                       {m.name || m.id}
                     </option>
@@ -229,7 +236,10 @@ export function Playground({ request, onClose }: PlaygroundProps) {
       {/* Body: two panels */}
       <div className="flex flex-1 min-h-0">
         {/* Editor panel */}
-        <div ref={editorRef} className="flex-1 flex flex-col border-r border-gray-800 min-w-0">
+        <div
+          ref={editorRef}
+          className="flex-1 flex flex-col border-r border-gray-800 min-w-0"
+        >
           <div className="flex items-center gap-1 px-3 py-1.5 border-b border-gray-800 shrink-0">
             <button
               onClick={() => switchTab("structured")}
@@ -264,11 +274,15 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                     <div className="flex items-center gap-2 px-3 py-1.5 border-b border-gray-800">
                       <select
                         value={msg.role}
-                        onChange={(e) => updateMessage(i, "role", e.target.value)}
+                        onChange={(e) =>
+                          updateMessage(i, "role", e.target.value)
+                        }
                         className="px-1 py-0.5 text-xs bg-gray-800 border border-gray-700 rounded text-gray-200 focus:outline-none"
                       >
                         {ROLES.map((r) => (
-                          <option key={r} value={r}>{r}</option>
+                          <option key={r} value={r}>
+                            {r}
+                          </option>
                         ))}
                       </select>
                       {msg.tool_call_id && (
@@ -285,8 +299,13 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                     </div>
                     <textarea
                       value={msg.content || ""}
-                      onChange={(e) => updateMessage(i, "content", e.target.value)}
-                      rows={Math.min(12, Math.max(3, (msg.content || "").split("\n").length + 1))}
+                      onChange={(e) =>
+                        updateMessage(i, "content", e.target.value)
+                      }
+                      rows={Math.min(
+                        12,
+                        Math.max(3, (msg.content || "").split("\n").length + 1),
+                      )}
                       className="w-full px-3 py-2 bg-transparent text-xs text-gray-200 font-mono resize-y focus:outline-none"
                     />
                     {msg.tool_calls && msg.tool_calls.length > 0 && (
@@ -295,8 +314,15 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                           Tool calls ({msg.tool_calls.length})
                         </div>
                         {msg.tool_calls.map((tc, j) => (
-                          <div key={j} className="text-[10px] text-gray-400 font-mono bg-gray-800 rounded px-2 py-1 mb-1">
-                            {tc.name}({typeof tc.arguments === "string" ? tc.arguments.slice(0, 80) : JSON.stringify(tc.arguments).slice(0, 80)}...)
+                          <div
+                            key={j}
+                            className="text-[10px] text-gray-400 font-mono bg-gray-800 rounded px-2 py-1 mb-1"
+                          >
+                            {tc.name}(
+                            {typeof tc.arguments === "string"
+                              ? tc.arguments.slice(0, 80)
+                              : JSON.stringify(tc.arguments).slice(0, 80)}
+                            ...)
                           </div>
                         ))}
                       </div>
@@ -317,7 +343,9 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                       JSON.parse(e.target.value);
                       setRawError(null);
                     } catch (err) {
-                      setRawError(err instanceof Error ? err.message : "Invalid JSON");
+                      setRawError(
+                        err instanceof Error ? err.message : "Invalid JSON",
+                      );
                     }
                   }}
                   className="flex-1 w-full bg-gray-900 text-xs text-gray-200 font-mono p-3 rounded border border-gray-800 resize-none focus:outline-none focus:border-gray-600"
@@ -353,7 +381,9 @@ export function Playground({ request, onClose }: PlaygroundProps) {
             )}
 
             {running && (
-              <div className="text-sm text-gray-500 py-8 text-center">Running inference...</div>
+              <div className="text-sm text-gray-500 py-8 text-center">
+                Running inference...
+              </div>
             )}
 
             {!running && !result && !error && (
@@ -376,11 +406,18 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                 </div>
 
                 {showDiff && request.originalOutput && resultContent ? (
-                  <DiffView original={request.originalOutput} modified={resultContent} />
+                  <DiffView
+                    original={request.originalOutput}
+                    modified={resultContent}
+                  />
                 ) : (
                   <>
                     {resultContent && (
-                      <CodeBox code={resultContent} language="markdown" showLineNumbers={false} />
+                      <CodeBox
+                        code={resultContent}
+                        language="markdown"
+                        showLineNumbers={false}
+                      />
                     )}
                   </>
                 )}
@@ -399,14 +436,23 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                             code = parsed.code;
                             lang = "python";
                           }
-                        } catch { /* keep as-is */ }
+                        } catch {
+                          /* keep as-is */
+                        }
                       }
                       return (
-                        <div key={i} className="p-3 bg-gray-900 rounded border-l-4 border-amber-600 mb-2">
+                        <div
+                          key={i}
+                          className="p-3 bg-gray-900 rounded border-l-4 border-amber-600 mb-2"
+                        >
                           <div className="text-xs text-gray-500 mb-1">
                             {fn.name} [{(tc.id || "").slice(-8)}]
                           </div>
-                          <CodeBox code={code} language={lang} maxHeight="300px" />
+                          <CodeBox
+                            code={code}
+                            language={lang}
+                            maxHeight="300px"
+                          />
                         </div>
                       );
                     })}
@@ -433,7 +479,11 @@ export function Playground({ request, onClose }: PlaygroundProps) {
                       Original Output
                     </summary>
                     <div className="mt-1">
-                      <CodeBox code={request.originalOutput} language="markdown" showLineNumbers={false} />
+                      <CodeBox
+                        code={request.originalOutput}
+                        language="markdown"
+                        showLineNumbers={false}
+                      />
                     </div>
                   </details>
                 )}
@@ -453,7 +503,13 @@ export function Playground({ request, onClose }: PlaygroundProps) {
   );
 }
 
-function DiffView({ original, modified }: { original: string; modified: string }) {
+function DiffView({
+  original,
+  modified,
+}: {
+  original: string;
+  modified: string;
+}) {
   const origLines = original.split("\n");
   const modLines = modified.split("\n");
   const maxLen = Math.max(origLines.length, modLines.length);
@@ -523,8 +579,15 @@ function AddModelModal({
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50">
       <div className="bg-gray-900 border border-gray-700 rounded-lg shadow-xl w-full max-w-sm mx-4">
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-800">
-          <h3 className="text-sm font-medium text-gray-200">Add Custom Model</h3>
-          <button onClick={onClose} className="text-gray-500 hover:text-gray-300 text-sm">x</button>
+          <h3 className="text-sm font-medium text-gray-200">
+            Add Custom Model
+          </h3>
+          <button
+            onClick={onClose}
+            className="text-gray-500 hover:text-gray-300 text-sm"
+          >
+            x
+          </button>
         </div>
         <div className="px-4 py-3 space-y-3">
           <div>
@@ -546,7 +609,9 @@ function AddModelModal({
             />
           </div>
           <div>
-            <div className="text-xs text-gray-500 mb-1">Endpoint (optional)</div>
+            <div className="text-xs text-gray-500 mb-1">
+              Endpoint (optional)
+            </div>
             <input
               value={endpoint}
               onChange={(e) => setEndpoint(e.target.value)}
@@ -555,7 +620,9 @@ function AddModelModal({
             />
           </div>
           <div>
-            <div className="text-xs text-gray-500 mb-1">API Key Env Var (optional)</div>
+            <div className="text-xs text-gray-500 mb-1">
+              API Key Env Var (optional)
+            </div>
             <input
               value={apiKeyEnv}
               onChange={(e) => setApiKeyEnv(e.target.value)}

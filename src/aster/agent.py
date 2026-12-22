@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Agent base class."""
 
+from __future__ import annotations
+
 import logging
 from typing import TYPE_CHECKING, Annotated, Any, cast
 from uuid import uuid4
@@ -299,6 +301,9 @@ class Agent(metaclass=AgentMeta):
         # Create runtime (manages execution, caching, signals)
         self.runtime = ActorRuntime(self)
 
+    # Subclasses with explicit shutdown ordering own these shell attributes.
+    _managed_shell_attrs: tuple[str, ...] = ()
+
     @no_trace
     @hidden
     async def aclose(self) -> None:
@@ -307,7 +312,26 @@ class Agent(metaclass=AgentMeta):
         The agent does not own its LLM client or storage; callers close those
         after this method returns. Components register with event_manager.on_close.
         """
-        await self.event_manager.aclose()
+        from aster.tools.shell_tools import ShellTools
+
+        try:
+            await self.event_manager.aclose()
+        finally:
+            # Close any ShellTools attached directly on the agent so persistent
+            # subprocesses/pipes don't leak across loop shutdown (notably on Windows).
+            attributes = vars(self).copy()
+            seen = {
+                id(attributes[name]) for name in self._managed_shell_attrs if name in attributes
+            }
+            for value in attributes.values():
+                if isinstance(value, ShellTools) and id(value) not in seen:
+                    seen.add(id(value))
+                    try:
+                        await value.close()
+                    except Exception:
+                        logger.debug(
+                            "Failed to close ShellTools during Agent.aclose()", exc_info=True
+                        )
 
     @no_trace
     @hidden

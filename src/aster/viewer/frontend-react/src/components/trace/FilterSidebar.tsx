@@ -25,7 +25,7 @@ interface FilterSidebarProps {
   collapsed: boolean;
   onToggleCollapsed: () => void;
   searchInputRef?: Ref<HTMLInputElement>;
-  onSetAllViewState?: (state: 'collapsed' | 'concise' | 'expanded') => void;
+  onSetAllViewState?: (state: "collapsed" | "concise" | "expanded") => void;
 }
 
 function truncateId(id: string): string {
@@ -233,15 +233,17 @@ export function FilterSidebar({
       {/* View state bulk controls */}
       {onSetAllViewState && (
         <div className="px-3 py-2 border-b border-gray-800 flex items-center gap-1.5">
-          <span className="text-[10px] text-gray-500 uppercase tracking-wider mr-auto">View</span>
+          <span className="text-[10px] text-gray-500 uppercase tracking-wider mr-auto">
+            View
+          </span>
           <button
-            onClick={() => onSetAllViewState('collapsed')}
+            onClick={() => onSetAllViewState("collapsed")}
             className="px-2 py-0.5 text-[10px] text-gray-400 hover:text-gray-200 bg-gray-800 hover:bg-gray-700 rounded border border-gray-700"
           >
             All Collapsed
           </button>
           <button
-            onClick={() => onSetAllViewState('concise')}
+            onClick={() => onSetAllViewState("concise")}
             className="px-2 py-0.5 text-[10px] text-gray-400 hover:text-gray-200 bg-gray-800 hover:bg-gray-700 rounded border border-gray-700"
           >
             All Concise

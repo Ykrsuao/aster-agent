@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """SkillWriting — scaffold, lint, and manage persistent skill libraries."""
 
+from __future__ import annotations
+
 import ast
 import json
 import keyword

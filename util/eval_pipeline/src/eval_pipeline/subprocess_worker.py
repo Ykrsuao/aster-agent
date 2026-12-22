@@ -17,7 +17,6 @@ Protocol:
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import sys
 import time
@@ -25,7 +24,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._utils import classify_error_type, merge_eval_metadata, sanitize_for_json
+from ._utils import (
+    classify_error_type,
+    merge_eval_metadata,
+    model_key,
+    sanitize_for_json,
+    sync_trace_backend,
+    trace_session_id,
+)
 from .agents import agent_from_spec
 from .eval_types import EvalTestResult, ScoreDetail, SubprocessTaskInput, Tier
 from .execute import execute_task
@@ -74,6 +80,18 @@ class _TaskOutputPrefixer:
         return getattr(self._stream, "encoding", None)
 
 
+def _trace_session_id(task_input: SubprocessTaskInput) -> str:
+    """Use the execution session in both worker and memory-monitor results."""
+    agent = task_input.agent_spec
+    return trace_session_id(
+        agent.agent_class,
+        task_input.model,
+        agent.method,
+        task_input.sample_id,
+        task_input.experiment_name,
+    )
+
+
 async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
     """Execute a single evaluation task in this subprocess.
 
@@ -101,7 +119,7 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
     merged_eval_meta = merge_eval_metadata(task_input.eval_metadata, task.metadata)
 
     # Build identifiers
-    model_short = task_input.model.split("/")[-1] if task_input.model else "default"
+    model_short = model_key(task_input.model)
     run_id = task_input.task.run_id
     base_test_id = f"{task.id}_{model_short}"
     unique_test_id = f"{base_test_id}_run{run_id}"
@@ -109,12 +127,8 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
     trace_dir = Path(task_input.trace_dir)
     trace_dir.mkdir(parents=True, exist_ok=True)
 
-    # Build trace file / session ID — include a short experiment hash so that two
-    # experiments running the same agent class concurrently never share a session_id.
-    _exp_hash = hashlib.sha256((task_input.experiment_name or "").encode()).hexdigest()[:8]
-    trace_filename = f"{task_input.agent_spec.agent_class}_{model_short}_{task_input.agent_spec.method}_{task_input.sample_id}_{_exp_hash}.jsonl"
-    trace_file = trace_dir / trace_filename
-    session_id = trace_file.stem
+    session_id = _trace_session_id(task_input)
+    trace_file = trace_dir / f"{session_id}.jsonl"
 
     # Set up tracing (fresh process — no inherited state)
     try:
@@ -137,29 +151,14 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
     except Exception as e:
         log.warning(f"Failed to set up tracing: {e}")
 
-    # Reconstruct agent and scorers
-    try:
-        agent = agent_from_spec(task_input.agent_spec)
-        scorers = [scorer_from_spec(s) for s in task_input.scorers]
-    except Exception as e:
-        return _error_result(
-            task_input,
-            unique_test_id,
-            base_test_id,
-            run_id,
-            model_short,
-            str(e),
-            started_at,
-            time.perf_counter() - sample_start,
-            session_id,
-            eval_metadata=merged_eval_meta,
-        )
-
-    # Stage 1: Execute
+    # Reconstruct and execute within the same cleanup path, including setup failures.
     _execute_error: Exception | None = None
+    scorers = []
     result = None
     execution_error = None
     try:
+        agent = agent_from_spec(task_input.agent_spec)
+        scorers = [scorer_from_spec(s) for s in task_input.scorers]
         result = await execute_task(
             agent=agent,
             task=task,
@@ -201,13 +200,23 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
     except Exception as e:
         log.debug(f"shutdown_traces() failed (non-fatal): {e}")
 
+    _viewer_base = task_input.otlp_endpoint.rstrip("/").removesuffix("/v1/traces")
+    if task_input.use_otlp:
+        try:
+            from aster.tracing import set_session
+
+            set_session(None)
+            if _execute_error is None:
+                await asyncio.to_thread(sync_trace_backend, _viewer_base)
+        except Exception as e:
+            _execute_error = _execute_error or e
+
     if _execute_error is not None:
         return _error_result(
             task_input,
             unique_test_id,
             base_test_id,
             run_id,
-            model_short,
             str(_execute_error),
             started_at,
             time.perf_counter() - sample_start,
@@ -218,19 +227,8 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
     assert result is not None
 
     # Fetch trace from headless backend for scoring
-    _viewer_base = task_input.otlp_endpoint.rstrip("/").removesuffix("/v1/traces")
     _trace = None
     if task_input.use_otlp:
-        # Wait for the backend's write queue to drain, then load the trace.
-        try:
-            import urllib.request
-
-            urllib.request.urlopen(
-                urllib.request.Request(f"{_viewer_base}/v1/sync", method="POST"),
-                timeout=30,
-            )
-        except Exception:
-            pass
         try:
             from aster.trace_explorer import TraceExplorer
 
@@ -242,15 +240,6 @@ async def run_task(task_input: SubprocessTaskInput) -> EvalTestResult:
             from aster.trace_explorer import TraceExplorer
 
             _trace = await TraceExplorer.from_file(str(result.trace_file))
-        except Exception:
-            pass
-
-    # Clean up session
-    if task_input.use_otlp:
-        try:
-            from aster.tracing import set_session
-
-            set_session(None)
         except Exception:
             pass
 
@@ -397,7 +386,6 @@ def _error_result(
     unique_test_id: str,
     base_test_id: str,
     run_id: int,
-    model_short: str,
     error_msg: str,
     started_at: str,
     duration: float,
@@ -442,7 +430,7 @@ def _make_error_result(
 ) -> EvalTestResult:
     """Build an EvalTestResult for error cases, preserving task identity when available."""
     if task_input:
-        ms = task_input.model.split("/")[-1] if task_input.model else "default"
+        ms = model_key(task_input.model)
         rid = task_input.task.run_id
         btid = f"{task_input.task.id}_{ms}"
         var = f"{task_input.agent_label}_run{rid}" if task_input.agent_label else f"run{rid}"
@@ -464,6 +452,7 @@ def _make_error_result(
             expected=task_input.task.expected,
             error=error_msg,
             error_type=error_type,
+            trace_file=_trace_session_id(task_input) if task_input.use_otlp else "",
             **extra_fields,
         )
     return EvalTestResult(
@@ -552,7 +541,7 @@ def main() -> None:
                     _memory_mod.set_hard_limit(task_input.memory_limit_mb)
                     # Pre-compute identity fields so the monitor can write
                     # a proper EvalTestResult if it hard-kills the process.
-                    _ms = task_input.model.split("/")[-1] if task_input.model else "default"
+                    _ms = model_key(task_input.model)
                     _rid = task_input.task.run_id
                     _btid = f"{task_input.task.id}_{_ms}"
                     _var = (
@@ -560,10 +549,7 @@ def main() -> None:
                         if task_input.agent_label
                         else f"run{_rid}"
                     )
-                    _sess = (
-                        f"{task_input.agent_spec.agent_class}_{_ms}"
-                        f"_{task_input.agent_spec.method}_{task_input.sample_id}"
-                    )
+                    _sess = _trace_session_id(task_input)
                     monitor = _memory_mod.MemoryMonitor(
                         limit_mb=task_input.memory_limit_mb,
                         trace_dir=task_input.trace_dir,

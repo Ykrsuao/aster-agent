@@ -135,7 +135,9 @@ def test_import_reports_viewer_ingest_failure(fresh_viewer, tmp_path):
     )
 
     assert result.exit_code == 1
-    assert "failed to verify viewer ingest" in result.output
+    assert "failed to sync viewer ingest" in result.output
+    assert "HTTP 503" in result.output
+    assert "failed to write OTLP payloads" in result.output
     assert "Import incomplete" in result.output
 
 

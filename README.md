@@ -70,7 +70,7 @@ uploads it as an artifact.
 ## Run Aster from a source checkout
 
 From the repository root, use Python 3.15,
-[uv](https://docs.astral.sh/uv/getting-started/installation/), and Rust 1.88+:
+[uv](https://docs.astral.sh/uv/getting-started/installation/), and Rust 1.89+:
 
 ```powershell
 uv sync --extra tui

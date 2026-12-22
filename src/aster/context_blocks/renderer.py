@@ -17,6 +17,8 @@ Pipeline:
 serialization produce new :class:`ResolvedBlock` instances via ``model_copy()``.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple
 

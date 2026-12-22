@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import type { ColumnConfigEntry } from '@/hooks/useColumnConfig';
+import { useState, useEffect, useRef, useCallback } from "react";
+import type { ColumnConfigEntry } from "@/hooks/useColumnConfig";
 
 interface ColumnConfigModalProps {
   entries: ColumnConfigEntry[];
@@ -22,21 +22,21 @@ export function ColumnConfigModal({
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      if (e.key === "Escape") onClose();
     }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
   }, [onClose]);
 
   const handleDragStart = useCallback((e: React.DragEvent, key: string) => {
     setDragKey(key);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', key);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", key);
   }, []);
 
   const handleDragOver = useCallback((e: React.DragEvent, key: string) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
+    e.dataTransfer.dropEffect = "move";
     setDropTarget(key);
   }, []);
 
@@ -91,13 +91,16 @@ export function ColumnConfigModal({
               onDragEnd={handleDragEnd}
               className={`flex items-center gap-2 px-4 py-1.5 cursor-grab active:cursor-grabbing select-none transition-colors ${
                 dragKey === entry.key
-                  ? 'opacity-40'
+                  ? "opacity-40"
                   : dropTarget === entry.key && dragKey
-                    ? 'border-t-2 border-blue-500'
-                    : 'hover:bg-gray-800/50'
+                    ? "border-t-2 border-blue-500"
+                    : "hover:bg-gray-800/50"
               }`}
             >
-              <span className="text-gray-600 text-xs shrink-0" title="Drag to reorder">
+              <span
+                className="text-gray-600 text-xs shrink-0"
+                title="Drag to reorder"
+              >
                 ⠿
               </span>
               <input
@@ -107,7 +110,7 @@ export function ColumnConfigModal({
                 className="accent-blue-500 cursor-pointer shrink-0"
               />
               <span
-                className={`flex-1 text-sm whitespace-nowrap ${entry.visible ? 'text-gray-200' : 'text-gray-500'}`}
+                className={`flex-1 text-sm whitespace-nowrap ${entry.visible ? "text-gray-200" : "text-gray-500"}`}
               >
                 {entry.label}
               </span>

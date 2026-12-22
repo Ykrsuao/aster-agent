@@ -1,12 +1,21 @@
-import type { PluginProps } from './registry';
-import { CodeBox } from '@/components/shared/CodeBox';
+import type { PluginProps } from "./registry";
+import { CodeBox } from "@/components/shared/CodeBox";
 
-export function UserMessagePlugin({ event, viewState, rawJsonOpen, viewControls }: PluginProps) {
-  const message = event.body || (event.attributes?.message as string) || 'No message';
-  const timestamp = event.timestamp ? new Date(event.timestamp).toLocaleTimeString() : '';
+export function UserMessagePlugin({
+  event,
+  viewState,
+  rawJsonOpen,
+  viewControls,
+}: PluginProps) {
+  const message =
+    event.body || (event.attributes?.message as string) || "No message";
+  const timestamp = event.timestamp
+    ? new Date(event.timestamp).toLocaleTimeString()
+    : "";
 
-  if (viewState === 'collapsed') {
-    const preview = message.length > 80 ? message.substring(0, 80) + '...' : message;
+  if (viewState === "collapsed") {
+    const preview =
+      message.length > 80 ? message.substring(0, 80) + "..." : message;
     return (
       <div className="flex items-center gap-2 text-sm">
         <span className="px-1.5 py-0.5 rounded bg-purple-900 text-purple-200 text-xs font-semibold">
@@ -19,7 +28,7 @@ export function UserMessagePlugin({ event, viewState, rawJsonOpen, viewControls 
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mb-2">
         <span className="px-1.5 py-0.5 rounded bg-purple-900 text-purple-200 text-xs font-semibold">
           User Message
         </span>
@@ -33,12 +42,16 @@ export function UserMessagePlugin({ event, viewState, rawJsonOpen, viewControls 
           {message}
         </pre>
       </div>
-      {viewState === 'expanded' && (
+      {viewState === "expanded" && (
         <details className="mt-2" open={rawJsonOpen}>
           <summary className="text-xs text-gray-500 cursor-pointer hover:text-gray-400">
             Raw JSON
           </summary>
-          <CodeBox code={JSON.stringify(event, null, 2)} language="json" className="mt-1" />
+          <CodeBox
+            code={JSON.stringify(event, null, 2)}
+            language="json"
+            className="mt-1"
+          />
         </details>
       )}
     </div>

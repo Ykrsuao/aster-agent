@@ -475,7 +475,7 @@ tui = [
 requires-dist = [
     { name = "aster", editable = "." },
     { name = "aster-acp", marker = "extra == 'tui'", editable = "packages/aster-acp" },
-    { name = "click", specifier = ">=8.2.1" },
+    { name = "click", specifier = ">=8.5.0" },
     { name = "numpy", marker = "extra == 'datascience'", specifier = ">=1.24.0" },
     { name = "pandas", marker = "extra == 'datascience'", specifier = ">=2.0.0" },
     { name = "plotly", marker = "extra == 'datascience'", specifier = ">=5.0.0" },

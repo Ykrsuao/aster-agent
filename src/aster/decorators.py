@@ -6,6 +6,8 @@ The @strategy decorator is used to override generation strategies on specific me
 Agent configuration is done via class-level parameters: class MyAgent(Agent, llm=llm)
 """
 
+from __future__ import annotations
+
 import annotationlib
 import inspect
 from collections.abc import Callable

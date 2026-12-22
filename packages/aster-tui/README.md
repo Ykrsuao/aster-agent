@@ -14,7 +14,7 @@ Launch a new conversation with `aster` or `aster tui`. Rust sources live in
 Windows x64 users can install the [terminal bundle](../../README.md#install-a-windows-terminal-bundle)
 without building this crate. The following steps are for source development.
 
-From this repository checkout, with Python 3.12–3.13, Rust 1.88+ and uv installed:
+From this repository checkout, with Python 3.15, Rust 1.89+ and uv installed:
 
 ```powershell
 uv sync --extra tui

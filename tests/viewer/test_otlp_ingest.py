@@ -106,6 +106,25 @@ class TestOtlpIngestEndpoint:
 
         assert response.status_code == 503
 
+    async def test_rejects_protobuf_content_type_with_415(self, http_client):
+        from aster.viewer import main
+
+        response = await http_client.post(
+            "/v1/traces",
+            content=b"\x0a\x10protobuf-payload",
+            headers={"content-type": "application/x-protobuf"},
+        )
+        assert response.status_code == 415
+        assert "local_otlp" in response.json()["error"]
+        assert main._ingest_queue.empty()
+
+    async def test_rejects_non_json_binary_payload_without_content_type(self, http_client):
+        from aster.viewer import main
+
+        response = await http_client.post("/v1/traces", content=b"\x0a\x04\x08\x01")
+        assert response.status_code == 415
+        assert main._ingest_queue.empty()
+
 
 # ---------------------------------------------------------------------------
 # Worker tests — verify the background task drains the queue correctly
@@ -160,42 +179,61 @@ class TestIngestWorker:
         # All 4 payloads were in the queue — one batch call.
         mock_store.ingest_batch_write_bytes.assert_called_once_with(payloads)
 
-    async def test_worker_survives_ingest_exception(self, mock_store):
-        """An exception from ingest_batch_write_bytes() must not kill the worker."""
-        from aster.viewer.main import _ingest_worker
+    async def test_cancelled_sync_does_not_clear_write_failure(self, mock_store):
+        from aster.viewer.main import _ingest_worker, sync_ingest
 
-        queue: asyncio.Queue = asyncio.Queue()
+        queue = asyncio.Queue()
+        mock_store.ingest_batch_write_bytes.side_effect = [[], [{}]]
+        with (
+            patch("aster.viewer.main._ingest_queue", queue),
+            patch("aster.viewer.main.otlp_store", mock_store),
+        ):
+            await queue.put(b"bad")
+            cancelled = asyncio.create_task(sync_ingest())
+            await asyncio.sleep(0)
+            assert queue.qsize() == 2
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            await queue.put(b"good")
+            worker = asyncio.create_task(_ingest_worker())
+            try:
+                response = await asyncio.wait_for(sync_ingest(), timeout=2)
+                assert response.status_code == 503
+                assert _json.loads(response.body)["failed"] == 1
+                await asyncio.wait_for(queue.join(), timeout=2)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
 
-        good_result = [{"session_id": "s", "experiment": "e", "span_count": 1}]
-        mock_store.ingest_batch_write_bytes.side_effect = [RuntimeError("db locked"), good_result]
+    @pytest.mark.parametrize("failure", [RuntimeError("db locked"), [{}]])
+    async def test_sync_reports_failure_and_worker_recovers(self, mock_store, failure):
+        from aster.viewer.main import _ingest_worker, sync_ingest
 
-        bad_payload = b'{"resourceSpans": "bad"}'
+        queue = asyncio.Queue()
+        mock_store.ingest_batch_write_bytes.side_effect = [failure, [{}]]
         good_payload = b'{"resourceSpans": []}'
-
-        await queue.put(bad_payload)
-
-        async def _wait_for_call_count(n: int, timeout: float = 5.0) -> None:
-            deadline = _time.monotonic() + timeout
-            while _time.monotonic() < deadline:
-                if mock_store.ingest_batch_write_bytes.call_count >= n:
-                    return
-                await asyncio.sleep(0.01)
-            raise AssertionError(
-                f"timed out waiting for ingest_batch_write_bytes call_count >= {n}; "
-                f"got {mock_store.ingest_batch_write_bytes.call_count}"
-            )
-
-        with patch("aster.viewer.main._ingest_queue", queue):
-            with patch("aster.viewer.main.otlp_store", mock_store):
-                task = asyncio.create_task(_ingest_worker())
-                # Wait for the bad payload to be drained and raise — without
-                # this barrier, a slow CI runner can leave the queue holding
-                # both payloads at the next ``put`` so the worker batches them
-                # into a single call and the second-call assertion fails.
-                await _wait_for_call_count(1)
+        await queue.put(good_payload)
+        await queue.put(b"{}")
+        with (
+            patch("aster.viewer.main._ingest_queue", queue),
+            patch("aster.viewer.main.otlp_store", mock_store),
+        ):
+            task = asyncio.create_task(_ingest_worker())
+            try:
+                responses = await asyncio.gather(sync_ingest(), sync_ingest())
+                for response in responses:
+                    assert response.status_code == 503
+                    assert _json.loads(response.body)["synced"] is False
+                    assert _json.loads(response.body)["failed"] == (
+                        2 if isinstance(failure, Exception) else 1
+                    )
                 await queue.put(good_payload)
-                await _wait_for_call_count(2)
+                assert _json.loads((await sync_ingest()).body) == {"synced": True}
+                await asyncio.wait_for(queue.join(), 2)
+            finally:
                 task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
         assert mock_store.ingest_batch_write_bytes.call_count == 2
         assert mock_store.ingest_batch_write_bytes.call_args_list[1].args[0] == [good_payload]

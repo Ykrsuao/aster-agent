@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """LibraryManager — scan, load, and hot-reload persistent agent libraries."""
 
+from __future__ import annotations
+
 import importlib
 import logging
 import sys

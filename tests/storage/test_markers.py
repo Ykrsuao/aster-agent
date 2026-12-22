@@ -58,3 +58,19 @@ class TestIsNosnapshotField:
 
         result = is_nosnapshot_field(ClassWithUnresolvableAnnotation, "x")
         assert result is False
+
+    def test_detects_nosnapshot_and_hidden_on_agent_with_future_annotations(self):
+        """Agent's stringified TYPE_CHECKING Annotated fields must stay nosnapshot & hidden."""
+        from aster.agent import Agent
+        from aster.agentdoc.visibility import is_hidden_field
+
+        for attr in (
+            "_storage",
+            "runtime",
+            "event_manager",
+            "context_manager",
+            "context",
+            "events",
+        ):
+            assert is_nosnapshot_field(Agent, attr) is True, attr
+            assert is_hidden_field(Agent, attr) is True, attr

@@ -9,7 +9,9 @@ export interface PlaygroundRequest {
   model: string | null;
 }
 
-const PlaygroundCtx = createContext<((req: PlaygroundRequest) => void) | null>(null);
+const PlaygroundCtx = createContext<((req: PlaygroundRequest) => void) | null>(
+  null,
+);
 
 export function usePlayground() {
   return useContext(PlaygroundCtx);

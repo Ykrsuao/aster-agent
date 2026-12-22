@@ -1,5 +1,5 @@
-import { assertOk } from './http';
-import type { PaginatedExperimentsResponse } from './types';
+import { assertOk } from "./http";
+import type { PaginatedExperimentsResponse } from "./types";
 
 export async function fetchExperiments(params: {
   page?: number;
@@ -7,12 +7,12 @@ export async function fetchExperiments(params: {
   search?: string;
 }): Promise<PaginatedExperimentsResponse> {
   const searchParams = new URLSearchParams();
-  if (params.page) searchParams.set('page', String(params.page));
-  if (params.limit) searchParams.set('limit', String(params.limit));
-  if (params.search) searchParams.set('search', params.search);
+  if (params.page) searchParams.set("page", String(params.page));
+  if (params.limit) searchParams.set("limit", String(params.limit));
+  if (params.search) searchParams.set("search", params.search);
 
   const res = await fetch(`/api/eval/experiments?${searchParams}`);
-  assertOk(res, 'Failed to fetch experiments');
+  assertOk(res, "Failed to fetch experiments");
   return res.json();
 }
 
@@ -51,7 +51,10 @@ export interface TestResult {
   score?: number;
   weighted_score?: number;
   error?: string;
-  scores?: Record<string, { score: number; passed: boolean; reasoning?: string }>;
+  scores?: Record<
+    string,
+    { score: number; passed: boolean; reasoning?: string }
+  >;
   [key: string]: unknown;
 }
 
@@ -71,7 +74,10 @@ export interface ExperimentSummary {
   matrix: {
     models: string[];
     test_types: string[];
-    cells: Record<string, Record<string, { passed: number; total: number; rate: number }>>;
+    cells: Record<
+      string,
+      Record<string, { passed: number; total: number; rate: number }>
+    >;
   };
 }
 
@@ -87,20 +93,20 @@ export async function fetchExperimentDetail(
   },
 ): Promise<ExperimentDetail> {
   const searchParams = new URLSearchParams();
-  if (params?.page) searchParams.set('page', String(params.page));
-  if (params?.limit) searchParams.set('limit', String(params.limit));
-  if (params?.sort_by) searchParams.set('sort_by', params.sort_by);
-  if (params?.sort_dir) searchParams.set('sort_dir', params.sort_dir);
-  if (params?.search) searchParams.set('search', params.search);
+  if (params?.page) searchParams.set("page", String(params.page));
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.sort_by) searchParams.set("sort_by", params.sort_by);
+  if (params?.sort_dir) searchParams.set("sort_dir", params.sort_dir);
+  if (params?.search) searchParams.set("search", params.search);
   if (params?.meta) {
     for (const [key, val] of Object.entries(params.meta)) {
       if (val) searchParams.set(key, val);
     }
   }
   const qs = searchParams.toString();
-  const url = `/api/eval/experiment/${encodeURIComponent(experimentId)}${qs ? `?${qs}` : ''}`;
+  const url = `/api/eval/experiment/${encodeURIComponent(experimentId)}${qs ? `?${qs}` : ""}`;
   const res = await fetch(url);
-  assertOk(res, 'Failed to fetch experiment');
+  assertOk(res, "Failed to fetch experiment");
   return res.json();
 }
 
@@ -112,32 +118,37 @@ export async function fetchExperimentSummary(
   },
 ): Promise<ExperimentSummary> {
   const searchParams = new URLSearchParams();
-  if (params?.search) searchParams.set('search', params.search);
+  if (params?.search) searchParams.set("search", params.search);
   if (params?.meta) {
     for (const [key, val] of Object.entries(params.meta)) {
       if (val) searchParams.set(key, val);
     }
   }
   const qs = searchParams.toString();
-  const url = `/api/eval/experiment/${encodeURIComponent(experimentId)}/summary${qs ? `?${qs}` : ''}`;
+  const url = `/api/eval/experiment/${encodeURIComponent(experimentId)}/summary${qs ? `?${qs}` : ""}`;
   const res = await fetch(url);
-  assertOk(res, 'Failed to fetch experiment summary');
+  assertOk(res, "Failed to fetch experiment summary");
   return res.json();
 }
 
 export interface HistoricalExperiment {
   experiment_id: string;
   created_at: string;
-  tier_metrics: Record<string, { success_rate: number; tests_passed: number; tests_total: number }>;
+  tier_metrics: Record<
+    string,
+    { success_rate: number; tests_passed: number; tests_total: number }
+  >;
 }
 
 export interface ExperimentMetrics {
   history: HistoricalExperiment[];
 }
 
-export async function fetchExperimentMetrics(limit?: number): Promise<ExperimentMetrics> {
-  const params = limit && limit > 0 ? `?limit=${limit}` : '';
+export async function fetchExperimentMetrics(
+  limit?: number,
+): Promise<ExperimentMetrics> {
+  const params = limit && limit > 0 ? `?limit=${limit}` : "";
   const res = await fetch(`/api/eval/experiments/metrics${params}`);
-  assertOk(res, 'Failed to fetch metrics');
+  assertOk(res, "Failed to fetch metrics");
   return res.json();
 }

@@ -28,7 +28,7 @@ from starlette.staticfiles import StaticFiles
 
 load_dotenv()
 
-from . import FRONTEND_DIR, memory_routes, otlp_store  # noqa: E402
+from . import FRONTEND_DIR, _ingest, memory_routes, otlp_store  # noqa: E402
 from .annotation_routes import router as annotation_router  # noqa: E402
 from .eval_routes import router as eval_router  # noqa: E402
 from .explorer_routes import clear_explorer_cache  # noqa: E402
@@ -74,7 +74,7 @@ async def _read_limited_json(request: Request) -> object:
 # at a time, the event loop is never blocked, and HTTP latency is near-zero.
 # ---------------------------------------------------------------------------
 
-_ingest_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=_INGEST_QUEUE_MAX_ITEMS)
+_ingest_queue: _ingest.IngestQueue = asyncio.Queue(maxsize=_INGEST_QUEUE_MAX_ITEMS)
 _QUEUE_WARN_THRESHOLD = 48
 
 # Single-writer thread pool: exactly one thread owns the write connection.
@@ -84,51 +84,8 @@ _QUEUE_WARN_THRESHOLD = 48
 _write_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sqlite-writer")
 
 
-_INGEST_MAX_BATCH = 32  # max payloads to commit in one SQLite transaction
-
-
 async def _ingest_worker() -> None:
-    """Drain _ingest_queue, writing batches to SQLite in a dedicated writer thread.
-
-    Design:
-    - Awaits the first queued item (yields to event loop between batches).
-    - Greedily drains up to _INGEST_MAX_BATCH additional items already in the
-      queue — all committed in a single SQLite transaction, amortising WAL sync
-      (db.commit()) across the batch.
-    - Runs ingest_batch_write() in a single-thread executor so SQLite I/O
-      never blocks the event loop.  Parallel BSP exporters can always deliver
-      spans without HTTP timeouts.
-    - The writer thread uses _get_write_db() (thread-local connection), separate
-      from the event-loop read connection, preventing the concurrent-access
-      corruption that a default thread-pool executor caused.
-    """
-    loop = asyncio.get_running_loop()
-    while True:
-        # Wait for first item — yields control to event loop
-        batch = [await _ingest_queue.get()]
-        # Drain additional items already waiting (non-blocking)
-        while len(batch) < _INGEST_MAX_BATCH:
-            try:
-                batch.append(_ingest_queue.get_nowait())
-            except asyncio.QueueEmpty:
-                break
-        remaining = _ingest_queue.qsize()
-        t0 = time.monotonic()
-        try:
-            await loop.run_in_executor(_write_executor, otlp_store.ingest_batch_write_bytes, batch)
-        except Exception:
-            log.exception("[ingest_worker] Failed to write batch of %d to SQLite", len(batch))
-        finally:
-            elapsed_ms = (time.monotonic() - t0) * 1000
-            if remaining > 0 or elapsed_ms > 500:
-                log.info(
-                    "[ingest_worker] batch=%d  queued=%d  write=%.0fms",
-                    len(batch),
-                    remaining,
-                    elapsed_ms,
-                )
-            for _ in batch:
-                _ingest_queue.task_done()
+    await _ingest.run_worker(_ingest_queue, _write_executor, otlp_store.ingest_batch_write_bytes)
 
 
 # Suppress all successful (2xx/3xx) access logs — they're noise during eval runs.
@@ -190,7 +147,7 @@ async def lifespan(app: FastAPI):
         # Drain the queue before shutdown so in-flight spans aren't lost.
         if not _ingest_queue.empty():
             log.info("Flushing %d pending ingest(s)…", _ingest_queue.qsize())
-            await _ingest_queue.join()
+        await _ingest_queue.join()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         memory_routes.close_stores()
@@ -392,11 +349,34 @@ async def otlp_ingest(request: Request):
     JSON parsing is offloaded to a thread executor so large Opus traces
     (3-5 MB payloads) don't block the event loop while parsing.
     """
+    content_type = request.headers.get("content-type", "")
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type and media_type != "application/json" and not media_type.endswith("+json"):
+        return JSONResponse(
+            status_code=415,
+            content={
+                "error": (
+                    f"Unsupported Content-Type {media_type!r}: Aster trace viewer expects "
+                    "OTLP/JSON (application/json). Use exporters.local_otlp() or "
+                    "exporters.journal() instead of protobuf OTLP."
+                )
+            },
+        )
     try:
         body_bytes = await _read_limited_body(request)
     except ClientDisconnect:
         log.warning("[otlp_ingest] Client disconnected before body was read — BSP may retry")
         return JSONResponse(status_code=499, content={"error": "client disconnected"})
+    if body_bytes.lstrip()[:1] not in (b"", b"{", b"["):
+        return JSONResponse(
+            status_code=415,
+            content={
+                "error": (
+                    "Payload is not OTLP JSON. Aster trace viewer expects OTLP/JSON "
+                    "(use exporters.local_otlp() or exporters.journal())."
+                )
+            },
+        )
     qsize = _ingest_queue.qsize()
     if qsize >= _QUEUE_WARN_THRESHOLD:
         log.warning("[otlp_ingest] Write queue backlog: %d pending", qsize)
@@ -414,24 +394,7 @@ async def otlp_ingest(request: Request):
 
 @app.post("/v1/sync", dependencies=_protected)
 async def sync_ingest():
-    """Block until the ingest queue is fully drained and all spans are in SQLite.
-
-    Called by subprocess_worker after flush_traces() to ensure spans are
-    readable before the trace is fetched for scoring.
-    """
-    try:
-        await asyncio.wait_for(_ingest_queue.join(), timeout=30.0)
-    except TimeoutError:
-        qsize = _ingest_queue.qsize()
-        log.error(
-            "[sync_ingest] Timeout waiting for queue drain — worker may be stuck. Queue size: %d",
-            qsize,
-        )
-        return JSONResponse(
-            status_code=503,
-            content={"error": "timeout waiting for queue drain", "queue_size": qsize},
-        )
-    return JSONResponse(content={"synced": True})
+    return await _ingest.sync(_ingest_queue)
 
 
 # ============================================================================
