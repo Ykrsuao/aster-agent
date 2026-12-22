@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     env:
       ASTER_MODEL_METADATA_REFRESH: "False"
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
