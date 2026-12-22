@@ -318,6 +318,9 @@ jobs:
   macos-native:
     name: macOS native Python ${{ matrix.python-version }}
     # Exercise retained macOS compatibility on every run.
+    # Run after macos-sandbox so only one macos-15 runner is requested at a time.
+    needs: [macos-sandbox]
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
@@ -371,7 +374,7 @@ jobs:
     name: macOS MXC sandbox
     # MXC Seatbelt uses macOS's native OS sandbox (no nested virtualization needed),
     # so it runs on standard GitHub-hosted macOS runners on every CI run.
-    # Run after build-mxc so at most two macos-15 runners are requested at once.
+    # Run after build-mxc (and before macos-native) so only one macos-15 runner is requested at a time.
     needs: [build-mxc]
     runs-on: macos-15
     timeout-minutes: 30

@@ -31,8 +31,8 @@ if [ "$(id -u)" = 0 ]; then
 fi
 
 # Pinned uv release, verified against its published SHA256 before use (no curl | sh).
-UV_VERSION=0.9.26
-UV_SHA256=30ccbf0a66dc8727a02b0e245c583ee970bdafecf3a443c1686e1b30ec4939e8
+UV_VERSION=0.14.0
+UV_SHA256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
 uv_dir="$(mktemp -d)"
 curl -LsSf -o "$uv_dir/uv.tar.gz" "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
 echo "${UV_SHA256}  $uv_dir/uv.tar.gz" | sha256sum -c -
@@ -46,7 +46,7 @@ uname -a
 id
 uv --version
 
-uv sync --frozen --all-extras --no-extra sandbox
+uv sync --frozen --all-extras --no-extra sandbox --no-extra microsandbox
 uv run --frozen --no-sync python scripts/windows_smoke.py
 if [ "$mode" = quick ]; then
   uv run --frozen --no-sync pytest -q tests/test_native_windows.py tests/tools/test_bash_session.py \
