@@ -481,6 +481,7 @@ class ShellTools(Skill):
         default_timeout: float = 30.0,
         keep_background_on_close: bool = False,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        inherit_secrets: bool = False,
         **kwargs: Any,
     ):
         if (
@@ -512,6 +513,7 @@ class ShellTools(Skill):
             cwd=str(self.cwd),
             init_command=init_command,
             keep_background_on_close=keep_background_on_close,
+            inherit_secrets=inherit_secrets,
         )
 
     def __repr__(self) -> str:

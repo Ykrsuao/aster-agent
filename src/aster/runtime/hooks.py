@@ -39,6 +39,17 @@ from typing import Any, Protocol, runtime_checkable
 logger = logging.getLogger(__name__)
 
 
+def _is_active_task_cancellation(exc: BaseException) -> bool:
+    """True when *exc* is a CancelledError for a task with an active cancel request."""
+    if not isinstance(exc, asyncio.CancelledError):
+        return False
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    return task is not None and task.cancelling() > 0
+
+
 @runtime_checkable
 class AgentCallContextActivator(Protocol):
     """Optional hook extension for methods that suspend and later resume."""
@@ -394,7 +405,9 @@ class CompositeInstrumentationHooks:
         for hook in self.hooks:
             try:
                 contexts.append(getattr(hook, hook_name)(**kwargs))
-            except Exception, asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_active_task_cancellation(exc):
+                    raise
                 logger.warning("Hook %s failed", hook_name, exc_info=True)
                 contexts.append(None)
         return _CompositeHookContext(self, tuple(contexts))
@@ -409,7 +422,9 @@ class CompositeInstrumentationHooks:
             try:
                 child_context = contexts[index] if index < len(contexts) else None
                 getattr(hook, hook_name)(context=child_context, **kwargs)
-            except Exception, asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_active_task_cancellation(exc):
+                    raise
                 logger.warning("Hook %s failed", hook_name, exc_info=True)
 
     @contextmanager
@@ -430,7 +445,9 @@ class CompositeInstrumentationHooks:
                 manager = hook.activate_agent_call(child_context)
                 manager.__enter__()
                 managers.append(manager)
-            except Exception, asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_active_task_cancellation(exc):
+                    raise
                 logger.warning("Hook activate_agent_call failed", exc_info=True)
 
         try:
@@ -440,14 +457,18 @@ class CompositeInstrumentationHooks:
             for manager in reversed(managers):
                 try:
                     manager.__exit__(*exception_info)
-                except Exception, asyncio.CancelledError:
+                except (Exception, asyncio.CancelledError) as exc:
+                    if _is_active_task_cancellation(exc):
+                        raise
                     logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
             raise
         else:
             for manager in reversed(managers):
                 try:
                     manager.__exit__(None, None, None)
-                except Exception, asyncio.CancelledError:
+                except (Exception, asyncio.CancelledError) as exc:
+                    if _is_active_task_cancellation(exc):
+                        raise
                     logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
 
     def before_agent_call(
@@ -668,7 +689,9 @@ class CompositeInstrumentationHooks:
         for hook in self.hooks:
             try:
                 hook.on_messages_built(**callback_kwargs)
-            except Exception, asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_active_task_cancellation(exc):
+                    raise
                 logger.warning("Hook on_messages_built failed", exc_info=True)
 
 
@@ -740,7 +763,9 @@ def call_before_hook(hook_name: str, **kwargs: Any) -> Any:
         if isinstance(context, _CompositeHookContext):
             return context
         return _OwnedHookContext(hooks, context)
-    except Exception, asyncio.CancelledError:
+    except (Exception, asyncio.CancelledError) as exc:
+        if _is_active_task_cancellation(exc):
+            raise
         logger.warning("Hook %s failed", hook_name, exc_info=True)
         return None
     finally:
@@ -774,7 +799,9 @@ def call_after_hook(hook_name: str, context: Any, **kwargs: Any) -> None:
     t0 = time.perf_counter()
     try:
         getattr(hooks, hook_name)(context=child_context, **kwargs)
-    except Exception, asyncio.CancelledError:
+    except (Exception, asyncio.CancelledError) as exc:
+        if _is_active_task_cancellation(exc):
+            raise
         logger.warning("Hook %s failed", hook_name, exc_info=True)
     finally:
         _record_tracing_overhead(time.perf_counter() - t0)
@@ -807,7 +834,9 @@ def activate_agent_call_context(
         try:
             manager = active_hooks.activate_agent_call(context)
             manager.__enter__()
-        except Exception, asyncio.CancelledError:
+        except (Exception, asyncio.CancelledError) as exc:
+            if _is_active_task_cancellation(exc):
+                raise
             logger.warning("Hook activate_agent_call failed", exc_info=True)
             yield
             return
@@ -817,13 +846,17 @@ def activate_agent_call_context(
         except BaseException:
             try:
                 manager.__exit__(*sys.exc_info())
-            except Exception, asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_active_task_cancellation(exc):
+                    raise
                 logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
             raise
         else:
             try:
                 manager.__exit__(None, None, None)
-            except Exception, asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_active_task_cancellation(exc):
+                    raise
                 logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
     finally:
         if hooks_token is not None:

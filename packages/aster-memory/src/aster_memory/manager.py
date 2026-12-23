@@ -155,6 +155,10 @@ class MemoryManager:
         self._unsubs: list[Callable[[], None]] = []
         self._pending: list[asyncio.Task[Any]] = []
         self._stop_reflect = threading.Event()
+        self._reflect_lock = threading.Lock()
+        self._reflect_idle = threading.Event()
+        self._reflect_idle.set()
+        self._reflect_thread_id: int | None = None
         self._manual_reflect_thread: threading.Thread | None = None
         self._call_depth = 0
         self._reflecting = False
@@ -281,6 +285,8 @@ class MemoryManager:
         thread = self._manual_reflect_thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=5.0)
+        if self._reflect_thread_id != threading.get_ident():
+            self._reflect_idle.wait(timeout=5.0)
         # Uninstalling an unused disabled manager must not initialize its store.
         store = self.__dict__.get("store")
         if store is not None:
@@ -615,13 +621,21 @@ class MemoryManager:
         on the ARC fleet). Stats/bookkeeping update when the pass completes.
         """
         if self.config.reflection.background:
-            thread = self._manual_reflect_thread
-            if thread is not None and thread.is_alive():
-                return ReflectionReport()  # a pass is already running — don't stack
+            with self._reflect_lock:
+                thread = self._manual_reflect_thread
+                if (
+                    self._reflecting
+                    or self._stop_reflect.is_set()
+                    or (thread is not None and thread.is_alive())
+                ):
+                    return ReflectionReport()  # a pass is already running — don't stack
+                self._reflecting = True
+                self._reflect_idle.clear()
 
             self._emit(ReflectionStarted(trigger=trigger))
 
             def _run() -> None:
+                self._reflect_thread_id = threading.get_ident()
                 try:
                     report = self.reflection_engine.consolidate_interruptible(
                         should_stop=self._stop_reflect.is_set,
@@ -633,6 +647,11 @@ class MemoryManager:
                 except Exception:
                     if not self._stop_reflect.is_set():
                         logger.warning("memory: background reflection failed", exc_info=True)
+                finally:
+                    with self._reflect_lock:
+                        self._reflecting = False
+                        self._reflect_thread_id = None
+                        self._reflect_idle.set()
 
             thread = threading.Thread(target=_run, name="memory-reflect", daemon=True)
             self._manual_reflect_thread = thread
@@ -878,9 +897,12 @@ class MemoryManager:
         await loop.run_in_executor(None, self._consolidate_after_task, ctx)
 
     def _consolidate_after_task(self, ctx: Any) -> None:
-        if self._reflecting or self._stop_reflect.is_set():
-            return
-        self._reflecting = True
+        with self._reflect_lock:
+            if self._reflecting or self._stop_reflect.is_set():
+                return
+            self._reflecting = True
+            self._reflect_idle.clear()
+            self._reflect_thread_id = threading.get_ident()
         try:
             if self.config.write.write_episodic:
                 self._write_episode(ctx)
@@ -898,7 +920,10 @@ class MemoryManager:
             if not self._stop_reflect.is_set():
                 logger.warning("memory: reflection failed", exc_info=True)
         finally:
-            self._reflecting = False
+            with self._reflect_lock:
+                self._reflecting = False
+                self._reflect_thread_id = None
+                self._reflect_idle.set()
 
     def _write_episode(self, ctx: Any) -> None:
         from aster.runtime.middleware import _AGENT_RESULT_NOT_SET

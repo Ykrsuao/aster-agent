@@ -304,6 +304,9 @@ class PredictStrategy(GenerationStrategy):
                 return validated_data
 
             except (PydanticValidationError, ValueError, TypeError, json.JSONDecodeError) as e:
+                # Recover the raw LLMResponse when UnifiedLLM raised during structured parsing.
+                if llm_response is None:
+                    llm_response = getattr(e, "_aster_raw_response", None)
                 # If we don't have raw_response_content yet but do have llm_response, try to extract it
                 if raw_response_content is None and llm_response is not None:
                     logger.debug("[PREDICT] Extracting raw content in exception handler")

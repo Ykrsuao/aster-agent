@@ -7,6 +7,7 @@ Uses otlp_store for trace storage/retrieval (OTLP JSON in SQLite).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -22,9 +23,9 @@ if TYPE_CHECKING:
     import litellm
 
 import yaml
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from aster.unifiedllm.registry import resolve_api_key_from_config
 
@@ -68,13 +69,45 @@ def _log_timing(operation: str, elapsed_ms: float, details: str = ""):
 # ============================================================================
 
 
+_PLAYGROUND_MAX_BODY_BYTES = 4 * 1024 * 1024
+_DEFAULT_PLAYGROUND_INFERENCE_TIMEOUT = 120.0
+
+
 class InferenceRequest(BaseModel):
     """Request model for LLM inference."""
 
-    messages: list[dict[str, Any]]
-    model: str
-    temperature: float = 0.7
-    max_tokens: int = 4096
+    messages: list[dict[str, Any]] = Field(min_length=1, max_length=500)
+    model: str = Field(min_length=1, max_length=256)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=4096, ge=1, le=32768)
+
+
+async def _enforce_playground_body_limit(request: Request) -> None:
+    """Reject oversized playground inference payloads before buffering them."""
+    raw_length = request.headers.get("content-length")
+    if raw_length and raw_length.isdecimal() and int(raw_length) > _PLAYGROUND_MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Playground request payload too large")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > _PLAYGROUND_MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Playground request payload too large")
+        chunks.append(chunk)
+    # Cache on Starlette Request so FastAPI body parsing reuses the already-read bytes.
+    request._body = b"".join(chunks)
+
+
+def _playground_inference_timeout() -> float:
+    raw = os.environ.get("ASTER_VIEWER_INFERENCE_TIMEOUT", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return _DEFAULT_PLAYGROUND_INFERENCE_TIMEOUT
 
 
 class CustomModel(BaseModel):
@@ -147,7 +180,7 @@ def get_known_api_key_patterns() -> list[str]:
 def load_custom_models() -> list[dict]:
     """Load custom models from file."""
     if CUSTOM_MODELS_FILE.exists():
-        with open(CUSTOM_MODELS_FILE) as f:
+        with open(CUSTOM_MODELS_FILE, encoding="utf-8") as f:
             data = json.load(f)
             if isinstance(data, list):
                 return [model for model in data if isinstance(model, dict)]
@@ -450,14 +483,18 @@ def get_trace_resource(session_id: str) -> dict:
 
 
 @router.get("/api/experiment/{experiment_id}/traces")
-def get_experiment_traces(experiment_id: str) -> dict:
-    """Return all spans for all sessions in an experiment, grouped by session."""
+def get_experiment_traces(experiment_id: str, limit: int = 200, offset: int = 0) -> dict:
+    """Return spans for sessions in an experiment, bounded by limit/offset."""
     sessions = otlp_store.list_sessions(experiment=experiment_id)
     if not sessions:
         raise HTTPException(status_code=404, detail=f"Experiment {experiment_id} not found")
 
+    bounded_limit = max(1, min(limit, 500))
+    bounded_offset = max(0, offset)
+    page_sessions = sessions[bounded_offset : bounded_offset + bounded_limit]
+
     result_sessions = []
-    for s in sessions:
+    for s in page_sessions:
         spans = otlp_store.get_session_spans(s["id"])
         result_sessions.append(
             {
@@ -470,6 +507,8 @@ def get_experiment_traces(experiment_id: str) -> dict:
     return {
         "experiment": experiment_id,
         "sessions": result_sessions,
+        "total_sessions": len(sessions),
+        "has_more": bounded_offset + bounded_limit < len(sessions),
     }
 
 
@@ -678,20 +717,38 @@ async def _collect(
     return response
 
 
-@router.post("/api/playground/inference")
+@router.post(
+    "/api/playground/inference",
+    dependencies=[Depends(_enforce_playground_body_limit)],
+)
 async def run_inference(request: InferenceRequest):
     """Run LLM inference with the specified model and messages."""
     try:
         import litellm
 
         model_config = get_model_config(request.model)
+        auth_enabled = bool(os.environ.get("ASTER_VIEWER_AUTH_TOKEN", "").strip())
+        allow_unconfigured = os.environ.get(
+            "ASTER_VIEWER_PLAYGROUND_ALLOW_UNCONFIGURED_MODELS", ""
+        ).strip().lower() in {"1", "true", "yes"}
+        if auth_enabled and model_config is None and not allow_unconfigured:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Model {request.model!r} is not configured on this viewer. "
+                    "Add it to the server-side models config or set "
+                    "ASTER_VIEWER_PLAYGROUND_ALLOW_UNCONFIGURED_MODELS=1."
+                ),
+            )
         normalized_messages = normalize_messages_for_api(request.messages)
+        timeout = _playground_inference_timeout()
 
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "model": request.model,
             "messages": normalized_messages,
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
+            "timeout": timeout,
         }
 
         has_tool_calls = any(
@@ -724,8 +781,9 @@ async def run_inference(request: InferenceRequest):
             if api_key:
                 kwargs["api_key"] = api_key
 
-        response = await litellm.acompletion(**kwargs)
-        raw_response = await _collect(response)  # type: ignore[arg-type]
+        hard_timeout = timeout + min(5.0, timeout)
+        response = await asyncio.wait_for(litellm.acompletion(**kwargs), timeout=hard_timeout)
+        raw_response = await asyncio.wait_for(_collect(response), timeout=hard_timeout)  # type: ignore[arg-type]
 
         choice = raw_response.choices[0]
         if not isinstance(choice, litellm.Choices):
@@ -750,6 +808,11 @@ async def run_inference(request: InferenceRequest):
             },
             "model": raw_response.model,
         }
+    except HTTPException:
+        raise
+    except TimeoutError as e:
+        log.warning("Playground inference timed out for model %r", request.model)
+        raise HTTPException(status_code=504, detail="Inference request timed out.") from e
     except ImportError as e:
         raise HTTPException(
             status_code=500,
@@ -757,4 +820,8 @@ async def run_inference(request: InferenceRequest):
             "Install it in the environment running ASTER with: uv pip install litellm",
         ) from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Inference error: {str(e)}") from e
+        log.exception("Playground inference failed for model %r", request.model)
+        raise HTTPException(
+            status_code=500,
+            detail="Inference failed; check viewer server logs for details.",
+        ) from e

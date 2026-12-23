@@ -17,6 +17,7 @@ import dataclasses
 import datetime
 import decimal
 import enum
+import math
 import pathlib
 import sys
 import typing
@@ -59,17 +60,27 @@ def type_key(cls: type) -> str:
     return f"{cls.__module__}:{cls.__qualname__}"
 
 
+_MAX_DECODE_DEPTH = 64
+_MAX_NDARRAY_NDIM = 32
+
+
 class Codec:
     """Encode any value the worker can express; decode only into ``types``."""
 
     def __init__(self, types: Mapping[str, type] | None = None, *, path_transform=None) -> None:
         self.types = dict(types or {})
         self.path_transform = path_transform
+        self._decode_depth = 0
 
     def dumps(self, value: Any) -> bytes:
         return msgpack.packb(value, default=self._encode, strict_types=True)
 
     def loads(self, data: bytes, *, unmapped_fields: tuple[str, ...] = ()) -> Any:
+        if self._decode_depth >= _MAX_DECODE_DEPTH:
+            raise CellSerializationError(
+                f"sandbox message nesting depth exceeded ({_MAX_DECODE_DEPTH})"
+            )
+        self._decode_depth += 1
         try:
             value = msgpack.unpackb(data, ext_hook=self._decode, strict_map_key=False)
             return self._map_paths(value, unmapped_fields) if self.path_transform else value
@@ -77,6 +88,8 @@ class Codec:
             raise
         except Exception as exc:  # noqa: BLE001 - corrupt or forged stream
             raise CellSerializationError(f"malformed sandbox message ({exc})") from exc
+        finally:
+            self._decode_depth -= 1
 
     def _map_paths(self, value, unmapped_fields: tuple[str, ...] = ()):
         if isinstance(value, str):
@@ -185,9 +198,20 @@ class Codec:
 def _ndarray(descr: Any, shape: list[int], body: Any) -> Any:
     import numpy as np
 
+    if not isinstance(shape, list) or len(shape) > _MAX_NDARRAY_NDIM:
+        raise CellSerializationError("invalid ndarray shape")
+    if any(not isinstance(dim, int) or isinstance(dim, bool) or dim < 0 for dim in shape):
+        raise CellSerializationError("ndarray shape dimensions must be non-negative integers")
+    expected_elements = math.prod(shape)
     dtype = np.dtype(descr)
     if dtype.hasobject:
+        if not isinstance(body, (list, tuple)) or len(body) != expected_elements:
+            raise CellSerializationError("ndarray object payload size does not match shape")
         return np.fromiter(body, dtype=object, count=len(body)).reshape(shape)
+    if not isinstance(body, (bytes, bytearray, memoryview)):
+        raise CellSerializationError("ndarray buffer payload must be bytes")
+    if len(body) != expected_elements * dtype.itemsize:
+        raise CellSerializationError("ndarray buffer size does not match shape and dtype")
     return np.frombuffer(body, dtype=dtype).reshape(shape).copy()
 
 

@@ -390,7 +390,12 @@ class PurePythonStrategy(CompositeStrategy):
                     )
                     turn_exception = error_name
 
-                    if session.api_errors_exhausted():
+                    from aster.runtime.actor import _is_context_window_error
+                    from aster.unifiedllm.retry import is_non_retryable_api_error
+
+                    if session.api_errors_exhausted() or (
+                        is_non_retryable_api_error(e) and not _is_context_window_error(e)
+                    ):
                         turn_final = True
                         turn_exception = "GenerationError"
                         raise GenerationError(

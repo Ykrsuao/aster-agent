@@ -304,7 +304,18 @@ class MemoryStore:
                 target.close()
             # An atomic, non-overwriting publish on the same filesystem. Unlike
             # replace()/POSIX rename(), link() cannot clobber a concurrently created file.
-            os.link(staged, destination)
+            # Fall back to exclusive-create copy on filesystems without hardlink support.
+            try:
+                os.link(staged, destination)
+            except FileExistsError:
+                raise
+            except OSError:
+                import shutil
+
+                with staged.open("rb") as src, destination.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                    dst.flush()
+                    os.fsync(dst.fileno())
         return destination
 
     def _check_embedding_contract(self) -> int | None:

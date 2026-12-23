@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 
 from aster.layered_config import load_layered_yaml
@@ -41,6 +43,74 @@ logger = logging.getLogger(__name__)
 
 _SECRETS_FILENAME = "secrets.yaml"
 _SECRETS_ENV_VAR = "ASTER_SECRETS"
+
+_LOADED_SECRET_ENV_LOCK = threading.Lock()
+_LOADED_SECRET_ENV_VARS: set[str] = set()
+
+_SENSITIVE_ENV_EXACT = frozenset(
+    {
+        "API_KEY",
+        "AUTH_TOKEN",
+        "ACCESS_TOKEN",
+        "REFRESH_TOKEN",
+        "SESSION_TOKEN",
+        "ID_TOKEN",
+        "CLIENT_SECRET",
+        "SECRET_KEY",
+        "PRIVATE_KEY",
+        "PASSWORD",
+        "PASSWD",
+        "ASTER_VIEWER_AUTH_TOKEN",
+        "AWS_SESSION_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+    }
+)
+_SENSITIVE_ENV_SUFFIXES = (
+    "_API_KEY",
+    "_AUTH_TOKEN",
+    "_ACCESS_TOKEN",
+    "_REFRESH_TOKEN",
+    "_SESSION_TOKEN",
+    "_ID_TOKEN",
+    "_CLIENT_SECRET",
+    "_SECRET_KEY",
+    "_SECRET_ACCESS_KEY",
+    "_PRIVATE_KEY",
+    "_PASSWORD",
+    "_PASSWD",
+)
+
+
+def loaded_secret_env_vars() -> frozenset[str]:
+    """Return environment variable names declared in loaded ``secrets.yaml`` files."""
+    with _LOADED_SECRET_ENV_LOCK:
+        return frozenset(_LOADED_SECRET_ENV_VARS)
+
+
+def _is_sensitive_env_var(name: str, declared_secrets_upper: frozenset[str]) -> bool:
+    upper = name.upper()
+    if upper in declared_secrets_upper or upper in _SENSITIVE_ENV_EXACT:
+        return True
+    return upper.endswith(_SENSITIVE_ENV_SUFFIXES)
+
+
+def sanitize_subprocess_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    inherit_secrets: bool = False,
+) -> dict[str, str]:
+    """Return a subprocess env mapping stripped of secret/credential variables.
+
+    Preserves standard runtime variables (PATH, HOME, VIRTUAL_ENV, etc.) while
+    stripping variables declared in ``secrets.yaml`` and known credential patterns
+    so agent-executed shell commands cannot exfiltrate host API keys or tokens.
+    """
+    source = os.environ if env is None else env
+    if inherit_secrets:
+        return dict(source)
+    with _LOADED_SECRET_ENV_LOCK:
+        declared_upper = frozenset(k.upper() for k in _LOADED_SECRET_ENV_VARS)
+    return {k: v for k, v in source.items() if not _is_sensitive_env_var(k, declared_upper)}
 
 
 def load_secrets_into_env() -> list[str]:
@@ -65,15 +135,20 @@ def load_secrets_into_env() -> list[str]:
         return []
 
     applied: list[str] = []
+    declared: list[str] = []
     for name, value in env_map.items():
         if value is None:
             continue
         key = str(name)
+        declared.append(key)
         if key in os.environ:
             # A value already set in the process or shell takes priority.
             continue
         os.environ[key] = str(value)
         applied.append(key)
+    if declared:
+        with _LOADED_SECRET_ENV_LOCK:
+            _LOADED_SECRET_ENV_VARS.update(declared)
     return applied
 
 
@@ -124,9 +199,9 @@ def _write_secret_envs(path, values: dict[str, str], *, create_only=False) -> by
         if not isinstance(value, str) or not value:
             raise ValueError("Secret value cannot be empty")
     path = Path(path).resolve()
-    original = path.read_text() if path.exists() else None
+    original = path.read_text(encoding="utf-8") if path.exists() else None
     try:
-        with path.open() as source:
+        with path.open(encoding="utf-8") as source:
             data = yaml.safe_load(source) or {}
     except FileNotFoundError:
         data = {}
@@ -153,7 +228,7 @@ def _write_secret_envs(path, values: dict[str, str], *, create_only=False) -> by
             stream.flush()
             os.fsync(stream.fileno())
         owned = temporary.read_bytes()
-        if (path.read_text() if path.exists() else None) != original:
+        if (path.read_text(encoding="utf-8") if path.exists() else None) != original:
             raise ValueError(f"Secrets file {path} changed during write; retry after reloading")
         os.replace(temporary, path)
         return owned
@@ -162,7 +237,14 @@ def _write_secret_envs(path, values: dict[str, str], *, create_only=False) -> by
             temporary.unlink(missing_ok=True)
 
 
-__all__ = ["load_secrets_into_env", "write_secret_env", "new_secret_env", "new_secret_envs"]
+__all__ = [
+    "load_secrets_into_env",
+    "loaded_secret_env_vars",
+    "sanitize_subprocess_env",
+    "write_secret_env",
+    "new_secret_env",
+    "new_secret_envs",
+]
 
 
 def write_secret_env(path, name: str, value: str) -> None:

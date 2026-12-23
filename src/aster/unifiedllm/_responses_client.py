@@ -226,6 +226,7 @@ class ResponsesClient(UnifiedLLM):
 
         usage = _unifiedllm_mod._extract_usage(raw_response)
         if usage:
+            _unifiedllm_mod._record_llm_metric("token_usage", usage)
             _unifiedllm_mod._update_token_calibration(
                 effective_model,
                 input_messages,
@@ -331,6 +332,7 @@ class ResponsesClient(UnifiedLLM):
 
         usage = _unifiedllm_mod._extract_usage(raw_response)
         if usage:
+            _unifiedllm_mod._record_llm_metric("token_usage", usage)
             _unifiedllm_mod._update_token_calibration(
                 effective_model,
                 input_messages,
@@ -381,9 +383,16 @@ class ResponsesClient(UnifiedLLM):
         if response.tool_calls:
             response.finish_reason = _finish_reason_for_tool_calls(response.finish_reason)
         elif output_model:
-            response.parsed = _instantiate_output_model(
-                output_model, extract_and_parse_json(response.content)
-            )
+            try:
+                response.parsed = _instantiate_output_model(
+                    output_model, extract_and_parse_json(response.content)
+                )
+            except Exception as exc:
+                try:
+                    exc._aster_raw_response = response  # type: ignore[attr-defined]
+                except AttributeError, TypeError:
+                    pass
+                raise
         return response
 
     @staticmethod

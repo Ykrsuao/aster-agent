@@ -332,6 +332,32 @@ class Agent(metaclass=AgentMeta):
                         logger.debug(
                             "Failed to close ShellTools during Agent.aclose()", exc_info=True
                         )
+            # Close instance-owned alias clients created lazily for string @strategy(llm=...)
+            # or decision_model aliases without touching caller-supplied shared clients.
+            import inspect as _inspect
+
+            for cache_attr in (
+                "_strategy_llm_alias_cache",
+                "_strategy_decision_model_alias_cache",
+            ):
+                alias_cache = attributes.get(cache_attr)
+                if not isinstance(alias_cache, dict):
+                    continue
+                clients = list(alias_cache.values())
+                alias_cache.clear()
+                for client in clients:
+                    close = getattr(client, "aclose", None) or getattr(client, "close", None)
+                    if not callable(close):
+                        continue
+                    try:
+                        res = close()
+                        if _inspect.isawaitable(res):
+                            await res
+                    except Exception:
+                        logger.debug(
+                            "Failed to close cached alias client during Agent.aclose()",
+                            exc_info=True,
+                        )
 
     @no_trace
     @hidden

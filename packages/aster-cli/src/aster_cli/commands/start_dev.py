@@ -171,7 +171,7 @@ def command(port: int, host: str, db_path_opt: str | None):
             pid = _find_pid_on_port(port)
             pid_suffix = f" by process {pid}" if pid else ""
             click.secho(
-                f"[Errno 48] error while attempting to bind on address "
+                f"[Errno {exc.errno}] error while attempting to bind on address "
                 f"('{host}', {port}): address already in use{pid_suffix}",
                 fg="red",
                 err=True,

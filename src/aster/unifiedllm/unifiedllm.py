@@ -1109,9 +1109,16 @@ class CompletionClient(UnifiedLLM):
             parseable_content = turn.content or reasoning or ""
             if not turn.content and reasoning:
                 _record_llm_metric("reasoning_as_structured_output")
-            turn.parsed = _instantiate_output_model(
-                output_model, extract_and_parse_json(parseable_content)
-            )
+            try:
+                turn.parsed = _instantiate_output_model(
+                    output_model, extract_and_parse_json(parseable_content)
+                )
+            except Exception as exc:
+                try:
+                    exc._aster_raw_response = turn  # type: ignore[attr-defined]
+                except AttributeError, TypeError:
+                    pass
+                raise
         return turn
 
     def __init__(

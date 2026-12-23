@@ -16,12 +16,15 @@ from typing import Any, TypeVar
 
 from aster.task_budget import TaskBudgetError
 from aster.unifiedllm.admission import AdmissionError
+from aster.unifiedllm.cooldown import retry_after_delay
 from aster.unifiedllm.errors import EmptyContentError
 from aster.unifiedllm.retry_config import RetryConfig
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+_RETRIES_EXHAUSTED_ATTR = "_aster_retries_exhausted"
 
 # Provider/LiteLLM error substrings to fall back on when an error only carries a
 # stringified form (e.g. raw gateway HTML) without a usable ``.status_code`` or a
@@ -34,6 +37,7 @@ _RETRYABLE_STATUS_PHRASES: dict[int, tuple[str, ...]] = {
     502: ("bad gateway", "badgatewayerror"),
     503: ("service unavailable", "serviceunavailableerror", "server unavailable"),
     504: ("gateway timeout", "gateway time-out"),
+    529: ("overloaded", "overloaded_error"),
 }
 
 # Endpoint failures often arrive without a useful HTTP status. Match exception
@@ -202,6 +206,49 @@ def _is_retryable_error(error: Exception, config: RetryConfig) -> tuple[bool, bo
     return False, False
 
 
+def _mark_retries_exhausted(error: Exception) -> None:
+    """Tag an exception whose inner unifiedllm retry budget was already spent."""
+    try:
+        setattr(error, _RETRIES_EXHAUSTED_ATTR, True)
+    except AttributeError, TypeError:
+        pass
+
+
+def is_non_retryable_api_error(error: Exception) -> bool:
+    """Return True when outer strategies must not amplify *error* with extra retries.
+
+    Matches two cases:
+    1. Inner ``unifiedllm`` retry already attempted and exhausted retries.
+    2. A structured HTTP 4xx client error (400/401/403/404/422, excluding 408/429).
+    """
+    if getattr(error, _RETRIES_EXHAUSTED_ATTR, False):
+        return True
+    status_code = getattr(error, "status_code", None)
+    if not isinstance(status_code, int) or isinstance(status_code, bool):
+        response = getattr(error, "response", None)
+        status_code = getattr(response, "status_code", None)
+    return (
+        isinstance(status_code, int)
+        and not isinstance(status_code, bool)
+        and 400 <= status_code < 500
+        and status_code not in {408, 429}
+    )
+
+
+def _compute_retry_delay(
+    error: Exception,
+    attempt: int,
+    config: RetryConfig,
+    is_rate_limit: bool,
+) -> float:
+    delay = _calculate_delay(attempt, config, is_rate_limit)
+    retry_after = retry_after_delay(error)
+    if retry_after is not None:
+        capped = min(retry_after, config.max_delay) if config.max_delay > 0 else retry_after
+        delay = max(delay, capped)
+    return delay
+
+
 async def with_retry(
     func: Callable[..., Any],
     *args: Any,
@@ -226,6 +273,7 @@ async def with_retry(
     config = config or RetryConfig()
     last_error: Exception | None = None
     attempt = 0
+    deadline = time.monotonic() + config.total_timeout if config.total_timeout is not None else None
 
     # Calculate max attempts: normal retries + potential rate limit extra retries
     max_total_attempts = config.max_retries + 1 + config.rate_limit_extra_retries
@@ -250,14 +298,23 @@ async def with_retry(
                 # Rate limits can retry up to max_retries + rate_limit_extra_retries
                 total_rate_limit_allowed = config.max_retries + config.rate_limit_extra_retries
                 if attempt >= total_rate_limit_allowed:
+                    if attempt > 0:
+                        _mark_retries_exhausted(e)
                     raise
             else:
                 # Non-rate-limit errors only get normal retries
                 if attempt >= config.max_retries:
+                    if attempt > 0:
+                        _mark_retries_exhausted(e)
                     raise
 
-            # Calculate delay
-            delay = _calculate_delay(attempt, config, is_rate_limit)
+            # Calculate delay (honoring HTTP Retry-After when present)
+            delay = _compute_retry_delay(e, attempt, config, is_rate_limit)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or delay > remaining:
+                    _mark_retries_exhausted(e)
+                    raise
 
             # Determine max retries for logging
             max_for_logging = (
@@ -311,6 +368,7 @@ def sync_retry(
     config = config or RetryConfig()
     last_error: Exception | None = None
     attempt = 0
+    deadline = time.monotonic() + config.total_timeout if config.total_timeout is not None else None
 
     # Calculate max attempts: normal retries + potential rate limit extra retries
     max_total_attempts = config.max_retries + 1 + config.rate_limit_extra_retries
@@ -331,14 +389,23 @@ def sync_retry(
             if is_rate_limit:
                 total_rate_limit_allowed = config.max_retries + config.rate_limit_extra_retries
                 if attempt >= total_rate_limit_allowed:
+                    if attempt > 0:
+                        _mark_retries_exhausted(e)
                     raise
             else:
                 # Non-rate-limit errors only get normal retries
                 if attempt >= config.max_retries:
+                    if attempt > 0:
+                        _mark_retries_exhausted(e)
                     raise
 
-            # Calculate delay
-            delay = _calculate_delay(attempt, config, is_rate_limit)
+            # Calculate delay (honoring HTTP Retry-After when present)
+            delay = _compute_retry_delay(e, attempt, config, is_rate_limit)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or delay > remaining:
+                    _mark_retries_exhausted(e)
+                    raise
 
             # Determine max retries for logging
             max_for_logging = (

@@ -45,18 +45,20 @@ class JournalFileWriter:
         self._default_session: str | None = None
 
     def path_for_session(self, session_id: str | None) -> Path:
+        from aster.tracing._otlp_file_exporter import safe_session_file
+
         if not session_id:
             with self._lock:
                 if self._default_session is None:
                     self._default_session = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
                 session_id = self._default_session
-        return self.trace_dir / f"{session_id}.aster.jsonl"
+        return safe_session_file(self.trace_dir, session_id, ".aster.jsonl")
 
     def append(self, session_id: str | None, record: dict[str, Any]) -> None:
         path = self.path_for_session(session_id)
         line = json.dumps(record, separators=(",", ":"), ensure_ascii=False, default=str)
         with self._lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            self.trace_dir.mkdir(parents=True, exist_ok=True)
             if path not in self._initialized_files:
                 if not path.exists() or path.stat().st_size == 0:
                     manifest = {

@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
@@ -26,6 +28,30 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from aster.tracing._otlp_serialize import build_resource_spans
 
 log = logging.getLogger(__name__)
+
+
+def safe_session_file(base_dir: Path, session_id: Any, suffix: str) -> Path:
+    """Return ``base_dir / f"{session_id}{suffix}"`` after rejecting path traversal."""
+    raw = str(session_id)
+    if (
+        not raw
+        or raw in {".", ".."}
+        or "\x00" in raw
+        or "/" in raw
+        or "\\" in raw
+        or (os.sep and os.sep in raw)
+        or (os.altsep and os.altsep in raw)
+    ):
+        raise ValueError(f"Unsafe session_id for file export: {raw!r}")
+    filename = f"{raw}{suffix}"
+    rel = Path(filename)
+    if rel.is_absolute() or rel.drive or rel.parts != (filename,):
+        raise ValueError(f"Unsafe session_id for file export: {raw!r}")
+    root = base_dir.resolve()
+    target = (root / filename).resolve()
+    if target.parent != root:
+        raise ValueError(f"Session export path escaped trace directory: {raw!r}")
+    return base_dir / filename
 
 
 class OtlpJsonFileExporter(SpanExporter):
@@ -71,7 +97,7 @@ class OtlpJsonFileExporter(SpanExporter):
                 resource_spans = build_resource_spans(file_spans)
                 payload = {"resourceSpans": resource_spans}
                 line = json.dumps(payload, separators=(",", ":"), default=str) + "\n"
-                with self._lock, open(target_file, "a") as fh:
+                with self._lock, open(target_file, "a", encoding="utf-8") as fh:
                     fh.write(line)
         except Exception as e:
             log.warning("Error exporting spans: %s", e, exc_info=True)
@@ -82,7 +108,7 @@ class OtlpJsonFileExporter(SpanExporter):
         """Determine the output file based on the span's ``session.id``."""
         session_id = (span.attributes or {}).get("session.id")
         if session_id:
-            return self.trace_dir / f"{session_id}.jsonl"
+            return safe_session_file(self.trace_dir, session_id, ".jsonl")
         # Lazy-create a fallback file for spans without session.id
         if self._default_file is None:
             with self._lock:
@@ -97,7 +123,7 @@ class OtlpJsonFileExporter(SpanExporter):
         """Create the file if it doesn't exist yet (thread-safe)."""
         with self._lock:
             if path not in self._initialized_files:
-                path.parent.mkdir(parents=True, exist_ok=True)
+                self.trace_dir.mkdir(parents=True, exist_ok=True)
                 path.touch()
                 self._initialized_files.add(path)
 

@@ -252,6 +252,7 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 # Keep same-named test packages in workspace projects distinct.
 consider_namespace_packages = true
 # A hang is a failure, not a pending result. Without this a test that wedges —
@@ -297,7 +298,6 @@ markers = [
 filterwarnings = [
     "ignore::DeprecationWarning:litellm.*",
     "ignore::DeprecationWarning:aiohttp.*",
-    "ignore:coroutine.*was never awaited:RuntimeWarning",
     "ignore:Pydantic serializer warnings:UserWarning",
     "ignore::FutureWarning:aster.strategies",
 ]

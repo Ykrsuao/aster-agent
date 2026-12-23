@@ -299,6 +299,8 @@ class CodeActSession:
     sandbox_executor: Any = field(default=None)  # SandboxedExecutor when backend="sandbox"
     execution_count: int = 0
     loop_guard: LoopGuard | None = None
+    max_tool_calls: int | None = None
+    tool_call_count: int = 0
 
     def __post_init__(self) -> None:
         """Initialize OutAccessor for Jupyter-style Out[n] access."""
@@ -310,6 +312,8 @@ class CodeActSession:
 
     def is_exhausted(self) -> bool:
         if self.max_iterations is not None and self.iteration >= self.max_iterations:
+            return True
+        if self.max_tool_calls is not None and self.tool_call_count >= self.max_tool_calls:
             return True
         return self.error_count >= self.max_retries
 
@@ -352,6 +356,12 @@ class CodeActSession:
             return GenerationError(
                 f"Generation failed after {self.error_count} errors (max_retries={self.max_retries}). "
                 f"Unable to generate valid code for `{self.target_method_name}`."
+            )
+        if self.max_tool_calls is not None and self.tool_call_count >= self.max_tool_calls:
+            return GenerationError(
+                f"Generation failed after {self.tool_call_count} tool calls "
+                f"(max_tool_calls={self.max_tool_calls}). "
+                f"Unable to complete `{self.target_method_name}`."
             )
         return GenerationError(
             MAX_ITERATIONS_MESSAGE.format(
@@ -948,6 +958,7 @@ Standard Python builtins and agent instance (`self`) are available."""
             loop_guard=(
                 LoopGuard(self.config.loop_guard) if self.config.loop_guard is not None else None
             ),
+            max_tool_calls=self.config.max_tool_calls,
         )
         # Publish to the caller so execute()'s finally can tear down the worker.
         session_holder["session"] = session
@@ -1079,7 +1090,12 @@ Standard Python builtins and agent instance (`self`) are available."""
                         exc_info=True,
                     )
                     turn_state.exception = error_name
-                    if session.api_errors_exhausted():
+                    from aster.runtime.actor import _is_context_window_error
+                    from aster.unifiedllm.retry import is_non_retryable_api_error
+
+                    if session.api_errors_exhausted() or (
+                        is_non_retryable_api_error(e) and not _is_context_window_error(e)
+                    ):
                         turn_state.is_final = True
                         raise GenerationError(
                             f"LLM API error after {session.max_retries} retries. "
@@ -1466,11 +1482,25 @@ Standard Python builtins and agent instance (`self`) are available."""
         # If one cell fails, subsequent cells likely depend on its output
         # and would cascade into confusing errors.
         for index, tool_call in enumerate(tool_calls):
+            if (
+                session.max_tool_calls is not None
+                and session.tool_call_count >= session.max_tool_calls
+            ):
+                self._defer_tool_calls(
+                    tool_calls[index:],
+                    runtime,
+                    session,
+                    llm_response_id,
+                    f"Not executed: max_tool_calls ({session.max_tool_calls}) reached.",
+                    emit_python_output=False,
+                )
+                return _ToolCallsResult()
             if feedback := self._tool_boundary_feedback(runtime):
                 self._defer_tool_calls(
                     tool_calls[index:], runtime, session, llm_response_id, feedback
                 )
                 return _ToolCallsResult()
+            session.tool_call_count += 1
             guard = session.loop_guard
             if guard is None:
                 result = await self._process_one_tool_call(
