@@ -7,7 +7,7 @@ There is no flattened-turn order ledger or public-content fingerprint.
 """
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 from aster._immutable_json import freeze, json_containers
 from aster.llm_types import AssistantPart, AssistantReasoning, AssistantText, LLMResponse, ToolCall
@@ -241,7 +241,11 @@ def project_turn(
         )
     result: list[dict[str, Any]] = []
     for part in turn.parts:
-        native = json_containers(part.native) if compatible and part.native is not None else None
+        native: dict[str, Any] | None = (
+            cast(dict[str, Any], json_containers(part.native))
+            if compatible and part.native is not None
+            else None
+        )
         if isinstance(part, ToolCall):
             item = native or {"type": "function_call"}
             item.update(call_id=part.id, name=part.name, arguments=part.arguments)

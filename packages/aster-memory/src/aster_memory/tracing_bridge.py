@@ -62,7 +62,8 @@ def _attr_safe(value: Any) -> Any | None:
 
 def install_tracing_bridge(manager: MemoryManager) -> list[Callable[[], None]]:
     """Subscribe the span-event handlers; returns unsubscribe closures."""
-    if _ot_trace is None:
+    ot_trace = _ot_trace
+    if ot_trace is None:
         return []
     db_path = manager.store.path
     base_attrs: dict[str, Any] = {
@@ -72,7 +73,7 @@ def install_tracing_bridge(manager: MemoryManager) -> list[Callable[[], None]]:
 
     def _handler_for(span_event_name: str) -> Callable[[object], None]:
         def handler(event: object) -> None:
-            span = _ot_trace.get_current_span()
+            span = ot_trace.get_current_span()
             if not span.get_span_context().is_valid or not span.is_recording():
                 return
             attrs = dict(base_attrs)

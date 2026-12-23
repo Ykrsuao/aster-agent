@@ -141,9 +141,10 @@ def compact_dynamic_context(
 
     update = ContextUpdate(reset=not complete, blocks=changed)
     replacement = _context_update_message(update)
-    messages[-1] = {"role": "user", "content": replacement.content}
+    replacement_content = replacement.content or ""
+    messages[-1] = {"role": "user", "content": replacement_content}
     rendered = (*rendered_messages[:-1], replacement)
-    return update, rendered, len(replacement.content) - len(source.content)
+    return update, rendered, len(replacement_content) - len(source.content)
 
 
 def _partition(

@@ -720,14 +720,12 @@ class SessionStore:
                 connection.close()
         except (OSError, sqlite3.Error) as error:
             # An unavailable database is not a missing session; retain extended I/O details.
-            if (
-                raise_io_errors
-                and getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_IOERR
-            ):
+            errorcode = getattr(error, "sqlite_errorcode", 0)
+            if raise_io_errors and errorcode & 0xFF == sqlite3.SQLITE_IOERR:
                 error.add_note(
                     f"Session database {path}: SQLite "
                     f"{getattr(error, 'sqlite_errorname', 'SQLITE_IOERR')} "
-                    f"(code {error.sqlite_errorcode})"
+                    f"(code {errorcode})"
                 )
                 raise
             logger.debug("Could not summarize session database %s", path, exc_info=True)

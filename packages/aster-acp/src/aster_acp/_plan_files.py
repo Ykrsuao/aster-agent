@@ -60,9 +60,12 @@ def _parse(code: str) -> _Request | None:
         if keyword.arg not in names or keyword.arg in values:
             return None
         values[keyword.arg] = keyword.value
-    if any(not isinstance(value, ast.Constant) for value in values.values()):
-        return None
-    return _Request(target.attr, tuple(sorted((name, node.value) for name, node in values.items())))
+    constants: list[tuple[str, Any]] = []
+    for name, node in values.items():
+        if not isinstance(node, ast.Constant):
+            return None
+        constants.append((name, node.value))
+    return _Request(target.attr, tuple(sorted(constants)))
 
 
 @dataclass(frozen=True)

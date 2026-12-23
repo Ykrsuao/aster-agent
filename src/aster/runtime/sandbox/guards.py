@@ -152,7 +152,7 @@ def _abi_fs_mask(abi: int) -> int:
 
 def seccomp_supported() -> bool:
     """True if this process can install a seccomp filter (probe in a child)."""
-    if _NR_SECCOMP < 0:
+    if sys.platform != "linux" or _NR_SECCOMP < 0:
         return False
     pid = os.fork()
     if pid == 0:  # pragma: no cover - child branch
@@ -222,6 +222,8 @@ def apply_rlimits(*, max_memory_mb: int = 0, max_cpu_seconds: int = 0) -> None:
     so an absolute cap below that baseline would break it instantly. The cap is
     ``current VmSize + max_memory_mb`` — i.e. how much more the cell may allocate.
     """
+    if sys.platform == "win32":
+        raise OSError("resource limits are unavailable on Windows")
     import resource
 
     if max_memory_mb and max_memory_mb > 0:
@@ -264,6 +266,8 @@ def apply_landlock(rules: list[LandlockRule]) -> None:
     (system) paths are skipped. Requires Landlock ABI >= 1. Irrevocable once
     ``landlock_restrict_self`` returns.
     """
+    if sys.platform != "linux":
+        raise OSError("Landlock is not available on this kernel")
     abi = landlock_abi()
     if abi < 1:
         raise OSError("Landlock is not available on this kernel")

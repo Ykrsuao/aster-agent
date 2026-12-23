@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 from urllib.parse import urlsplit
 
 from aster.paths import get_user_dir
@@ -48,7 +48,7 @@ def _has_duplicates(value: Mapping[str, Any]) -> bool:
     return isinstance(value, _JSONObject) and bool(value.duplicates)
 
 
-def _text(value: Any, *, empty: bool = True) -> bool:
+def _text(value: Any, *, empty: bool = True) -> TypeGuard[str]:
     return (
         isinstance(value, str)
         and (empty or bool(value.strip()))

@@ -55,17 +55,21 @@ def _mime_hints(block: Mapping[str, Any]) -> set[str]:
     # conflicting Word data URL. Unknown bytes are never fetched or decoded.
     nodes = [block]
     kind = block.get("type")
-    keys = {
-        "image_url": ("image_url",),
-        "image": ("source",),
-        "video_url": ("video_url",),
-        "video": ("source",),
-        "input_audio": ("input_audio",),
-        "audio_url": ("audio_url",),
-        "audio": ("source",),
-        "file": ("file",),
-        "document": ("source",),
-    }.get(kind, ())
+    keys = (
+        {
+            "image_url": ("image_url",),
+            "image": ("source",),
+            "video_url": ("video_url",),
+            "video": ("source",),
+            "input_audio": ("input_audio",),
+            "audio_url": ("audio_url",),
+            "audio": ("source",),
+            "file": ("file",),
+            "document": ("source",),
+        }.get(kind, ())
+        if isinstance(kind, str)
+        else ()
+    )
     for key in keys:
         if isinstance(block.get(key), Mapping):
             nodes.append(block[key])
@@ -89,7 +93,8 @@ def attachment_kind(block: Mapping[str, Any]) -> AttachmentKind | None:
     A file counts as ``"pdf"`` only when its MIME type is exactly
     ``application/pdf``; a ``.pdf`` name or a file ID alone is not enough.
     """
-    kind = _KINDS.get(block.get("type"))
+    raw_type = block.get("type")
+    kind = _KINDS.get(raw_type) if isinstance(raw_type, str) else None
     if kind is None:
         return None
     hints = _mime_hints(block)

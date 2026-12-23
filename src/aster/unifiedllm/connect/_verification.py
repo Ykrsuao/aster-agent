@@ -23,6 +23,7 @@ listing facts still apply.
 import hashlib
 import json
 from copy import deepcopy
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from aster.unifiedllm.reasoning import ReasoningConfig, apply_reasoning_level
@@ -60,7 +61,7 @@ _SECRETS = {
 }
 
 
-def _safe(value):
+def _safe(value: Any) -> Any:
     """Return a JSON-only copy of ``value``; raise ValueError on secrets or objects.
 
     Dicts with a credential-like key (``api_key``, ``authorization``, ...) and

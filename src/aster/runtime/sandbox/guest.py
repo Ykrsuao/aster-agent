@@ -10,12 +10,13 @@ import os
 import struct
 import sys
 import threading
+from typing import Any, BinaryIO, cast
 
 if sys.platform == "win32":
     # Windows ProcessContainer (AppContainer) cannot load WMI/COM; disabling
     # _wmi makes stdlib platform.uname()/machine() fall back cleanly to
     # sys.getwindowsversion() instead of hitting SEH 0xc06d007e.
-    sys.modules.setdefault("_wmi", None)
+    sys.modules.setdefault("_wmi", cast(Any, None))
 
 from aster.errors.formatting import format_error_for_llm as _FORMAT_ERROR_DEFAULT
 from aster.runtime.sandbox import wire
@@ -24,17 +25,19 @@ from aster.runtime.sandbox.protocol import MAX_FRAME_BYTES, frame
 from aster.runtime.sandbox.serialization import dto_to_wire, result_to_dto
 from aster.runtime.sandbox.worker import ChildBroker, ParentAgentProxy, build_namespace
 
-_OUTPUT = None
-_INPUT = None
+_OUTPUT: BinaryIO | None = None
+_INPUT: BinaryIO | None = None
 
 
 class Connection:
     def send_bytes(self, data):
+        assert _OUTPUT is not None
         _OUTPUT.write(frame(data))
 
     def recv(self):
         import cloudpickle
 
+        assert _INPUT is not None
         header = _INPUT.read(4)
         if not header:
             raise EOFError
@@ -86,6 +89,8 @@ def cell_state_function(namespace, input_names):
 
 
 def apply_limits(config):
+    if sys.platform == "win32":
+        return 0
     import resource
 
     if config["max_memory_mb"] and sys.platform == "linux":

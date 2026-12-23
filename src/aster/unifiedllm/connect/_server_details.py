@@ -19,6 +19,7 @@ import asyncio
 import json
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
 import httpx
@@ -64,7 +65,7 @@ def token_limit(value):
     return int(value) if value > 0 else None
 
 
-def positive_integer(value):
+def positive_integer(value: object) -> TypeGuard[int | float]:
     """Return True if ``value`` is a valid token limit (see ``token_limit``)."""
     return token_limit(value) is not None
 
@@ -84,7 +85,7 @@ def string_list(value):
     return isinstance(value, list) and len(value) <= 100 and all(safe_string(v, 200) for v in value)
 
 
-def listing_facts(item):
+def listing_facts(item) -> dict[str, Any]:
     """Copy the known, validated fields of one model listing record.
 
     Keeps the ID, token limits, names/descriptions, modality and parameter
@@ -250,24 +251,20 @@ def merge_group(model, group, source):
     facts, fields = {}, {}
     for name in ("max_input_tokens", "max_output_tokens"):
         value = group.get(name)
-        if positive_integer(value):
-            old = model.get(name)
-            model[name] = (
-                min(token_limit(old), token_limit(value))
-                if positive_integer(old)
-                else token_limit(value)
-            )
+        if (limit := token_limit(value)) is not None:
+            old_limit = token_limit(model.get(name))
+            model[name] = min(old_limit, limit) if old_limit is not None else limit
             facts[name] = value
             fields[name] = "data[]." + name
     # The input limit may not exceed the model's total context limit, even
     # if the group reports a larger one.
     contexts = [
-        token_limit(model[k])
+        limit
         for k in ("context_window", "context_length")
-        if positive_integer(model.get(k))
+        if (limit := token_limit(model.get(k))) is not None
     ]
-    if contexts and positive_integer(model.get("max_input_tokens")):
-        model["max_input_tokens"] = min(token_limit(model["max_input_tokens"]), *contexts)
+    if contexts and (input_limit := token_limit(model.get("max_input_tokens"))) is not None:
+        model["max_input_tokens"] = min(input_limit, *contexts)
     for name in (
         "supports_vision",
         "supports_function_calling",
@@ -537,11 +534,8 @@ async def server_details(
         fields = {k: "data[]." + k for k in selected if k not in {"id", "media_source"}}
         # The listing may say which field a value came from; accept only
         # these known field paths, never arbitrary text from the record.
-        for key, value in (
-            raw.get("metadata_fields", {}).items()
-            if isinstance(raw.get("metadata_fields"), dict)
-            else ()
-        ):
+        metadata_fields = raw.get("metadata_fields")
+        for key, value in metadata_fields.items() if isinstance(metadata_fields, dict) else ():
             if key in selected and value in {
                 "data[].context_window",
                 "data[].context_length",

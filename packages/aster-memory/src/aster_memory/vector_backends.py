@@ -118,7 +118,7 @@ class SqliteVecVectorIndex:
         if dim <= 0:
             raise ValueError("sqlite-vec backend requires a positive embedding dim")
         try:
-            import sqlite_vec
+            import sqlite_vec  # type: ignore[import-not-found]
         except ImportError as e:  # pragma: no cover - exercised only without the dep
             raise ImportError(
                 "The 'sqlite_vec' backend requires the sqlite-vec package. "
@@ -196,8 +196,8 @@ class ChromaVectorIndex:
                 namespace.encode("ascii") + b"\0" + os.fsencode(canonical_path)
             ).hexdigest()[:32]
         try:
-            import chromadb
-            from chromadb.config import Settings
+            import chromadb  # type: ignore[import-not-found]
+            from chromadb.config import Settings  # type: ignore[import-not-found]
         except ImportError as e:  # pragma: no cover - exercised only without the dep
             raise ImportError(
                 "The Chroma backends require the chromadb package. "

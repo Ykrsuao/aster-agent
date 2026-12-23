@@ -322,6 +322,7 @@ def run_stage(
     import os
     from dataclasses import asdict
     from pathlib import Path
+    from typing import Any, cast
 
     import click
     import yaml
@@ -344,7 +345,7 @@ def run_stage(
     from ._connect_prompts import parse_media_inputs
 
     try:
-        mode_kwargs = (
+        mode_kwargs: dict[str, Any] = (
             {"structured_output_mode": structured_output_mode} if structured_output_mode_set else {}
         )
         if structured_output_mode_set:
@@ -624,10 +625,12 @@ def run_stage(
                         context_window=context_window,
                         cache_enabled=cache_enabled,
                         **mode_kwargs,
-                        media_inputs=declared_media,
+                        media_inputs=cast(list[str] | None, declared_media),
                         decision_image_transport=decision_image_transport,
                         typesafe_danger_zone_images=typesafe_danger_zone_images,
-                        test_media_inputs=parse_media_inputs(test_media_inputs),
+                        test_media_inputs=cast(
+                            list[str] | None, parse_media_inputs(test_media_inputs)
+                        ),
                         reasoning_levels=levels,
                         session_checks=stage in {"session", "all"}
                         and style not in connect.DECISION_API_STYLES,
@@ -676,6 +679,7 @@ def run_stage(
             elif stage == "plan":
                 if not model or not api_style:
                     raise click.UsageError("Plan requires MODEL and --api-style")
+                assert proposal is not None
                 data = asdict(proposal)
                 ok = True
             elif stage == "interfaces":
@@ -707,6 +711,7 @@ def run_stage(
 
                 with view.quiet_provider_messages():
                     result = asyncio.run(interfaces())
+                assert result is not None
                 data = asdict(result)
                 data["accepted"] = list(result.accepted)
                 data["accepted_client_types"] = list(result.accepted_client_types)
@@ -722,6 +727,7 @@ def run_stage(
                     raise click.UsageError("Check requires --api-style")
                 if stage == "reasoning" and not entry.get("reasoning_levels"):
                     raise click.UsageError("Reasoning requires declared levels in --levels-file")
+                assert proposal is not None
                 with view.quiet_provider_messages():
                     result = asyncio.run(connect.check_stage(proposal, stage, api_key=key))
                 entry = result.entry
@@ -731,7 +737,7 @@ def run_stage(
                     retained = list(entry.get("media_inputs", []))
                     entry["media_inputs"] = retained + [
                         kind
-                        for kind in parse_media_inputs(test_media_inputs)
+                        for kind in parse_media_inputs(test_media_inputs) or ()
                         if kind not in retained
                         and kind in available_media(state=None, entry=entry)
                         and entry["provenance"]["probes"].get(f"media:{kind}", {}).get("outcome")
@@ -743,7 +749,7 @@ def run_stage(
                     **entry["provenance"].get("session_checks", {}),
                 }
                 ok = connect.verdict(entry).ok
-        error = None
+        error: dict[str, Any] | None = None
     except Exception as exc:
         error = {"type": type(exc).__name__}
         if isinstance(exc, click.UsageError):

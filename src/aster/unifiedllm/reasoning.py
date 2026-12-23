@@ -42,9 +42,7 @@ class ReasoningConfig(BaseModel):
     levels: dict[str, dict[str, Any]] | None = None
     default: str | None = None
 
-    @model_validator(mode="after")
-    def validate_declaration(self):
-        """Reject malformed choices and request-control fields at construction."""
+    def _check_declaration(self) -> None:
         if self.default is not None and self.default not in (self.levels or {}):
             raise ValueError("reasoning_default must name a declared reasoning level")
         for level, settings in (self.levels or {}).items():
@@ -54,6 +52,11 @@ class ReasoningConfig(BaseModel):
                 raise ValueError(
                     f"reasoning level {level!r} contains reserved fields: {sorted(conflict)}"
                 )
+
+    @model_validator(mode="after")
+    def validate_declaration(self):
+        """Reject malformed choices and request-control fields at construction."""
+        self._check_declaration()
         return self
 
     def settings(self, level: str) -> dict[str, Any]:
@@ -70,7 +73,7 @@ class ReasoningConfig(BaseModel):
             )
         # Frozen Pydantic attributes do not freeze nested dictionaries. Reuse the
         # declaration checks so later edits cannot introduce routing controls.
-        self.validate_declaration()
+        self._check_declaration()
         # Only the small chosen configuration is copied, never conversation data.
         return deepcopy(self.levels[level])
 

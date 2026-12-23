@@ -107,26 +107,32 @@ class ReflectionEngine:
         def _merge() -> None:
             report.merged = self._merge_duplicates(should_stop)
 
-        def _recon() -> None:
-            report.reconciled, report.superseded = self._reconsolidate(reconciler, should_stop)
-
         def _edges() -> None:
             report.edges_added = self._form_edges(should_stop)
 
         def _rescore() -> None:
             report.rescored = self._rescore_importance(should_stop)
 
-        def _abstract() -> None:
-            report.created = self._abstract_episodes(reasoner, should_stop)
-
         def _prune() -> None:
             report.pruned = len(self._forgetting.prune(should_stop=should_stop))
 
         ops: list[tuple[str, Callable[[], None]]] = [("merge_duplicates", _merge)]
         if reconciler is not None:
+            active_reconciler = reconciler
+
+            def _recon() -> None:
+                report.reconciled, report.superseded = self._reconsolidate(
+                    active_reconciler, should_stop
+                )
+
             ops.append(("reconsolidate", _recon))
         ops.extend([("form_edges", _edges), ("rescore_importance", _rescore)])
         if reasoner is not None:
+            active_reasoner = reasoner
+
+            def _abstract() -> None:
+                report.created = self._abstract_episodes(active_reasoner, should_stop)
+
             ops.append(("abstract", _abstract))
         ops.append(("prune", _prune))
 

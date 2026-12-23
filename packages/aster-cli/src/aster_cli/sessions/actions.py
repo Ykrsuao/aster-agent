@@ -75,7 +75,7 @@ def _read_actions(path: Path) -> dict[str, _Action]:
                 if isinstance(event, SessionActionsSaved) and action.outcome is None:
                     raise ValueError("Saved progress refers to an unfinished host action.")
                 action.resolved = isinstance(event, SessionActionsSaved)
-        else:
+        elif isinstance(event, SessionActionOutcome | SessionActionReviewed):
             action = actions.get(event.action_id)
             if action is None:
                 raise ValueError("A host action outcome has no recorded intent.")

@@ -191,6 +191,7 @@ class ProjectMemory:
 
     def _mount(self) -> None:
         from aster_memory import MemoryConfig, MemoryManager, MemoryStore
+        from aster_memory.config import ReflectionPolicy, SpontaneousConfig, WritePolicy
         from aster_memory.memory_skill import MemorySkill
 
         from aster.skill import Skill
@@ -234,9 +235,9 @@ class ProjectMemory:
             owner="Project",
             api_prefix="self.memory.",
             instruct_block_key=_INSTRUCTIONS,
-            spontaneous={"context_block_key": _RECALLED, "inject_cadence": "every_turn"},
-            write={"on_events": (), "write_episodic": False},
-            reflection={"enabled": False},
+            spontaneous=SpontaneousConfig(context_block_key=_RECALLED, inject_cadence="every_turn"),
+            write=WritePolicy(on_events=(), write_episodic=False),
+            reflection=ReflectionPolicy(enabled=False),
         )
         self._skill = ProjectMemorySkill(config)
         self.agent.skills.register("aster.memory", self._skill)

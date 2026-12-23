@@ -7,7 +7,7 @@ stay on their owning part; scope is checked once on the owning turn. Only this
 adapter knows the names of LiteLLM's native extension fields.
 """
 
-from typing import Any
+from typing import Any, cast
 
 from aster._immutable_json import json_containers
 from aster.llm_types import AssistantPart, AssistantReasoning, AssistantText, LLMResponse, ToolCall
@@ -103,9 +103,10 @@ def capture_chat_parts(message: Any, scope: str | None) -> tuple[AssistantPart, 
         raise ReasoningReplayError("Provider reasoning text must be a string.")
     # LiteLLM commonly exposes the same signed thinking as reasoning_content.
     # Keep the readable text once, on its authoritative reasoning parts.
+    reasoning_texts = [part.text for part in parts if isinstance(part, AssistantReasoning)]
     if reasoning and reasoning not in {
-        "".join(part.text for part in parts),
-        "\n".join(part.text for part in parts if part.text),
+        "".join(reasoning_texts),
+        "\n".join(text for text in reasoning_texts if text),
     }:
         # Preserve the wire field, not another copy of its text. On compatible
         # Chat replay (notably DeepSeek tool turns) it is protocol data, not
@@ -220,7 +221,9 @@ def project_chat_turn(
     text: list[str] = []
     call_ids: dict[str, str] = {}
     for part in turn.parts:
-        native = json_containers(part.native) if compatible and part.native else {}
+        native: dict[str, Any] = (
+            cast(dict[str, Any], json_containers(part.native)) if compatible and part.native else {}
+        )
         if isinstance(part, AssistantText) and native:
             # This projection serves CompletionClient only, which sends either
             # native Anthropic Messages or OpenAI-compatible Chat. ResponsesClient

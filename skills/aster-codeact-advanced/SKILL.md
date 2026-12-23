@@ -48,7 +48,7 @@ class Notifier(Agent, llm=llm):
 | `translate_tool_calls` | `False` | When a weak model calls an agent method directly as a tool (instead of via `execute_python`), rewrite it into equivalent code and run it — teaching the right pattern. Off = an error naming the valid tools and showing the rejected name as Python-cell code: the equivalent call for a public callable on `self`, `doc(self.name)` for an attribute object, or `doc(self)` when the name does not resolve. |
 | `restrictions` | `RestrictionsConfig()` | See Restrictions below. |
 | `prefill` | `InspectInputsPrefill()` | See Prefill above. |
-| `max_tool_calls` | `None` | **Dead — declared but never read.** Setting it does nothing. |
+| `max_tool_calls` | `None` | Maximum total tool calls allowed in a single CodeAct run (`None` = unlimited). Once reached, remaining tool calls in the batch are deferred and the run aborts with `GenerationError`. |
 | `loop_guard` | `None` | Opt-in `LoopGuardConfig()` (defaults `repeat_threshold=7`, `window=15`, `max_outcome_chars=500`). A call (tool name + normalized arguments; comments and formatting ignored) whose last `repeat_threshold - 1` runs in the window failed identically is not run again; one that produced identical output `repeat_threshold` times runs with a warning. Repeating either within the window after the warning raises `LoopDetectedError`. Messages are fixed templates; a `LoopGuardTriggered` event records each warning or stop. |
 
 `tool_choice` is hardcoded `"auto"`.

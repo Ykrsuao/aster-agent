@@ -30,7 +30,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import click
 from pydantic import BaseModel
@@ -151,7 +151,7 @@ def _public_json_default(value: Any) -> Any:
     if isinstance(value, BaseModel):
         fields = type(value).model_fields
         values = (
-            value.__instance_values__()
+            cast(Any, value).__instance_values__()
             if callable(getattr(type(value), "__instance_values__", None))
             else {name: getattr(value, name) for name in fields}
         )
@@ -286,8 +286,6 @@ async def _run(
         agent = AgentClass(llm=llm_client)
 
         if enable_atif:
-            from aster.atif import atif_scope
-
             trajectory_path = LOGS_DIR / "trajectory.json"
             try:
                 trajectory_path.unlink(missing_ok=True)
@@ -307,6 +305,8 @@ async def _run(
         if working_dir:
             task_input["working_dir"] = working_dir
         if enable_atif:
+            from aster.atif import atif_scope
+
             async with atif_scope(
                 agent,
                 path=LOGS_DIR / "trajectory.json",

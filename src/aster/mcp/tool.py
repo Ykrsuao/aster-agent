@@ -31,6 +31,7 @@ from .oauth import handle_mcp_oauth
 
 _MAX_MCP_TOOL_DISCOVERY_PAGES = 10_000
 _DEFAULT_MCP_TOOL_DISCOVERY_TIMEOUT = timedelta(minutes=5)
+_MISSING = object()
 
 
 def _flatten_exceptions(exc: BaseException) -> list[BaseException]:
@@ -816,8 +817,9 @@ class MCPTool:
             details = None
             if hasattr(result, "content") and result.content:
                 for content in result.content:
-                    if hasattr(content, "text") and content.text:
-                        details = content.text
+                    text = getattr(content, "text", None)
+                    if text:
+                        details = text
                         break
 
             raise RuntimeError(
@@ -827,8 +829,9 @@ class MCPTool:
 
         if hasattr(result, "content") and result.content:
             for content in result.content:
-                if hasattr(content, "text"):
-                    return content.text
+                text = getattr(content, "text", _MISSING)
+                if text is not _MISSING:
+                    return text
             return result.content
 
         return result
@@ -862,8 +865,11 @@ class MCPTool:
             # back to the 60s factory default, so a server deliberately given a
             # longer one starts failing after its first token refresh.
             timeout = ctx.get("tool_call_timeout")
+            transport = ctx.get("transport")
+            if transport not in ("stdio", "sse", "streamable-http"):
+                return False
             self._client = create_mcp_client(
-                transport=ctx.get("transport"),
+                transport=transport,
                 url=server_url,
                 command=ctx.get("command"),
                 args=ctx.get("args"),
@@ -1111,14 +1117,23 @@ class MCPManager:
         Returns:
             An MCPTool instance with one method per tool on the server.
         """
-        client = create_mcp_client(
-            transport="stdio",
-            command=command,
-            args=args,
-            env=env,
-            tool_call_timeout=tool_call_timeout,
-            **({"cwd": cwd} if cwd is not None else {}),
-        )
+        if cwd is not None:
+            client = create_mcp_client(
+                transport="stdio",
+                command=command,
+                args=args,
+                env=env,
+                tool_call_timeout=tool_call_timeout,
+                cwd=cwd,
+            )
+        else:
+            client = create_mcp_client(
+                transport="stdio",
+                command=command,
+                args=args,
+                env=env,
+                tool_call_timeout=tool_call_timeout,
+            )
         tools_result = await _list_server_tools(server_name, client, discovery_timeout)
         refresh_ctx = {
             "server_url": "",
@@ -1274,8 +1289,10 @@ class MCPManager:
         args = args or config_server.get("args")
         env = env or config_server.get("env")
         oauth_client_id = oauth_client_id or config_server.get("oauth_client_id")
-        oauth_redirect_uri = oauth_redirect_uri or config_server.get(
-            "oauth_redirect_uri", "http://127.0.0.1:0/callback"
+        resolved_oauth_redirect_uri: str = (
+            oauth_redirect_uri
+            or config_server.get("oauth_redirect_uri")
+            or "http://127.0.0.1:0/callback"
         )
         oauth_scope = oauth_scope or config_server.get("oauth_scope")
         oauth_open_browser = bool(
@@ -1321,7 +1338,9 @@ class MCPManager:
                 for ex in exceptions
                 if isinstance(ex, httpx.HTTPStatusError) and ex.response.status_code == 401
             ]
-            non_auth_exceptions = [ex for ex in exceptions if ex not in auth_exceptions]
+            non_auth_exceptions = [
+                ex for ex in exceptions if isinstance(ex, Exception) and ex not in auth_exceptions
+            ]
 
             if auth_exceptions:
                 try:
@@ -1329,7 +1348,7 @@ class MCPManager:
                         _run_before_discovery_deadline(
                             lambda: handle_mcp_oauth(
                                 server_url=url or config_server.get("url") or "",
-                                redirect_uri=oauth_redirect_uri,
+                                redirect_uri=resolved_oauth_redirect_uri,
                                 client_id=oauth_client_id,
                                 scope=oauth_scope,
                                 open_browser=oauth_open_browser,
@@ -1381,7 +1400,7 @@ class MCPManager:
         refresh_ctx = {
             "server_url": url or config_server.get("url") or "",
             "tool_call_timeout": tool_call_timeout,
-            "redirect_uri": oauth_redirect_uri,
+            "redirect_uri": resolved_oauth_redirect_uri,
             "client_id": oauth_client_id,
             "scope": oauth_scope,
             "headers": headers,

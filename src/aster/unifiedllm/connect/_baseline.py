@@ -10,6 +10,7 @@ stored in an agent's event history, traced, or passed to the caller's hooks.
 
 import io
 from contextlib import redirect_stderr, redirect_stdout
+from typing import cast
 
 from opentelemetry.trace import INVALID_SPAN, use_span
 
@@ -17,7 +18,7 @@ from aster import Agent, no_trace
 from aster.config.strategy_config import PredictConfig
 from aster.decorators import strategy
 from aster.llm_types import LLMResponse
-from aster.runtime.hooks import hooks_scope
+from aster.runtime.hooks import InstrumentationHooks, hooks_scope
 from aster.strategies.predict import PredictStrategy
 
 
@@ -87,7 +88,10 @@ async def _typed_call(agent, method, *args, observe_output_model=None):
 
     remove = agent.event_manager.intercept("llm_call", one_shot)
     try:
-        with hooks_scope(_NoHooks(), compose=False), use_span(INVALID_SPAN):
+        with (
+            hooks_scope(cast(InstrumentationHooks, _NoHooks()), compose=False),
+            use_span(INVALID_SPAN),
+        ):
             result = await method(*args)
         if len(captured) != 1:
             raise RuntimeError("Configured typed check response was not captured")
@@ -106,7 +110,7 @@ def _probe_agent(cls, **kwargs):
     also swallow output from other running tasks. The test calls themselves
     are isolated from caller instrumentation in ``_typed_call``.
     """
-    with hooks_scope(_NoHooks(), compose=False), use_span(INVALID_SPAN):
+    with hooks_scope(cast(InstrumentationHooks, _NoHooks()), compose=False), use_span(INVALID_SPAN):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return cls(**kwargs)
 

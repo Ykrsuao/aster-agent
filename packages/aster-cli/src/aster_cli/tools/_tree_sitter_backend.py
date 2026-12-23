@@ -18,18 +18,20 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 try:
-    import tree_sitter as ts
+    import tree_sitter as ts  # type: ignore[import-not-found]
 
     TREE_SITTER_AVAILABLE = True
 except ImportError:
+    ts = None
     TREE_SITTER_AVAILABLE = False
 
 # Language grammar loaders (lazy-loaded)
-_PARSERS: dict[str, ts.Parser] = {}
+_PARSERS: dict[str, Any] = {}
 
 # Map language name → grammar module and language loader function.
 _GRAMMAR_MODULES = {
@@ -112,9 +114,9 @@ _REFERENCE_QUERIES = {
 _REFERENCE_QUERIES["tsx"] = _REFERENCE_QUERIES["typescript"]
 
 
-def _get_parser(lang: str) -> ts.Parser | None:
+def _get_parser(lang: str) -> Any:
     """Get or create a tree-sitter parser for the given language."""
-    if not TREE_SITTER_AVAILABLE:
+    if not TREE_SITTER_AVAILABLE or ts is None:
         return None
 
     if lang in _PARSERS:
@@ -139,15 +141,16 @@ def _get_parser(lang: str) -> ts.Parser | None:
         return None
 
 
-def _compile_query(language: ts.Language, source: str) -> ts.Query:
+def _compile_query(language: Any, source: str) -> Any:
     """Compile a query using the API exposed by the installed Tree-sitter version."""
     legacy_query = getattr(language, "query", None)
     if callable(legacy_query):
         return legacy_query(source)
+    assert ts is not None
     return ts.Query(language, source)
 
 
-def _normalize_captures(captures) -> list[tuple[ts.Node, str]]:
+def _normalize_captures(captures) -> list[tuple[Any, str]]:
     """Normalize capture results returned by different Tree-sitter releases."""
     if isinstance(captures, dict):
         captures = [
@@ -157,10 +160,11 @@ def _normalize_captures(captures) -> list[tuple[ts.Node, str]]:
     return captures
 
 
-def _query_captures(query: ts.Query, root_node: ts.Node) -> list[tuple[ts.Node, str]]:
+def _query_captures(query: Any, root_node: Any) -> list[tuple[Any, str]]:
     legacy_captures = getattr(query, "captures", None)
     if callable(legacy_captures):
         return _normalize_captures(legacy_captures(root_node))
+    assert ts is not None
     return _normalize_captures(ts.QueryCursor(query).captures(root_node))
 
 
@@ -294,7 +298,7 @@ def ts_find_references(
     return results if results else None
 
 
-def _node_to_kind(node: ts.Node | None, lang: str, source: bytes) -> str:
+def _node_to_kind(node: Any, lang: str, source: bytes) -> str:
     """Map a tree-sitter definition node to a human-readable kind string."""
     if node is None:
         return "symbol"

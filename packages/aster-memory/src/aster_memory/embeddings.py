@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -161,7 +161,7 @@ class LiteLLMEmbedder:
         # forever (litellm aborts and retries instead of blocking indefinitely).
         kwargs["timeout"] = self._config.timeout
         kwargs["num_retries"] = self._config.num_retries
-        resp = litellm.embedding(**kwargs)
+        resp: Any = litellm.embedding(**kwargs)
         try:
             data = resp["data"]
             if not isinstance(data, list) or len(data) != len(texts):

@@ -108,8 +108,10 @@ def command(port: int, host: str, db_path_opt: str | None):
         raise SystemExit(1) from None
 
     import copy
+    from urllib.parse import quote
 
     import uvicorn
+    import uvicorn.config
 
     logging.getLogger("uvicorn.access").addFilter(_AccessLogFilter())
 
@@ -126,8 +128,6 @@ def command(port: int, host: str, db_path_opt: str | None):
         local_host = f"[{local_host}]"
     local_url = f"http://{local_host}:{port}"
     if token:
-        from urllib.parse import quote
-
         local_url += f"/?token={quote(token, safe='')}"
 
     click.echo()

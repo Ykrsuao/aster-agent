@@ -8,7 +8,7 @@ import json
 import math
 from collections.abc import Iterable, Mapping
 from functools import cached_property
-from typing import Annotated, Any, ClassVar, Literal, Protocol
+from typing import Annotated, Any, ClassVar, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
@@ -48,7 +48,7 @@ class CacheBoundary(BaseModel):
             raise KeyError(key)
         return getattr(self, key)
 
-    def __iter__(self):
+    def __iter__(self):  # type: ignore[override]
         return iter(type(self).model_fields)
 
     def __len__(self) -> int:
@@ -486,16 +486,21 @@ class LLMResponse(EventBase):
         return assistant_message(content, tool_calls=tool_calls, reasoning=reasoning)
 
     @cached_property
-    def _public_projection(self):
+    def _public_projection(self) -> Mapping[str, Any]:
         """Cache immutable public values, never mutable caller-owned containers."""
-        return freeze(
-            assistant_message(self.content, tool_calls=self.tool_calls, reasoning=self.reasoning)
+        return cast(
+            Mapping[str, Any],
+            freeze(
+                assistant_message(
+                    self.content, tool_calls=self.tool_calls, reasoning=self.reasoning
+                )
+            ),
         )
 
     def __getitem__(self, key: str) -> Any:
         return json_containers(self._public_projection[key])
 
-    def __iter__(self):
+    def __iter__(self):  # type: ignore[override]
         return iter(self._public_projection)
 
     def __len__(self) -> int:
@@ -508,10 +513,10 @@ class LLMResponse(EventBase):
         return self._public_projection.keys()
 
     def items(self):
-        return Mapping.items(self)
+        return Mapping.items(cast(Mapping[str, Any], self))
 
     def values(self):
-        return Mapping.values(self)
+        return Mapping.values(cast(Mapping[str, Any], self))
 
     def __contains__(self, key: object) -> bool:
         return key in self._public_projection
@@ -565,18 +570,20 @@ class LLMResponse(EventBase):
             }
         result = super().model_copy(update=update, deep=deep)
         if update and "parts" in update:
-            result.__dict__.pop("_public_projection", None)
+            vars(result).pop("_public_projection", None)
         return result
 
     def replace_text(self, text: str) -> LLMResponse:
         """Replace visible text, retaining readable reasoning and public tool calls."""
-        parts = [part for part in self.parts if not isinstance(part, AssistantText)]
+        parts: list[AssistantPart] = [
+            part for part in self.parts if not isinstance(part, AssistantText)
+        ]
         parts.insert(0, AssistantText(text=text))
         return self.replace_parts(tuple(parts))
 
     def public_message(self) -> dict[str, Any]:
         """On-demand, non-replay projection for relay, tracing, and token counting."""
-        return json_containers(self._public_projection)
+        return cast(dict[str, Any], json_containers(self._public_projection))
 
     @property
     def replay_content(self) -> str:
@@ -586,5 +593,5 @@ class LLMResponse(EventBase):
 
 # Register the public read-only protocol without replacing Pydantic's durable
 # model serializer. dict(response) is portable; model_dump() is an archive.
-Mapping.register(LLMResponse)
-Mapping.register(CacheBoundary)
+Mapping.register(LLMResponse)  # type: ignore[attr-defined]
+Mapping.register(CacheBoundary)  # type: ignore[attr-defined]

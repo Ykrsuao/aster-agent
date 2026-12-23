@@ -24,6 +24,10 @@ def scrub_report(value: str, *, api_key=None, api_key_env=None) -> str: ...
 
 
 @overload
+def scrub_report(value: dict[str, Any], *, api_key=None, api_key_env=None) -> dict[str, Any]: ...
+
+
+@overload
 def scrub_report(value: Any, *, api_key=None, api_key_env=None) -> Any: ...
 
 

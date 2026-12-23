@@ -210,6 +210,7 @@ class MemoryStore:
                 self._conn.rollback()
                 raise
             contract = self._embedding_contract()
+            assert contract is not None
             if (
                 self._index_ready
                 and self._embedding_identity == identity
@@ -402,6 +403,10 @@ class MemoryStore:
         for row in self._conn.execute(
             "SELECT id, archived, embedding FROM memories WHERE embedding IS NOT NULL"
         ):
+            if dim is None:
+                raise EmbeddingMismatchError(
+                    "Stored vectors have no embedding identity; use rebuild_embeddings()."
+                )
             embedding = validate_embedding(_blob_to_vec(row["embedding"]), dim)
             if not row["archived"]:
                 entries.append((row["id"], embedding))
@@ -590,6 +595,7 @@ class MemoryStore:
                     " VALUES (?,?,?,?,?)",
                     (memory.id, e.target_id, e.type.value, e.weight, e.created_at),
                 )
+            assert self._pending_index is not None
             self._pending_index.add(memory.id)
             return memory
 
@@ -633,6 +639,7 @@ class MemoryStore:
                     (memory.id, e.target_id, e.type.value, e.weight, e.created_at),
                 )
             if embedding is not None or memory.archived or prev_archived != bool(memory.archived):
+                assert self._pending_index is not None
                 self._pending_index.add(memory.id)
 
     def add_edge(
@@ -650,12 +657,14 @@ class MemoryStore:
     def archive(self, id: str) -> None:
         with self.transaction():
             self._conn.execute("UPDATE memories SET archived = 1 WHERE id = ?", (id,))
+            assert self._pending_index is not None
             self._pending_index.add(id)
 
     def delete(self, id: str) -> None:
         with self.transaction():
             self._conn.execute("DELETE FROM memories WHERE id = ?", (id,))
             self._conn.execute("DELETE FROM memory_edges WHERE src = ? OR dst = ?", (id, id))
+            assert self._pending_index is not None
             self._pending_index.add(id)
 
     # ------------------------------------------------------------------

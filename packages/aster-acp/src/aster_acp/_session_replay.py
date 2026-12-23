@@ -197,7 +197,7 @@ def transcript_updates(records: list[SessionTranscriptEvent]) -> list[Any]:
                 tool.card.status = "completed"
             else:
                 parts.append("No completion was recorded before the session stopped.")
-            tool.card.content = _python_content(tool.source, "\n".join(parts) or "Completed.")
+            tool.card.content = [*_python_content(tool.source, "\n".join(parts) or "Completed.")]
             if event.execution_status is not ResultStatus.RUNNING:
                 tool.finish(raw)
         elif isinstance(event, FileEdit):

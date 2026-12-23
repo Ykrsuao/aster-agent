@@ -336,13 +336,11 @@ class DecisionClient(DecisionModel):
 
         _json_value(request.state)
         if request.attachments:
-            if not isinstance(request.state, dict) or not isinstance(
-                request.state.get("inputs"), dict
-            ):
+            inputs = request.state.get("inputs") if isinstance(request.state, dict) else None
+            if not isinstance(inputs, dict):
                 raise ValueError(
                     "Decision image attachments require structured state.inputs named references"
                 )
-            inputs = request.state["inputs"]
             associations = {
                 name: attachment.alias
                 for attachment in request.attachments

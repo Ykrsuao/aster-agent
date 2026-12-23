@@ -9,7 +9,7 @@ import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from acp.schema import HttpMcpServer, McpServerStdio, SseMcpServer
 
@@ -184,7 +184,7 @@ class SessionMCP:
             try:
                 if self._registration_conflict(registry_name):
                     raise ValueError("Another skill uses this MCP attribute.")
-                self.registry.register(registry_name, tool)
+                self.registry.register(registry_name, cast(Any, tool))
                 self.registry.activate([registry_name])
             except Exception:
                 self.registry.unregister(registry_name, instance=tool)
