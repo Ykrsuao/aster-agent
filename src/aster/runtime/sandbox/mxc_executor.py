@@ -91,7 +91,7 @@ def check_enforceable(config: Any, caps: Any = None) -> list[str]:
         missing.append("aster-mxc native extension (install aster[sandbox])")
         return missing
 
-    import aster_mxc
+    import aster_mxc  # type: ignore[import-not-found]
 
     support = aster_mxc.platform_support()
     if not support.get("is_supported"):
@@ -287,7 +287,7 @@ class MxcExecutor(SandboxedExecutor):
         if missing:
             raise SandboxUnavailable("; ".join(missing))
 
-        import aster_mxc
+        import aster_mxc  # type: ignore[import-not-found]
 
         try:
             self._session_home = Path(tempfile.mkdtemp(prefix="aster-mxc-")).resolve()
