@@ -91,7 +91,7 @@ def check_enforceable(config: Any, caps: Any = None) -> list[str]:
         missing.append("aster-mxc native extension (install aster[sandbox])")
         return missing
 
-    import aster_mxc
+    import aster_mxc  # type: ignore[import-not-found]
 
     support = aster_mxc.platform_support()
     if not support.get("is_supported"):
@@ -287,7 +287,7 @@ class MxcExecutor(SandboxedExecutor):
         if missing:
             raise SandboxUnavailable("; ".join(missing))
 
-        import aster_mxc
+        import aster_mxc  # type: ignore[import-not-found]
 
         try:
             self._session_home = Path(tempfile.mkdtemp(prefix="aster-mxc-")).resolve()
@@ -392,12 +392,14 @@ class MxcExecutor(SandboxedExecutor):
     async def _watch_windows_resources(self, *, baseline_ws: int) -> None:
         proc = self._proc
         mem_budget = self._config.max_memory_mb * 1024 * 1024
+        consecutive_errors = 0
         while self._proc is proc and self._worker_failure is None:
             await asyncio.sleep(self._config.rss_poll_s)
             try:
                 usage = await asyncio.to_thread(proc.resource_usage, self._worker_pid)
                 if not usage:
                     return
+                consecutive_errors = 0
                 if self._config.max_cpu_seconds:
                     cpu = float(usage.get("job_user_cpu_seconds", 0.0))
                     if cpu >= self._config.max_cpu_seconds:
@@ -417,8 +419,18 @@ class MxcExecutor(SandboxedExecutor):
                     return
             except asyncio.CancelledError:
                 return
-            except Exception:
+            except FileNotFoundError, ProcessLookupError:
                 return
+            except Exception as exc:
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    logger.warning(
+                        "Windows MXC resource watchdog stopping after %d errors: %s",
+                        consecutive_errors,
+                        exc,
+                    )
+                    return
+                logger.debug("Transient Windows MXC watchdog error: %s", exc)
 
     async def _watch_posix_resources(self, ready: dict[str, Any]) -> None:
         if sys.platform != "linux" or self._proc is None:
@@ -429,6 +441,7 @@ class MxcExecutor(SandboxedExecutor):
         pid = _find_linux_worker_pid(proc.pid)
         if pid is None:
             return
+        consecutive_errors = 0
         while self._proc is proc and self._worker_failure is None:
             await asyncio.sleep(self._config.rss_poll_s)
             try:
@@ -451,6 +464,7 @@ class MxcExecutor(SandboxedExecutor):
                         self._resource_error = CellMemoryError(
                             "cell exceeded the worker memory budget"
                         )
+                consecutive_errors = 0
                 if self._resource_error is not None:
                     self._worker_failure = self._resource_error
                     await asyncio.to_thread(proc.kill)
@@ -458,8 +472,18 @@ class MxcExecutor(SandboxedExecutor):
                     return
             except asyncio.CancelledError:
                 return
-            except Exception:
+            except FileNotFoundError, ProcessLookupError:
                 return
+            except Exception as exc:
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    logger.warning(
+                        "Linux MXC resource watchdog stopping after %d errors: %s",
+                        consecutive_errors,
+                        exc,
+                    )
+                    return
+                logger.debug("Transient Linux MXC watchdog error: %s", exc)
 
     def _classify_windows_exit(self, usage: dict[str, Any] | None) -> Exception | None:
         if not usage:

@@ -241,6 +241,7 @@ def test_installer_rejects_corruption_before_calling_uv(bundle, failure):
         env=environment,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=20,
     )
     assert result.returncode != 0
@@ -281,6 +282,7 @@ def test_installer_preserves_foreign_launcher_and_reinstalls_its_own_tool(bundle
             ],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=60,
         )
 

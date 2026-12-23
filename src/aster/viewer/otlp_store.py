@@ -110,6 +110,17 @@ def get_cache_version() -> tuple[sqlite3.Connection, int]:
         return _db, _db.execute("PRAGMA data_version").fetchone()[0]
 
 
+_WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on WAL file growth
+
+
+def _apply_connection_pragmas(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(f"PRAGMA journal_size_limit={_WAL_JOURNAL_SIZE_LIMIT}")
+    conn.row_factory = sqlite3.Row
+
+
 def _get_db() -> sqlite3.Connection:
     """Return (or lazily open) a per-thread connection for route handler threads.
 
@@ -121,10 +132,7 @@ def _get_db() -> sqlite3.Connection:
         raise RuntimeError("Database not initialized. Call init_db() first.")
     if not hasattr(_read_tls, "conn"):
         _read_tls.conn = _connect_db()
-        _read_tls.conn.execute("PRAGMA journal_mode=WAL")
-        _read_tls.conn.execute("PRAGMA synchronous=NORMAL")
-        _read_tls.conn.execute("PRAGMA busy_timeout=30000")
-        _read_tls.conn.row_factory = sqlite3.Row
+        _apply_connection_pragmas(_read_tls.conn)
     return _read_tls.conn
 
 
@@ -142,10 +150,7 @@ def _get_write_db() -> sqlite3.Connection:
     """
     if not hasattr(_write_tls, "conn"):
         _write_tls.conn = _connect_db()
-        _write_tls.conn.execute("PRAGMA journal_mode=WAL")
-        _write_tls.conn.execute("PRAGMA synchronous=NORMAL")
-        _write_tls.conn.execute("PRAGMA busy_timeout=30000")
-        _write_tls.conn.row_factory = sqlite3.Row
+        _apply_connection_pragmas(_write_tls.conn)
     return _write_tls.conn
 
 
@@ -385,9 +390,7 @@ def init_db() -> int:
         del _write_tls.conn
 
     _db = _connect_db()
-    _db.execute("PRAGMA journal_mode=WAL")
-    _db.execute("PRAGMA synchronous=NORMAL")
-    _db.row_factory = sqlite3.Row
+    _apply_connection_pragmas(_db)
 
     _db.executescript("""
         CREATE TABLE IF NOT EXISTS sessions (
@@ -1748,55 +1751,97 @@ def get_session_sizes() -> dict[str, int]:
     return {r["session_id"]: int(r["total_size"] or 0) for r in rows}
 
 
+def _begin_immediate(db: sqlite3.Connection) -> bool:
+    """Start an explicit IMMEDIATE write transaction if not already in one."""
+    if db.in_transaction:
+        return False
+    db.execute("BEGIN IMMEDIATE")
+    return True
+
+
+def _checkpoint_wal_truncate(db: sqlite3.Connection) -> None:
+    try:
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.OperationalError:
+        log.debug("WAL truncate checkpoint skipped due to active reader", exc_info=True)
+
+
 def delete_session(session_id: str) -> bool:
     """Delete a single session and all associated data (spans, spans_fts, llm_calls, msg_blocks, annotations). Returns True if deleted."""
     db = _get_db()
-    exists = db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
-    if not exists:
-        return False
-    db.execute("DELETE FROM annotations WHERE session_id = ?", (session_id,))
-    db.execute("DELETE FROM spans WHERE session_id = ?", (session_id,))
-    db.execute("DELETE FROM spans_fts WHERE session_id = ?", (session_id,))
-    db.execute("DELETE FROM llm_calls WHERE session_id = ?", (session_id,))
-    db.execute("DELETE FROM msg_blocks WHERE session_id = ?", (session_id,))
-    db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-    db.commit()
-    return True
+    started = _begin_immediate(db)
+    try:
+        exists = db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+        if not exists:
+            if started:
+                db.rollback()
+            return False
+        db.execute("DELETE FROM annotations WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM spans WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM spans_fts WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM llm_calls WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM msg_blocks WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+        if started:
+            db.commit()
+        return True
+    except BaseException:
+        if started and db.in_transaction:
+            db.rollback()
+        raise
 
 
 def delete_all_sessions() -> dict[str, int]:
     """Delete all sessions and associated data (spans, spans_fts, llm_calls, msg_blocks, annotations). Returns counts before deletion."""
     db = _get_db()
-    stats = get_stats()
-    db.execute("DELETE FROM annotations")
-    db.execute("DELETE FROM spans")
-    db.execute("DELETE FROM spans_fts")
-    db.execute("DELETE FROM llm_calls")
-    db.execute("DELETE FROM msg_blocks")
-    db.execute("DELETE FROM sessions")
-    db.commit()
+    started = _begin_immediate(db)
+    try:
+        stats = get_stats()
+        db.execute("DELETE FROM annotations")
+        db.execute("DELETE FROM spans")
+        db.execute("DELETE FROM spans_fts")
+        db.execute("DELETE FROM llm_calls")
+        db.execute("DELETE FROM msg_blocks")
+        db.execute("DELETE FROM sessions")
+        if started:
+            db.commit()
+    except BaseException:
+        if started and db.in_transaction:
+            db.rollback()
+        raise
+    if started:
+        _checkpoint_wal_truncate(db)
     return stats
 
 
 def delete_sessions_by_batch(batch_id: str) -> int:
     """Delete all sessions whose resource_attrs contain the given batch_id. Returns count deleted."""
     db = _get_db()
-    rows = db.execute(
-        "SELECT session_id FROM sessions WHERE json_extract(resource_attrs, '$.batch_id') = ?",
-        (batch_id,),
-    ).fetchall()
-    if not rows:
-        return 0
-    session_ids = [r["session_id"] for r in rows]
-    placeholders = ",".join("?" * len(session_ids))
-    db.execute(f"DELETE FROM annotations WHERE session_id IN ({placeholders})", session_ids)
-    db.execute(f"DELETE FROM spans WHERE session_id IN ({placeholders})", session_ids)
-    db.execute(f"DELETE FROM spans_fts WHERE session_id IN ({placeholders})", session_ids)
-    db.execute(f"DELETE FROM llm_calls WHERE session_id IN ({placeholders})", session_ids)
-    db.execute(f"DELETE FROM msg_blocks WHERE session_id IN ({placeholders})", session_ids)
-    db.execute(f"DELETE FROM sessions WHERE session_id IN ({placeholders})", session_ids)
-    db.commit()
-    return len(session_ids)
+    started = _begin_immediate(db)
+    try:
+        rows = db.execute(
+            "SELECT session_id FROM sessions WHERE json_extract(resource_attrs, '$.batch_id') = ?",
+            (batch_id,),
+        ).fetchall()
+        if not rows:
+            if started:
+                db.rollback()
+            return 0
+        session_ids = [r["session_id"] for r in rows]
+        placeholders = ",".join("?" * len(session_ids))
+        db.execute(f"DELETE FROM annotations WHERE session_id IN ({placeholders})", session_ids)
+        db.execute(f"DELETE FROM spans WHERE session_id IN ({placeholders})", session_ids)
+        db.execute(f"DELETE FROM spans_fts WHERE session_id IN ({placeholders})", session_ids)
+        db.execute(f"DELETE FROM llm_calls WHERE session_id IN ({placeholders})", session_ids)
+        db.execute(f"DELETE FROM msg_blocks WHERE session_id IN ({placeholders})", session_ids)
+        db.execute(f"DELETE FROM sessions WHERE session_id IN ({placeholders})", session_ids)
+        if started:
+            db.commit()
+        return len(session_ids)
+    except BaseException:
+        if started and db.in_transaction:
+            db.rollback()
+        raise
 
 
 # ---------------------------------------------------------------------------

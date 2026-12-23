@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Python bindings for Microsoft eXecution Container (MXC)."""
 
-from aster_mxc._aster_mxc import (
+from aster_mxc._aster_mxc import (  # type: ignore[import-not-found]
     MxcProcess,
     available_backends,
     platform_support,

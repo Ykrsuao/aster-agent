@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -180,6 +181,37 @@ _LARGE_PAYLOAD_BYTES = 512 * 1024  # 512 KB — warn when payloads get this big
 
 _POST_RETRIES = 3
 _POST_RETRY_DELAYS = (1.0, 3.0, 5.0)
+_POST_QUEUE_MAXSIZE = 256
+_POST_WORKER_IDLE_S = 30.0
+
+_PENDING_LOCK = threading.Lock()
+_PENDING_COND = threading.Condition(_PENDING_LOCK)
+_PENDING_THREADS: set[Callable[[], None]] = set()
+_POST_QUEUE: deque[Callable[[], None]] = deque()
+_POST_WORKER: threading.Thread | None = None
+_DROPPED_POSTS = 0
+
+
+def _post_worker_loop() -> None:
+    """Drain queued journal POST jobs in strict FIFO order on a single daemon worker."""
+    global _POST_WORKER
+    while True:
+        with _PENDING_COND:
+            while not _POST_QUEUE:
+                if not _PENDING_COND.wait(timeout=_POST_WORKER_IDLE_S):
+                    if not _POST_QUEUE:
+                        _POST_WORKER = None
+                        return
+            job = _POST_QUEUE.popleft()
+        try:
+            job()
+        except Exception:
+            log.warning("Unexpected error in journal POST worker", exc_info=True)
+        finally:
+            with _PENDING_COND:
+                _PENDING_THREADS.discard(job)
+                if not _PENDING_THREADS:
+                    _PENDING_COND.notify_all()
 
 
 def _post_json(
@@ -190,16 +222,8 @@ def _post_json(
     timeout: float = 15.0,
     on_success: Callable[[], None] | None = None,
 ) -> None:
-    """Fire-and-forget JSON POST with retries — dispatched to a daemon thread."""
-
-    def _send() -> None:
-        try:
-            _send_impl()
-        finally:
-            # Self-evict so ``_PENDING_THREADS`` doesn't grow without bound
-            # in long-running processes that never call ``flush_pending``.
-            with _PENDING_LOCK:
-                _PENDING_THREADS.discard(threading.current_thread())
+    """Fire-and-forget JSON POST with retries — dispatched to a bounded FIFO worker."""
+    global _POST_WORKER, _DROPPED_POSTS
 
     def _send_impl() -> None:
         tag = f" [session={session_id}]" if session_id else ""
@@ -273,18 +297,31 @@ def _post_json(
                         tag,
                     )
 
-    t = threading.Thread(target=_send, daemon=True)
-    # Add to the set then start, with the lock held across both.  The
-    # thread's ``finally`` block also acquires this lock to self-evict,
-    # so even if ``_send`` finishes before this block returns, its
-    # ``discard`` blocks until we've added — no risk of a "discard runs
-    # before add, then add leaves a dead-thread reference in the set"
-    # leak.  And ``flush_pending`` can never see the thread as
-    # not-yet-started: it joins with the lock released, but by then the
-    # thread is started and either alive or already self-evicted.
-    with _PENDING_LOCK:
-        _PENDING_THREADS.add(t)
-        t.start()
+    with _PENDING_COND:
+        if len(_POST_QUEUE) >= _POST_QUEUE_MAXSIZE:
+            _DROPPED_POSTS += 1
+            if _DROPPED_POSTS == 1 or _DROPPED_POSTS % 50 == 0:
+                log.warning(
+                    "Journal POST queue full (%d pending); dropping POST to %s (total dropped: %d)",
+                    len(_POST_QUEUE),
+                    url,
+                    _DROPPED_POSTS,
+                )
+            return
+        _PENDING_THREADS.add(_send_impl)
+        _POST_QUEUE.append(_send_impl)
+        if _POST_WORKER is None or not _POST_WORKER.is_alive():
+            worker = threading.Thread(
+                target=_post_worker_loop, name="aster-journal-post", daemon=True
+            )
+            try:
+                worker.start()
+            except BaseException:
+                _PENDING_THREADS.discard(_send_impl)
+                _POST_QUEUE.pop()
+                raise
+            _POST_WORKER = worker
+        _PENDING_COND.notify_all()
 
 
 # Process-wide lock guarding the scan-and-append on ``litellm.callbacks``
@@ -296,40 +333,20 @@ def _post_json(
 _INSTALL_LOCK = threading.Lock()
 
 
-# In-flight journal POST threads.  ``flush_pending`` waits on them so
-# fire-and-forget POSTs aren't truncated when the calling process exits
-# (the eval pipeline's daemon-thread POSTs were getting ClientDisconnect
-# at the receiver because the test process exited before their HTTP
-# request body was fully sent).  Stored as a set so completed threads
-# can be evicted in O(1); ``_send`` self-evicts on its way out.
-_PENDING_THREADS: set[threading.Thread] = set()
-_PENDING_LOCK = threading.Lock()
-
-
 def flush_pending(timeout: float = 30.0) -> None:
-    """Block until all in-flight journal POSTs have finished or *timeout* expires.
+    """Block until all queued/in-flight journal POSTs have finished or *timeout* expires.
 
     Called by ``JournalExporter.force_flush`` so OTel ``force_flush()`` (the
     eval pipeline calls it before scoring) covers the journal sideband as
-    well as the OTLP span exporter.  Threads that haven't joined within
-    *timeout* are abandoned -- they're daemons, so process exit will kill
-    them, but ``_post_json`` will already have logged a warning if their
-    HTTP POST failed.
+    well as the OTLP span exporter.
     """
     deadline = time.monotonic() + timeout
-    while True:
-        with _PENDING_LOCK:
-            threads = [t for t in _PENDING_THREADS if t.is_alive()]
-        if not threads:
-            return
-        for t in threads:
+    with _PENDING_COND:
+        while _PENDING_THREADS:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            t.join(timeout=remaining)
-        # Loop once more in case new POSTs were dispatched while we were
-        # joining the first batch -- otherwise an LLM call that fires
-        # multiple POSTs back-to-back could partially miss the flush.
+            _PENDING_COND.wait(timeout=remaining)
 
 
 def _to_ts(t: Any) -> float:

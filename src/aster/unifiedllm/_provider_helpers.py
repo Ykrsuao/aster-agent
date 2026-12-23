@@ -281,10 +281,20 @@ async def _collect_async(
     stream, raw = raw, getattr(raw, "provider_stream", raw)
     if isinstance(raw, litellm.CustomStreamWrapper):
         chunks = []
-        with _reported_stream_tokens(raw) as reported:
-            async for chunk in stream:  # type: ignore[attr-defined]
-                chunks.append(chunk)
-                emit_stream("chat", chunk)
+        try:
+            with _reported_stream_tokens(raw) as reported:
+                async for chunk in stream:  # type: ignore[attr-defined]
+                    chunks.append(chunk)
+                    emit_stream("chat", chunk)
+        finally:
+            close = getattr(stream, "aclose", None) or getattr(raw, "aclose", None)
+            if callable(close):
+                try:
+                    close_res = close()
+                    if inspect.isawaitable(close_res):
+                        await asyncio.wait_for(asyncio.shield(close_res), timeout=2.0)
+                except BaseException:
+                    logger.debug("Failed to close provider stream in _collect_async", exc_info=True)
         result = litellm.stream_chunk_builder(
             chunks, messages=messages, logging_obj=getattr(raw, "logging_obj", None)
         )

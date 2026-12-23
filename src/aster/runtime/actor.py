@@ -2050,10 +2050,17 @@ class ActorRuntime:
             # stdout_buffer/stderr_buffer may not be defined if an early return
             # (validation, SyntaxError) exited before buffer creation.
             try:
-                if isinstance(stdout_buffer, FileBackedTruncatingStringIO):
-                    stdout_buffer.close()
-                if isinstance(stderr_buffer, FileBackedTruncatingStringIO):
-                    stderr_buffer.close()
+                for _buf in (stdout_buffer, stderr_buffer):
+                    if isinstance(_buf, FileBackedTruncatingStringIO):
+                        _buf.close()
+                        if _buf.file_path is not None:
+
+                            async def _cleanup_temp_buffer(
+                                b: FileBackedTruncatingStringIO = _buf,
+                            ) -> None:
+                                b.cleanup()
+
+                            self.event_manager.on_close(_cleanup_temp_buffer)
             except NameError:
                 pass
             # Reset parent agent context
@@ -2154,6 +2161,7 @@ class ActorRuntime:
         finally:
             # Pop generation_id from stack using copy-on-write semantics
             _pop_generation_id()
+            self._decision_trace_attributes.pop(generation_id, None)
 
             # Flush harness metrics BEFORE after_generation ends the span —
             # otherwise get_current_span() no longer returns the generation
@@ -2862,8 +2870,7 @@ class ActorRuntime:
 
         # Mark that we're in a generation session
         # This allows nested ellipsis method calls to execute inline without deadlocking
-        prev_in_session = _in_generation_session.get()
-        _in_generation_session.set(True)
+        in_session_token = _in_generation_session.set(True)
 
         # Generate generation_id for this session
         generation_id = str(uuid4())
@@ -3066,7 +3073,7 @@ class ActorRuntime:
 
             # Restore previous context variable value
             # (handles nested generation sessions correctly)
-            _in_generation_session.set(prev_in_session)
+            _in_generation_session.reset(in_session_token)
 
     async def _prepare_context(
         self,

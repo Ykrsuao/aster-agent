@@ -188,16 +188,41 @@ def _is_loopback_client(request: Request) -> bool:
         return False
 
 
+def _has_proxy_forwarding_headers(request: Request) -> bool:
+    return any(
+        request.headers.get(name, "").strip()
+        for name in ("x-forwarded-for", "forwarded", "x-real-ip")
+    )
+
+
+def _request_is_https(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    xfp = request.headers.get("x-forwarded-proto", "")
+    if xfp and xfp.split(",", 1)[0].strip().lower() == "https":
+        return True
+    forwarded = request.headers.get("forwarded", "")
+    if forwarded:
+        first_hop = forwarded.split(",", 1)[0]
+        for part in first_hop.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k.lower() == "proto" and v.strip('"').lower() == "https":
+                return True
+    return False
+
+
 def _require_viewer_authorization(request: Request) -> None:
     """Authorize a protected viewer API route.
 
-    Without a configured token, only loopback clients are allowed. Once a token
+    Without a configured token, only direct loopback clients are allowed
+    (requests carrying reverse-proxy forwarding headers are refused so a
+    misconfigured local reverse proxy cannot expose the viewer). Once a token
     is configured, every client needs a session cookie or an explicit bearer
     token, including requests forwarded by a local reverse proxy.
     """
     expected = viewer_auth_token()
     if not expected:
-        if _is_loopback_client(request):
+        if _is_loopback_client(request) and not _has_proxy_forwarding_headers(request):
             return
         raise HTTPException(
             status_code=403,
@@ -614,9 +639,9 @@ def _maybe_issue_session_cookie(request: Request, path: str) -> RedirectResponse
         httponly=True,
         samesite="lax",
         path="/",
-        # Only meaningful behind TLS; setting it over plain HTTP would make the
-        # cookie unusable.
-        secure=request.url.scheme == "https",
+        # Only meaningful behind TLS (direct HTTPS or TLS-terminating proxy);
+        # setting it over plain HTTP would make the cookie unusable.
+        secure=_request_is_https(request),
     )
     return response
 

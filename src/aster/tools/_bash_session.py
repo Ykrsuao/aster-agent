@@ -121,10 +121,12 @@ class BashSession:
         init_command: str | None = None,
         *,
         keep_background_on_close: bool = False,
+        inherit_secrets: bool = False,
     ) -> None:
         """Configure the working directory and optional command to run on each start."""
         self._cwd = Path(cwd).resolve()
         self._keep_background_on_close = keep_background_on_close
+        self._inherit_secrets = inherit_secrets
         # PIDs of background jobs as of the last completed command.
         self._background_pids: frozenset[int] = frozenset()
         # Optional shell snippet run once every time the session (re)starts —
@@ -241,7 +243,9 @@ class BashSession:
             return
 
         self._start_count += 1
-        env = os.environ.copy()
+        from aster.secrets import sanitize_subprocess_env
+
+        env = sanitize_subprocess_env(inherit_secrets=self._inherit_secrets)
         env["PS1"] = ""
         env["TERM"] = "dumb"
 

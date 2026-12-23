@@ -137,10 +137,12 @@ class PowerShellSession:
         init_command: str | None = None,
         *,
         keep_background_on_close: bool = False,
+        inherit_secrets: bool = False,
     ) -> None:
         self._cwd = Path(cwd).resolve()
         self._init_command = init_command
         self._keep_background_on_close = keep_background_on_close
+        self._inherit_secrets = inherit_secrets
         self._started = False
         self._started_on_loop: asyncio.AbstractEventLoop | None = None
         self._process: Any = None
@@ -209,6 +211,9 @@ class PowerShellSession:
         port = server.sockets[0].getsockname()[1]
         code = _BOOTSTRAP.replace("PORT", str(port)).replace("TOKEN", token)
         encoded = base64.b64encode(code.encode("utf-16-le")).decode()
+        from aster.secrets import sanitize_subprocess_env
+
+        env = sanitize_subprocess_env(inherit_secrets=self._inherit_secrets)
         try:
             self._process = await asyncio.create_subprocess_exec(
                 powershell_executable(),
@@ -223,6 +228,7 @@ class PowerShellSession:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self._cwd),
+                env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             self._job = WindowsJob(self._process.pid)

@@ -34,6 +34,41 @@ from aster.runtime.sandbox.protocol import FrameReader
 
 logger = logging.getLogger(__name__)
 _SNAPSHOT_GROUP = "aster-runtime"
+_UV_VERSION = "0.11.2"
+# Official SHA-256 checksums published with astral-sh/uv release 0.11.2.
+_UV_TARBALL_SHA256: dict[str, str] = {
+    "x86_64": "7ac2ca0449c8d68dae9b99e635cd3bc9b22a4cb1de64b7c43716398447d42981",
+    "aarch64": "04792cac761c4a6ba78267f36f2af541b7f92196d42ac55d21d3ff6b0f5ab6a5",
+}
+
+
+def _build_install_uv_script() -> str:
+    """Return a guest Python snippet that downloads, verifies, and installs uv."""
+    return (
+        "import hashlib, hmac, os, platform, tarfile, urllib.request\n"
+        f"checksums = {_UV_TARBALL_SHA256!r}\n"
+        "arch = {'x86_64': 'x86_64', 'aarch64': 'aarch64'}[platform.machine()]\n"
+        f"url = f'https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-{{arch}}-unknown-linux-gnu.tar.gz'\n"
+        "tmp = '/tmp/aster-uv.tar.gz'\n"
+        "try:\n"
+        "    urllib.request.urlretrieve(url, tmp)\n"
+        "    with open(tmp, 'rb') as fh:\n"
+        "        digest = hashlib.sha256(fh.read()).hexdigest()\n"
+        "    expected = checksums[arch]\n"
+        "    if not hmac.compare_digest(digest, expected):\n"
+        "        raise RuntimeError(f'uv tarball SHA-256 mismatch: got {digest}, expected {expected}')\n"
+        "    with tarfile.open(tmp, 'r:gz') as archive:\n"
+        "        member = next(m for m in archive.getmembers() if m.isfile() and m.name.endswith('/uv'))\n"
+        "        extracted = archive.extractfile(member)\n"
+        "        if extracted is None:\n"
+        "            raise RuntimeError('uv binary missing from archive')\n"
+        "        with open('/usr/local/bin/uv', 'wb') as out:\n"
+        "            out.write(extracted.read())\n"
+        "    os.chmod('/usr/local/bin/uv', 0o755)\n"
+        "finally:\n"
+        "    if os.path.exists(tmp):\n"
+        "        os.unlink(tmp)\n"
+    )
 
 
 def _try_environment_lock(fd: int) -> bool:
@@ -222,16 +257,7 @@ class MicrosandboxExecutor(_BaseSandboxedExecutor):
             )
             if version.stdout_text.strip() != platform.python_version():
                 raise SandboxUnavailable("guest image must use the host's exact Python version")
-            install_uv = (
-                "import urllib.request,tarfile,platform,os; "
-                "arch={'x86_64':'x86_64','aarch64':'aarch64'}[platform.machine()]; "
-                "url=f'https://github.com/astral-sh/uv/releases/download/0.11.2/uv-{arch}-unknown-linux-gnu.tar.gz'; "
-                "urllib.request.urlretrieve(url,'/tmp/aster-uv.tar.gz'); "
-                "archive=tarfile.open('/tmp/aster-uv.tar.gz'); "
-                "member=next(m for m in archive.getmembers() if m.name.endswith('/uv')); "
-                "open('/usr/local/bin/uv','wb').write(archive.extractfile(member).read()); "
-                "os.chmod('/usr/local/bin/uv',0o755); os.unlink('/tmp/aster-uv.tar.gz')"
-            )
+            install_uv = _build_install_uv_script()
             result = await vm.exec(
                 "python", ["-c", install_uv], timeout=self._config.startup_timeout_s
             )
@@ -410,6 +436,7 @@ class MicrosandboxExecutor(_BaseSandboxedExecutor):
 
     async def _watch_resources(self, ready: Any) -> None:
         vm = self._vm
+        consecutive_errors = 0
         while self._vm is vm and self._worker_failure is None:
             await asyncio.sleep(self._config.rss_poll_s)
             try:
@@ -432,14 +459,25 @@ class MicrosandboxExecutor(_BaseSandboxedExecutor):
                         self._resource_error = CellMemoryError(
                             "cell exceeded the worker memory budget"
                         )
+                consecutive_errors = 0
                 if self._resource_error:
                     self._worker_failure = self._resource_error
                     await self._messages.put(self._resource_error)
                     return
             except asyncio.CancelledError:
                 return
-            except Exception:
+            except FileNotFoundError, ProcessLookupError:
                 return
+            except Exception as exc:
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    logger.warning(
+                        "Microsandbox resource watchdog stopping after %d errors: %s",
+                        consecutive_errors,
+                        exc,
+                    )
+                    return
+                logger.debug("Transient microsandbox watchdog error: %s", exc)
 
     async def _destroy(self) -> None:
         acquisition = self._vm_acquisition

@@ -1136,45 +1136,35 @@ class TestNemoRelayMiddlewareLLMModelName:
 
 
 class TestReflexionNoResult:
-    """ReflexionStrategy raises GenerationError when no result (line 216)."""
+    """ReflexionStrategy raises GenerationError when no result is produced."""
 
     @pytest.mark.asyncio
     async def test_reflexion_no_result_raises_generation_error(self):
-        """When base strategy returns None and reflection says not satisfactory,
-        exhausting iterations raises GenerationError with 'no result'."""
+        """When zero iterations run and no result is produced,
+        ReflexionStrategy raises GenerationError with 'no result'."""
         from unittest.mock import AsyncMock
 
         from aster.config.strategy_config import ReflexionConfig
         from aster.errors import GenerationError
-        from aster.strategies.reflexion import ReflectionOutput, ReflexionStrategy
+        from aster.strategies.reflexion import ReflexionStrategy
 
-        # Base strategy that always returns None (no result)
         mock_base = AsyncMock()
         mock_base.name = "MOCK"
         mock_base.requires_lock = False
         mock_base.get_block_overrides.return_value = {}
 
-        config = ReflexionConfig(max_iterations=1)
+        config = ReflexionConfig(max_iterations=0)
         strategy_inst = ReflexionStrategy(base=mock_base, config=config)
 
-        # Mock runtime
         runtime = MagicMock()
         runtime.event_manager = MagicMock()
         runtime.execute_nested = AsyncMock(return_value=None)
 
-        # Mock call
         call = MagicMock()
         call.method_name = "test"
 
-        # Reflection says not satisfactory
-        not_satisfactory = ReflectionOutput(
-            is_satisfactory=False, issues=["bad"], suggestions=["fix"], reasoning="nope"
-        )
-        with patch.object(
-            strategy_inst, "_reflect", new_callable=AsyncMock, return_value=not_satisfactory
-        ):
-            with pytest.raises(GenerationError, match="with no result"):
-                await strategy_inst.execute(runtime, call)
+        with pytest.raises(GenerationError, match="with no result"):
+            await strategy_inst.execute(runtime, call)
 
 
 # =============================================================================

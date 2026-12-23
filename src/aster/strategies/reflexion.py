@@ -16,10 +16,12 @@ Inspired by: Methodic's Reflexion strategy
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
+from pydantic import ValidationError as PydanticValidationError
 
 from aster.agentdoc import truncating_pformat
 from aster.decorators import strategy
@@ -163,6 +165,7 @@ class ReflexionStrategy(GenerationStrategy):
             GenerationError: If base strategy fails on all attempts.
         """
         result = None
+        has_result = False
         last_error: Exception | None = None
 
         for iteration in range(self.config.max_iterations):
@@ -174,6 +177,7 @@ class ReflexionStrategy(GenerationStrategy):
             try:
                 # Run base strategy via execute_nested for proper instrumentation
                 result = await runtime.execute_nested(self.base, call)
+                has_result = True
 
                 # Reflect on result
                 reflection = await self._reflect(runtime, call, result)
@@ -210,7 +214,7 @@ class ReflexionStrategy(GenerationStrategy):
                     )
 
         # Exhausted reflections
-        if result is not None:
+        if has_result:
             logger.warning(
                 f"[REFLEXION] Returning result after {self.config.max_iterations} iterations "
                 f"(not fully satisfactory)"
@@ -267,27 +271,31 @@ class ReflexionStrategy(GenerationStrategy):
         )
 
         # Generate reflection with structured output
-        response, _event_id = await runtime.generate(
-            tools=None,
-            output_model=ReflectionOutput,
-            **self._build_sampling_kwargs(),
-        )
-
-        # Parse response
-        if isinstance(response.parsed, ReflectionOutput):
-            return response.parsed
-        elif isinstance(response.parsed, dict):
-            return ReflectionOutput(**response.parsed)
-        else:
-            # Fallback: assume NOT satisfactory to trigger retry
+        try:
+            response, _event_id = await runtime.generate(
+                tools=None,
+                output_model=ReflectionOutput,
+                **self._build_sampling_kwargs(),
+            )
+            if isinstance(response.parsed, ReflectionOutput):
+                return response.parsed
+            if isinstance(response.parsed, dict):
+                return ReflectionOutput(**response.parsed)
+        except (PydanticValidationError, ValueError, TypeError, json.JSONDecodeError) as exc:
             logger.warning(
-                "[REFLEXION] Could not parse reflection response, assuming not satisfactory to retry"
+                "[REFLEXION] Reflection structured output failed (%s), assuming not satisfactory to retry",
+                exc,
             )
-            return ReflectionOutput(
-                is_satisfactory=False,
-                reasoning="Could not parse reflection response",
-                issues=["Failed to parse reflection - retrying"],
-            )
+
+        # Fallback: assume NOT satisfactory to trigger retry
+        logger.warning(
+            "[REFLEXION] Could not parse reflection response, assuming not satisfactory to retry"
+        )
+        return ReflectionOutput(
+            is_satisfactory=False,
+            reasoning="Could not parse reflection response",
+            issues=["Failed to parse reflection - retrying"],
+        )
 
     def _format_result_for_reflection(self, result: Any, tc: TruncationConfig) -> str:
         """Format result for the reflection prompt.
