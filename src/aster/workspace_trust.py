@@ -94,7 +94,7 @@ def trusted_workspaces() -> list[str]:
     """Return the recorded directories. An unreadable record trusts nothing."""
     try:
         data = json.loads(_store_path().read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except OSError, UnicodeError, ValueError:
         return []
     entries = data.get("workspaces") if isinstance(data, dict) else None
     if not isinstance(entries, list):
@@ -183,12 +183,12 @@ def is_trusted(workspace: str | Path) -> bool:
         return True
     try:
         candidate = Path(_key(workspace))
-    except (OSError, RuntimeError, ValueError):
+    except OSError, RuntimeError, ValueError:
         return False
     for entry in trusted_workspaces():
         try:
             trusted = Path(_key(entry))
-        except (OSError, RuntimeError, ValueError):
+        except OSError, RuntimeError, ValueError:
             continue
         if candidate == trusted or trusted in candidate.parents:
             return True
@@ -208,7 +208,7 @@ def allows_project_dir(project_dir: str | Path) -> bool:
     try:
         if override and _key(Path(override).resolve()) == _key(directory.resolve()):
             return True
-    except (OSError, RuntimeError, ValueError):
+    except OSError, RuntimeError, ValueError:
         return False
     workspace = directory.parent if directory.name == DIR_NAME else directory
     allowed = is_trusted(workspace)

@@ -223,7 +223,7 @@ def _probe(endpoint: str, timeout: float | None) -> Literal["up", "https_only", 
         raw = os.getenv("OTLP_PROBE_TIMEOUT", "2.0")
         try:
             timeout = float(raw)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             timeout = 2.0
     base = endpoint.rstrip("/").removesuffix("/v1/traces").removesuffix("/v1")
     health_url = f"{base}/api/eval/health"

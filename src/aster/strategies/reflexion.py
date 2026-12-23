@@ -14,6 +14,8 @@ Flow:
 Inspired by: Methodic's Reflexion strategy
 """
 
+from __future__ import annotations
+
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -91,7 +93,7 @@ class ReflexionStrategy(GenerationStrategy):
     def __init__(
         self,
         base: GenerationStrategy | None = None,
-        config: "ReflexionConfig | None" = None,
+        config: ReflexionConfig | None = None,
     ):
         """Initialize Reflexion strategy.
 
@@ -117,7 +119,7 @@ class ReflexionStrategy(GenerationStrategy):
         """Strategy name."""
         return f"REFLEXION[{self.base.name}]"
 
-    def get_block_overrides(self) -> dict[str, "str | DynamicContext | None"]:
+    def get_block_overrides(self) -> dict[str, str | DynamicContext | None]:
         """Delegate to base strategy's block overrides."""
         return self.base.get_block_overrides()
 
@@ -143,7 +145,7 @@ class ReflexionStrategy(GenerationStrategy):
         Be strict but fair. Only mark as satisfactory if the result truly meets all requirements."""
         ...
 
-    async def execute(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def execute(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         """Execute Reflexion strategy.
 
         Runs the base strategy, then reflects on the result. If not satisfactory,
@@ -229,7 +231,7 @@ class ReflexionStrategy(GenerationStrategy):
     async def _reflect(
         self,
         runtime: RuntimeServices,
-        call: "CurrentCall",
+        call: CurrentCall,
         result: Any,
     ) -> ReflectionOutput:
         """Generate reflection on the result.
@@ -287,7 +289,7 @@ class ReflexionStrategy(GenerationStrategy):
                 issues=["Failed to parse reflection - retrying"],
             )
 
-    def _format_result_for_reflection(self, result: Any, tc: "TruncationConfig") -> str:
+    def _format_result_for_reflection(self, result: Any, tc: TruncationConfig) -> str:
         """Format result for the reflection prompt.
 
         Args:
@@ -312,7 +314,7 @@ class ReflexionStrategy(GenerationStrategy):
     def _format_reflection_feedback(
         self,
         reflection: ReflectionOutput,
-        call: "CurrentCall",
+        call: CurrentCall,
     ) -> str:
         """Format reflection as feedback for the next iteration.
 

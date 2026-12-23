@@ -166,3 +166,17 @@ async def test_error_message_includes_pattern():
     assert "def __init__(self, ...):" in error_msg
     assert "super().__init__()" in error_msg
     assert "# Your initialization code here" in error_msg
+
+
+async def test_agent_closes_aliased_shell_once():
+    from unittest.mock import AsyncMock, Mock
+
+    from aster.tools.shell_tools import ShellTools
+
+    class ShellAgent(Agent, llm=FakeLLMClient()):
+        pass
+
+    agent = ShellAgent()
+    agent.shell = agent.alias = Mock(spec=ShellTools, close=AsyncMock())
+    await agent.aclose()
+    agent.shell.close.assert_awaited_once_with()

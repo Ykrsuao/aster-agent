@@ -10,6 +10,7 @@ Key invariants:
 - Execute definitions only inside `ActorRuntime.execute_code()` after its guards.
 """
 
+import annotationlib
 import ast
 import inspect
 import types
@@ -168,11 +169,11 @@ class ReturnValueValidator:
         try:
             hints = get_type_hints(method, include_extras=True)
             return_type = hints.get("return", inspect.Parameter.empty)
-        except (NameError, TypeError, AttributeError):
+        except NameError, TypeError, AttributeError:
             try:
-                sig = inspect.signature(method)
+                sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
                 return_type = sig.return_annotation
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 return value
 
         if return_type == inspect.Signature.empty:
@@ -472,8 +473,10 @@ class ArgumentValidator:
         original_func = getattr(func, "_original", func)
 
         try:
-            sig = inspect.signature(original_func)
-        except (ValueError, TypeError):
+            sig = inspect.signature(
+                original_func, annotation_format=annotationlib.Format.FORWARDREF
+            )
+        except ValueError, TypeError:
             # Can't inspect signature, skip validation
             return
 

@@ -124,7 +124,7 @@ def _use_utf8_output() -> None:
     stdin = sys.stdin
     try:
         piped = stdin is not None and not stdin.isatty()
-    except (OSError, ValueError):
+    except OSError, ValueError:
         piped = False
     if piped and not _is_utf8(stdin) and hasattr(stdin, "reconfigure"):
         stdin.reconfigure(encoding="utf-8", errors="replace")

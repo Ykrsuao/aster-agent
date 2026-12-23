@@ -9,6 +9,8 @@ The design follows "Type Names are Prompts" - the LLM sees `EventsApi` as
 a database-like interface for querying past interactions.
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from aster.events import EventBase
@@ -73,7 +75,7 @@ class EventsApi(Skill):
         doc(self.events)
     """
 
-    def __init__(self, agent: "Agent"):
+    def __init__(self, agent: Agent):
         self._manager = agent.event_manager
 
     def query(

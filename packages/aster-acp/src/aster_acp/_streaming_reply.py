@@ -100,7 +100,7 @@ class ReplyStream:
             if not isinstance(text, str):
                 return
             text.encode("utf-8")  # Hold incomplete UTF-16 surrogate pairs.
-        except (ValueError, UnicodeError):
+        except ValueError, UnicodeError:
             return
         if not text.startswith(call.sent):
             # Duplicate/replaced JSON keys cannot retroactively change a preview.
@@ -125,7 +125,7 @@ class ReplyStream:
                 parsed = json.loads(call.arguments)
                 result = parsed.get("result", parsed)
                 text = result.get("message") if isinstance(result, dict) else None
-            except (ValueError, AttributeError):
+            except ValueError, AttributeError:
                 text = None
             # The final canonical tool list must contain these exact arguments.
             accepted = any(

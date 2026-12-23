@@ -41,12 +41,12 @@ else:
 """
 
 
-def _wait_for_server(process: subprocess.Popen[str], port: int) -> None:
+def _wait_for_server(process: subprocess.Popen[str], port: int, log_file: Path) -> None:
     """Wait until the child accepts loopback connections or fail with its logs."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            output = process.communicate()[0]
+            output = log_file.read_text(encoding="utf-8", errors="replace")
             pytest.fail(f"MCP HTTP server exited during startup:\n{output}")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.1):
@@ -58,34 +58,34 @@ def _wait_for_server(process: subprocess.Popen[str], port: int) -> None:
 
 def _stop_server(process: subprocess.Popen[str]) -> None:
     """Stop the local server and ensure no child survives the test."""
-    try:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-    finally:
-        if process.stdout is not None:
-            process.stdout.close()
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
 
 
 @pytest.fixture
-def wiki_http_url(unused_tcp_port: int) -> Iterator[str]:
+def wiki_http_url(unused_tcp_port: int, tmp_path: Path) -> Iterator[str]:
     """Run the bundled wiki MCP server over streamable HTTP on loopback."""
-    process = subprocess.Popen(
-        [sys.executable, "-c", HTTP_SERVER_BOOTSTRAP, str(unused_tcp_port)],
-        cwd=REPO_ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    try:
-        _wait_for_server(process, unused_tcp_port)
-        yield f"http://127.0.0.1:{unused_tcp_port}/mcp"
-    finally:
-        _stop_server(process)
+    # Log to a file rather than an undrained PIPE; on Windows a 4 KiB pipe
+    # buffer fills with uvicorn/rich logs and deadlocks the server mid-request.
+    log_file = tmp_path / "wiki_mcp_server.log"
+    with log_file.open("w+", encoding="utf-8") as log_handle:
+        process = subprocess.Popen(
+            [sys.executable, "-c", HTTP_SERVER_BOOTSTRAP, str(unused_tcp_port)],
+            cwd=REPO_ROOT,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            _wait_for_server(process, unused_tcp_port, log_file)
+            yield f"http://127.0.0.1:{unused_tcp_port}/mcp"
+        finally:
+            _stop_server(process)
 
 
 @pytest.mark.asyncio

@@ -155,7 +155,7 @@ def _write_tui_model(path: Path, model: str) -> None:
     try:
         source = (original or b"").decode("utf-8")
         data = yaml.safe_load(source)
-    except (UnicodeError, yaml.YAMLError):
+    except UnicodeError, yaml.YAMLError:
         raise ValueError(
             f"Cannot save default model in {path}: invalid YAML or encoding."
         ) from None

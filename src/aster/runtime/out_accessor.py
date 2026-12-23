@@ -18,6 +18,8 @@ Example in LLM-generated code:
     # Out[2]: 45000
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Any
 
 from aster.agentdoc import truncating_pformat
@@ -39,7 +41,7 @@ class OutAccessor:
         event_manager: EventManager reference for querying execution outputs.
     """
 
-    def __init__(self, event_manager: "EventManager | None"):
+    def __init__(self, event_manager: EventManager | None):
         """Initialize OutAccessor.
 
         Args:

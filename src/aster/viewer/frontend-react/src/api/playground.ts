@@ -1,4 +1,4 @@
-import { assertOk } from './http';
+import { assertOk } from "./http";
 export interface PlaygroundModel {
   id: string;
   name: string;
@@ -23,7 +23,11 @@ export interface ModelsResponse {
 export interface PlaygroundMessage {
   role: string;
   content: string | null;
-  tool_calls?: { name: string; arguments: string | Record<string, unknown>; id: string | null }[];
+  tool_calls?: {
+    name: string;
+    arguments: string | Record<string, unknown>;
+    id: string | null;
+  }[];
   tool_call_id?: string;
 }
 
@@ -32,7 +36,11 @@ export interface InferenceResponse {
   response: {
     role: string;
     content: string | null;
-    tool_calls?: { id: string; type: string; function: { name: string; arguments: string } }[];
+    tool_calls?: {
+      id: string;
+      type: string;
+      function: { name: string; arguments: string };
+    }[];
     reasoning_content?: string | null;
   };
   usage: {
@@ -44,8 +52,8 @@ export interface InferenceResponse {
 }
 
 export async function fetchPlaygroundModels(): Promise<ModelsResponse> {
-  const res = await fetch('/api/playground/models');
-  assertOk(res, 'Failed to fetch models');
+  const res = await fetch("/api/playground/models");
+  assertOk(res, "Failed to fetch models");
   return res.json();
 }
 
@@ -55,9 +63,9 @@ export async function runInference(params: {
   temperature: number;
   max_tokens?: number;
 }): Promise<InferenceResponse> {
-  const res = await fetch('/api/playground/inference', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+  const res = await fetch("/api/playground/inference", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       messages: params.messages,
       model: params.model,
@@ -66,7 +74,7 @@ export async function runInference(params: {
     }),
   });
   if (!res.ok) {
-    assertOk(res, 'Inference failed'); // tags 401/403; falls through otherwise
+    assertOk(res, "Inference failed"); // tags 401/403; falls through otherwise
     const text = await res.text();
     throw new Error(text || `Inference failed: ${res.statusText}`);
   }
@@ -74,17 +82,20 @@ export async function runInference(params: {
 }
 
 export async function addCustomModel(model: CustomModel): Promise<void> {
-  const res = await fetch('/api/playground/models', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+  const res = await fetch("/api/playground/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(model),
   });
-  assertOk(res, 'Failed to add model');
+  assertOk(res, "Failed to add model");
 }
 
 export async function deleteCustomModel(modelId: string): Promise<void> {
-  const res = await fetch(`/api/playground/models/${encodeURIComponent(modelId)}`, {
-    method: 'DELETE',
-  });
-  assertOk(res, 'Failed to delete model');
+  const res = await fetch(
+    `/api/playground/models/${encodeURIComponent(modelId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+  assertOk(res, "Failed to delete model");
 }

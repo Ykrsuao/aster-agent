@@ -35,7 +35,7 @@ def _get_function_ast(func: Callable[..., Any]) -> ast.FunctionDef | ast.AsyncFu
     try:
         source = inspect.getsource(func)
         source = textwrap.dedent(source)
-    except (OSError, IndentationError, SyntaxError, tokenize.TokenError):
+    except OSError, IndentationError, SyntaxError, tokenize.TokenError:
         # Fall back to _generated_source for dynamically generated functions
         if hasattr(func, "_generated_source"):
             source = getattr(func, "_generated_source")  # noqa: B009
@@ -103,13 +103,25 @@ def has_ellipsis_body(func: Callable[..., Any]) -> bool:
         # Check if last statement is ellipsis
         return _is_ellipsis_stmt(body[-1])
 
-    # For dynamically generated functions without source, check bytecode
-    # A function with just `...` compiles to just RESUME, LOAD_CONST(None), RETURN_VALUE
-    # This is a heuristic - if the function is very short, it might be ellipsis
+    # For dynamically generated functions without source, check bytecode.
+    # A body of just `...` (or docstring + `...`) returns None with no other
+    # operations: RESUME -> LOAD_(COMMON_CONSTANT|CONST)(None) -> RETURN_VALUE
+    # (wrapped with RETURN_GENERATOR/POP_TOP and StopIteration epilogue for async).
     try:
-        code = func.__code__
-        # Very short bytecode (<=3 instructions after RESUME) often indicates ellipsis
-        if code.co_code and len(code.co_code) <= 12:  # ~3-4 instructions
+        ops = [(ins.opname, ins.argval) for ins in dis.get_instructions(func)]
+        if len(ops) >= 2 and ops[0][0] == "RETURN_GENERATOR" and ops[1][0] == "POP_TOP":
+            ops = ops[2:]
+        if len(ops) >= 2 and ops[-2][0] == "CALL_INTRINSIC_1" and ops[-1][0] == "RERAISE":
+            ops = ops[:-2]
+        if len(ops) == 3 and ops[0][0] == "RESUME":
+            load_op, load_val = ops[1]
+            if (
+                load_op in {"LOAD_CONST", "LOAD_COMMON_CONSTANT"}
+                and load_val is None
+                and ops[2][0] == "RETURN_VALUE"
+            ):
+                return True
+        if len(ops) == 2 and ops[0][0] == "RESUME" and ops[1] == ("RETURN_CONST", None):
             return True
     except Exception:
         pass
@@ -175,10 +187,18 @@ def has_ellipsis_marker(func: Callable[..., Any]) -> bool:
         for index, current in enumerate(instructions):
             if current.opname != "LOAD_CONST" or current.argval is not ...:
                 continue
-            following = instructions[index + 1 : index + 3]
+            following = instructions[index + 1 : index + 5]
             if following and following[0].opname == "GET_YIELD_FROM_ITER":
                 return True
-            for instruction in following:
+            # Python 3.15 compiles `yield from ...` to GET_ITER -> LOAD_COMMON_CONSTANT(None) -> SEND -> YIELD_VALUE.
+            if (
+                len(following) >= 4
+                and following[0].opname == "GET_ITER"
+                and following[2].opname == "SEND"
+                and following[3].opname == "YIELD_VALUE"
+            ):
+                return True
+            for instruction in following[:2]:
                 if instruction.opname == "YIELD_VALUE":
                     return True
                 if instruction.opname not in {"ASYNC_GEN_WRAP", "CALL_INTRINSIC_1"}:

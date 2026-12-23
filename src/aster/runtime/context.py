@@ -8,13 +8,15 @@ by default. Subclasses opt in by calling spec(self, "context", hidden=False) in 
 ContextApi wraps agent.context_manager (ContextManager) — the state always lives there.
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterator, Set
 from typing import TYPE_CHECKING, Any
 
 from aster.runtime.context_manager import ContextManager
 from aster.skill import Skill
 
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 
 if TYPE_CHECKING:
     from aster.agent import Agent
@@ -57,7 +59,7 @@ class ContextApi(Skill):
         doc(self.context)
     """
 
-    def __init__(self, agent: "Agent"):
+    def __init__(self, agent: Agent):
         self._context: ContextManager = agent.context_manager
 
     def __setitem__(self, key: str, value: Any) -> None:
@@ -178,7 +180,7 @@ class ContextApi(Skill):
         )
         self._context.enable(*keys)
 
-    def disabled(self) -> "set[str]":
+    def disabled(self) -> set[str]:
         """Return the set of block keys currently suppressed from prompts."""
         return self._context.disabled()
 
@@ -215,7 +217,7 @@ class ContextApi(Skill):
         """
         self._context.set(key, value, expr=expr, prefix=prefix, optional=optional)
 
-    def all_keys(self) -> "set[str]":
+    def all_keys(self) -> set[str]:
         """Return all block keys including protected framework and well-known strategy keys.
 
         Useful for discovering what keys can be suppressed via ``self.context["key"] = None``.

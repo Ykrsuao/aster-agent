@@ -234,7 +234,7 @@ async def score_task(
 
     Returns dict mapping scorer name to score details.
     """
-    import asyncio
+    import inspect
 
     results: dict[str, dict[str, Any]] = {}
 
@@ -242,7 +242,7 @@ async def score_task(
         scorer = config.scorer
 
         # Handle both sync and async scorers
-        if asyncio.iscoroutinefunction(getattr(scorer, "score", None)):
+        if inspect.iscoroutinefunction(getattr(scorer, "score", None)):
             result = await scorer.score(ctx)
         else:
             result = scorer.score(ctx)
@@ -333,7 +333,7 @@ def _format_rubric_with_context(rubric: str, template_context: dict[str, Any]) -
     """
     try:
         return rubric.format(**template_context)
-    except (KeyError, TypeError):
+    except KeyError, TypeError:
         # Fallback: use partial formatting for missing keys or type errors
         prompt = rubric
         for key, value in template_context.items():
@@ -415,14 +415,14 @@ def _parse_value(val: Any) -> Any:
         parsed = json.loads(s)
         # Recursively parse the result in case it contains nested structures
         return _parse_value(parsed)
-    except (json.JSONDecodeError, ValueError):
+    except json.JSONDecodeError, ValueError:
         pass
 
     # Try Python literal (handles things like Python's repr of lists)
     try:
         parsed = ast.literal_eval(s)
         return _parse_value(parsed)
-    except (ValueError, SyntaxError):
+    except ValueError, SyntaxError:
         pass
 
     return val

@@ -14,6 +14,6 @@ for filename in sys.argv[1:]:
     except yaml.YAMLError as e:
         print(f"{filename}: {e}")
         retval = 1
-    except (UnicodeDecodeError, PermissionError):
+    except UnicodeDecodeError, PermissionError:
         continue
 sys.exit(retval)

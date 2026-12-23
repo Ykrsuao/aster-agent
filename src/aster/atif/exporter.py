@@ -570,7 +570,7 @@ class AtifExporter:
             if self._entrypoint_token is not None:
                 try:
                     _atif_exporter_var.reset(self._entrypoint_token)
-                except (LookupError, ValueError):
+                except LookupError, ValueError:
                     pass
                 self._entrypoint_token = None
             parent = self._adoptive_parent
@@ -759,7 +759,7 @@ class AtifExporter:
                 if self._run_token is not None:
                     try:
                         _atif_exporter_var.reset(self._run_token)
-                    except (LookupError, ValueError):
+                    except LookupError, ValueError:
                         # Token-out-of-context (a child task rebound the var);
                         # best-effort cleanup.
                         pass
@@ -867,13 +867,13 @@ class AtifExporter:
             if self._run_token is not None:
                 try:
                     _atif_exporter_var.reset(self._run_token)
-                except (LookupError, ValueError):
+                except LookupError, ValueError:
                     pass
                 self._run_token = None
             if self._entrypoint_token is not None:
                 try:
                     _atif_exporter_var.reset(self._entrypoint_token)
-                except (LookupError, ValueError):
+                except LookupError, ValueError:
                     pass
                 self._entrypoint_token = None
 
@@ -902,19 +902,19 @@ class AtifExporter:
             if self._run_token is not None:
                 try:
                     _atif_exporter_var.reset(self._run_token)
-                except (LookupError, ValueError):
+                except LookupError, ValueError:
                     pass
                 self._run_token = None
             if self._install_token is not None:
                 try:
                     _atif_exporter_var.reset(self._install_token)
-                except (LookupError, ValueError):
+                except LookupError, ValueError:
                     pass
                 self._install_token = None
             if self._entrypoint_token is not None:
                 try:
                     _atif_exporter_var.reset(self._entrypoint_token)
-                except (LookupError, ValueError):
+                except LookupError, ValueError:
                     pass
                 self._entrypoint_token = None
             # Flush orphan-buffered dispatch steps + Tasks (no SystemPrompt
@@ -1374,7 +1374,7 @@ class AtifExporter:
             ext = _MEDIA_TYPE_TO_EXT[mt]
             try:
                 blob = base64.b64decode(match.group("data"), validate=True)
-            except (ValueError, binascii.Error):
+            except ValueError, binascii.Error:
                 return None
             images_dir = self.path.parent / "images"
             images_dir.mkdir(parents=True, exist_ok=True)

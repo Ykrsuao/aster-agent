@@ -73,7 +73,7 @@ def _resolve_field_type_by_name(type_name: str, context_obj: type | None) -> typ
     _mod_name = getattr(context_obj, "__module__", None)
     try:
         _mod_ns = vars(importlib.import_module(_mod_name)) if _mod_name else {}
-    except (ImportError, Exception):
+    except ImportError, Exception:
         _mod_ns = {}
     for ns in (vars(context_obj), _mod_ns):
         candidate = ns.get(type_name)
@@ -956,7 +956,7 @@ def _format_module_info(
     return "\n".join(lines).rstrip()
 
 
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 
 
 def _get_type_hints(obj_type: type) -> dict[str, Any]:

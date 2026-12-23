@@ -2,7 +2,7 @@
 name = "aster-tui"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Aster terminal AI coding workspace"
 license = "Apache-2.0"
 

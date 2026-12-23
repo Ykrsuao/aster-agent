@@ -18,10 +18,10 @@ _MAX_DETAILS = 8
 _MAX_DETAIL_CHARS = 1500
 _MAX_TOTAL_CHARS = 6000
 _REVIEW_NOTICE = "Additional or omitted Python requires full-code review."
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 
 
-class ApprovalPreview(TypedDict):
+class ApprovalPreview(TypedDict, closed=True):
     summary: str
     details: list[str]
     complete: bool
@@ -195,7 +195,7 @@ def approval_preview(code: str) -> ApprovalPreview:
     }
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+    except SyntaxError, ValueError, RecursionError, MemoryError:
         return fallback
     calls: list[ast.Call] = []
     for index, node in enumerate(ast.walk(tree)):

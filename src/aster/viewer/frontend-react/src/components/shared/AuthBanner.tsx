@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { onAuthFailure, type ViewerAuthError } from '@/api/http';
+import { useEffect, useState } from "react";
+import { onAuthFailure, type ViewerAuthError } from "@/api/http";
 
 /**
  * Shown when the viewer rejects this browser.
@@ -18,12 +18,22 @@ export function AuthBanner() {
   return (
     <div className="border-b border-amber-700/60 bg-amber-950/60 px-4 py-2.5 text-sm text-amber-100">
       <div className="max-w-[100rem] mx-auto flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="font-semibold">This browser is not authorized ({err.status}).</span>
+        <span className="font-semibold">
+          This browser is not authorized ({err.status}).
+        </span>
         <span className="text-amber-200/90">
-          Traces may exist but cannot be loaded. Open the{' '}
-          <code className="px-1 rounded bg-amber-900/60 text-amber-100">Share:</code> link printed by{' '}
-          <code className="px-1 rounded bg-amber-900/60 text-amber-100">aster start-dev</code> once —
-          it ends in <code className="px-1 rounded bg-amber-900/60 text-amber-100">?token=…</code>{' '}
+          Traces may exist but cannot be loaded. Open the{" "}
+          <code className="px-1 rounded bg-amber-900/60 text-amber-100">
+            Share:
+          </code>{" "}
+          link printed by{" "}
+          <code className="px-1 rounded bg-amber-900/60 text-amber-100">
+            aster start-dev
+          </code>{" "}
+          once — it ends in{" "}
+          <code className="px-1 rounded bg-amber-900/60 text-amber-100">
+            ?token=…
+          </code>{" "}
           and authorizes this browser for future visits.
         </span>
       </div>

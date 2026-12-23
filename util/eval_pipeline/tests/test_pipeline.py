@@ -86,6 +86,59 @@ class ExactMatchScorer:
 
 class TestProcessSample:
     @pytest.mark.asyncio
+    async def test_backend_sync_failure_prevents_scoring(self, tmp_path, monkeypatch):
+        import urllib.error
+        from io import BytesIO
+        from unittest.mock import Mock
+
+        scorer = Mock()
+        sample = Sample(
+            task=Task(id="sync", input="test", expected="positive"),
+            sample_id="sync",
+            model="provider/model",
+            method="run",
+            agent_class="MockSentimentAgent",
+            agent_factory=MockSentimentAgent,
+            scorers=[ScorerConfig(name="score", weight=1.0, scorer=scorer)],
+        )
+        error = urllib.error.HTTPError(
+            "http://backend/v1/sync",
+            503,
+            "Unavailable",
+            {},
+            BytesIO(b'{"synced":false,"error":"failed to write OTLP payloads"}'),
+        )
+        monkeypatch.setattr("urllib.request.urlopen", Mock(side_effect=error))
+        config = PipelineConfig(trace_dir=tmp_path, use_otlp=True, otlp_base_url="http://backend")
+        writer = MockWriter()
+        [result] = await run_evaluation([sample], config, writer)
+        assert not result.passed
+        assert "HTTP 503" in result.error
+        assert "failed to write OTLP payloads" in result.error
+        assert result.test_id == "sync_provider%2Fmodel_run1"
+        assert writer.results == [result]
+        scorer.score.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_failed_sample_does_not_claim_another_trace(self, tmp_path):
+        def fail():
+            raise RuntimeError("setup failed")
+
+        sample = Sample(
+            task=Task(id="sample", input="test", expected="positive"),
+            agent_class="Demo",
+            method="run",
+            model="org/model",
+            sample_id="failed",
+            scorers=[],
+            agent_factory=fail,
+        )
+        (tmp_path / "Demo_org%2Fmodel_run_other.jsonl").write_text("{}")
+        [result] = await run_evaluation([sample], PipelineConfig(trace_dir=tmp_path), MockWriter())
+        assert result.error == "setup failed"
+        assert result.trace_file == ""
+
+    @pytest.mark.asyncio
     async def test_successful_sample(self, tmp_path):
         """Test processing a single sample through the pipeline."""
         agent = MockSentimentAgent(responses={"I love this!": "positive"})
@@ -308,6 +361,12 @@ class TestSubprocessOnComplete:
             ],
         )
 
+    @pytest.mark.asyncio
+    async def test_duplicate_sample_id_is_rejected(self, tmp_path):
+        sample = self._make_sample("duplicate")
+        with pytest.raises(ValueError, match="Duplicate sample ID: duplicate"):
+            await run_evaluation([sample, sample], PipelineConfig(trace_dir=tmp_path), MockWriter())
+
     def test_on_progress_fires_even_when_writer_raises(self, tmp_path):
         """on_progress is called even if writer.append_result raises."""
         import asyncio
@@ -351,6 +410,7 @@ class TestSubprocessOnComplete:
         from unittest.mock import patch
 
         sample = self._make_sample("crash_run2", run_id=2)
+        sample.model = "azure/gpt-4"
         writer = MockWriter()
         config = PipelineConfig(
             trace_dir=tmp_path,
@@ -367,12 +427,12 @@ class TestSubprocessOnComplete:
         async def run():
             with patch("eval_pipeline.pipeline.SubprocessEngine") as MockEngine:
                 MockEngine.return_value.run_tasks = fake_run_tasks
-                await run_evaluation([sample], config, writer, max_concurrent=1)
+                return await run_evaluation([sample], config, writer, max_concurrent=1)
 
-        asyncio.run(run())
-
+        assert asyncio.run(run()) == writer.results
         assert len(writer.results) == 1
         stub = writer.results[0]
+        assert stub.test_id == "crash_run2_azure%2Fgpt-4_run2"
         assert stub.run_id == 2, f"Expected run_id=2, got {stub.run_id}"
         assert stub.variant == "run2", f"Expected variant='run2', got {stub.variant}"
         assert stub.passed is False

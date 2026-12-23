@@ -174,10 +174,7 @@ def test_top_level_file_formats_follow_the_running_python_version(tmp_path):
 
     result = _assert_stdlib_projection(roots)
 
-    expected_roots = roots - {"plain_tools", "asset.tools"}
-    # Python 3.13 additionally considers extensionless top-level records.
-    if sys.version_info >= (3, 13):
-        expected_roots.add("plain_tools")
+    expected_roots = roots - {"asset.tools"}
     assert result == {root: ["flat-provider"] for root in expected_roots}
 
 

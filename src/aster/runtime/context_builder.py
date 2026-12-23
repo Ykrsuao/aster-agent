@@ -18,6 +18,8 @@ The only side effect (updating ContextApi's resolved cache) is performed
 by the caller in _prepare_context(), not by build_context() itself.
 """
 
+from __future__ import annotations
+
 import logging
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -136,7 +138,7 @@ async def _apply_overrides(
 # ---------------------------------------------------------------------------
 def _reorder_blocks(
     blocks: list[ResolvedBlock],
-    strategy: "GenerationStrategy | None",
+    strategy: GenerationStrategy | None,
 ) -> list[ResolvedBlock]:
     """Reorder system blocks according to strategy.get_block_order().
 
@@ -180,18 +182,18 @@ class BuildResult(NamedTuple):
 # ---------------------------------------------------------------------------
 async def build_context(
     *,
-    context_manager: "ContextManager",
+    context_manager: ContextManager,
     event_manager: Any,
-    strategy: "GenerationStrategy | None",
+    strategy: GenerationStrategy | None,
     resolve_fn: ResolveFunc,
     decorator_context: dict[str, Any] | None = None,
     scoped_context: dict[str, Any] | None = None,
-    runtime_event_query: "EventQuery | None" = None,
-    decorator_event_query: "EventQuery | None" = None,
-    scoped_event_query: "EventQuery | None" = None,
-    agent_event_query: "EventQuery | None" = None,
+    runtime_event_query: EventQuery | None = None,
+    decorator_event_query: EventQuery | None = None,
+    scoped_event_query: EventQuery | None = None,
+    agent_event_query: EventQuery | None = None,
     current_call_id: str | None = None,
-    context_block_format: "FormatConfig | None" = None,
+    context_block_format: FormatConfig | None = None,
 ) -> BuildResult:
     """Build the complete context block list from all sources.
 
@@ -260,9 +262,9 @@ async def build_context(
 
 async def _phase_persistent_blocks(
     blocks: list[ResolvedBlock],
-    context_manager: "ContextManager",
+    context_manager: ContextManager,
     resolve_fn: ResolveFunc,
-    context_block_format: "FormatConfig | None" = None,
+    context_block_format: FormatConfig | None = None,
 ) -> tuple[list[ResolvedBlock], dict[str, Any]]:
     """Add persistent blocks from context_manager.
 
@@ -309,7 +311,7 @@ async def _phase_persistent_blocks(
 
 async def _phase_strategy_overrides(
     blocks: list[ResolvedBlock],
-    strategy: "GenerationStrategy | None",
+    strategy: GenerationStrategy | None,
     resolve_fn: ResolveFunc,
     disabled_keys: set[str] | None = None,
 ) -> list[ResolvedBlock]:
@@ -382,10 +384,10 @@ def _phase_events(
     blocks: list[ResolvedBlock],
     event_manager: Any,
     *,
-    runtime_event_query: "EventQuery | None" = None,
-    scoped_event_query: "EventQuery | None" = None,
-    decorator_event_query: "EventQuery | None" = None,
-    agent_event_query: "EventQuery | None" = None,
+    runtime_event_query: EventQuery | None = None,
+    scoped_event_query: EventQuery | None = None,
+    decorator_event_query: EventQuery | None = None,
+    agent_event_query: EventQuery | None = None,
     current_call_id: str | None = None,
 ) -> list[ResolvedBlock]:
     """Convert events to ResolvedBlocks with appropriate roles.

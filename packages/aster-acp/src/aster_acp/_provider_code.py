@@ -172,7 +172,7 @@ def _valid_cache(archive: Path, metadata: Path, identity: dict[str, Any]) -> boo
             return False
         zipimport.zipimporter(str(archive))
         return True
-    except (OSError, ValueError, KeyError, TypeError, zipimport.ZipImportError):
+    except OSError, ValueError, KeyError, TypeError, zipimport.ZipImportError:
         return False
 
 

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from aster.strategies.codeact import CodeActSession
     from aster.unifiedllm import Tool
 
-_UNKNOWN = object()
+_UNKNOWN = sentinel("_UNKNOWN")
 _REPLY_GUIDANCE = (
     "Ordinary written answers must use the separate return_result tool, with "
     'JSON {"result": {"message": "...", "explanation": "..."}}; put message first. '
@@ -120,7 +120,7 @@ def _literal_message(node: ast.stmt, bindings: dict[str, Any]) -> bool:
 def _has_plain_final_reply(code: str) -> bool:
     try:
         statements = ast.parse(code).body
-    except (SyntaxError, ValueError, RecursionError):
+    except SyntaxError, ValueError, RecursionError:
         # The regular code validator owns malformed or excessively nested code.
         return False
     bindings: dict[str, Any] = {}
@@ -235,7 +235,7 @@ class CodingReplyStrategy(CodeActStrategy):
         ):
             try:
                 parsed = json.loads(value)
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 parsed = None
             if not isinstance(parsed, (dict, list)):
                 return None, (

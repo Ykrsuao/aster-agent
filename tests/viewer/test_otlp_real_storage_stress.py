@@ -140,7 +140,7 @@ async def _viewer(tmp_path: Path):
                     while True:
                         try:
                             response = await client.post("/v1/sync")
-                        except (httpx.ConnectError, httpx.TimeoutException):
+                        except httpx.ConnectError, httpx.TimeoutException:
                             if process.returncode is not None:
                                 pytest.fail(log_path.read_text(encoding="utf-8", errors="replace"))
                         else:
@@ -256,3 +256,103 @@ async def test_real_http_sqlite_ingestion(tmp_path: Path, agents: int, batches: 
             sort_keys=True,
         )
     )
+
+
+@pytest.mark.stress
+async def test_batch_exporter_retries_a_real_queue_rejection(tmp_path, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    from aster.tracing._otlp_http_exporter import OtlpJsonHttpExporter
+
+    loop = asyncio.get_running_loop()
+    rejected = asyncio.Event()
+    send = urllib.request.urlopen
+
+    def observe(*args, **kwargs):
+        try:
+            return send(*args, **kwargs)
+        except urllib.error.HTTPError as error:
+            if error.code == 503:
+                loop.call_soon_threadsafe(rejected.set)
+            raise
+
+    async with _viewer(tmp_path) as (url, _):
+        async with httpx.AsyncClient(base_url=url, trust_env=False, timeout=35) as client:
+            exporter = OtlpJsonHttpExporter(f"{url}/v1/traces")
+            provider = TracerProvider(shutdown_on_exit=False)
+            provider.add_span_processor(BatchSpanProcessor(exporter, max_export_batch_size=1))
+            try:
+                # Fill the actual HTTP queue while a different connection holds the writer lock.
+                with closing(sqlite3.connect(tmp_path / "traces.db")) as blocker:
+                    blocker.execute("BEGIN IMMEDIATE")
+                    for batch in range(100):
+                        response = await client.post("/v1/traces", json=_payload(0, batch))
+                        if response.status_code == 503:
+                            break
+                        assert response.status_code == 200
+                    assert response.json() == {"error": "ingest queue is full"}
+                    monkeypatch.setattr(urllib.request, "urlopen", observe)
+                    tracer = provider.get_tracer("stress")
+                    with tracer.start_as_current_span("retry", attributes={"session.id": "retry"}):
+                        pass
+                    await asyncio.wait_for(rejected.wait(), timeout=5)
+                    blocker.rollback()
+                assert await asyncio.to_thread(provider.force_flush)
+            finally:
+                await asyncio.to_thread(provider.shutdown)
+            assert (await client.post("/v1/sync")).status_code == 200
+            assert exporter._dropped_spans == 0
+            counts = await client.get("/api/trace-count", params={"session_id": "retry"})
+            assert counts.json()["event_count"] == 1
+
+
+@pytest.mark.stress
+async def test_import_renamed_journal_preserves_calls_and_annotations(tmp_path):
+    from aster_cli.commands import import_traces
+    from click.testing import CliRunner
+
+    from aster.tracing._journal_file_exporter import JournalFileWriter
+
+    writer = JournalFileWriter(tmp_path)
+    writer.append_blocks("first", [{"hash": "block", "content": "你好"}])
+    writer.append_call(
+        "first",
+        {
+            "call_id": "shared",
+            "model": "model",
+            "span_id": "0000000000000001",
+            "input_skeleton": [{"role": "user", "parts": [{"block_hash": "block"}]}],
+        },
+    )
+    payload = _payload(1, 0)
+    scope = payload["resourceSpans"][0]["scopeSpans"][0]
+    span = scope["spans"][0]
+    span["attributes"] = [{"key": "openinference.span.kind", "value": {"stringValue": "LLM"}}]
+    scope["spans"] = [span]
+    writer.append("first", payload)
+    writer.append("first", {"annotations": [{"session_id": "first", "name": "quality"}]})
+    original = writer.path_for_session("first")
+    copy = writer.path_for_session("副本")
+    copy.write_bytes(original.read_bytes())
+    async with _viewer(tmp_path) as (url, _):
+        for path in (original, copy):
+            result = await asyncio.to_thread(
+                CliRunner().invoke, import_traces.command, [str(path), "--endpoint", url]
+            )
+            assert result.exit_code == 0, result.output
+        async with httpx.AsyncClient(base_url=url, trust_env=False) as client:
+            for session in ("first", "副本"):
+                [call] = (await client.get(f"/api/traces/{session}/calls")).json()
+                [annotation] = (await client.get(f"/api/traces/{session}/annotations")).json()
+                assert call["call_id"] == "shared"
+                assert call["session_id"] == annotation["session_id"] == session
+                assert annotation["name"] == "quality"
+                download = await client.get("/api/trace/export", params={"session_id": session})
+                assert download.status_code == 200
+                trace = json.loads(download.text.splitlines()[0])
+                span = trace["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+                assert any(a["value"].get("stringValue") == "你好" for a in span["attributes"])

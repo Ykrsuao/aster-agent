@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
     ValidationError,
     field_validator,
     model_validator,
@@ -24,6 +25,19 @@ from typing_extensions import TypedDict
 from aster.errors.storage import DeserializationError
 from aster.storage.markers import snapshotable
 from aster.storage.serialization import deserialize, serialize
+
+
+class _Counts(RootModel[dict[str, int]]):
+    pass
+
+
+class _Payload(RootModel[dict[str, object]]):
+    pass
+
+
+@pytest.mark.parametrize("value", [_Counts({"apples": 2}), _Payload({"root": {"apples": 2}})])
+def test_root_model_restores_its_value(value):
+    assert _roundtrip(value) == value
 
 
 class _RequiredAlias(BaseModel):

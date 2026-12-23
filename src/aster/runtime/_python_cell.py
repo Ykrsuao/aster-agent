@@ -9,6 +9,7 @@ caller's future flags, and each backend owns its namespace and error handling.
 import ast
 import linecache
 import symtable
+import textwrap
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -46,7 +47,7 @@ class CellSource:
             if callable(fn):
                 try:
                     fn._generated_source = source  # pyright: ignore[reportFunctionMemberAccess]
-                except (AttributeError, TypeError):
+                except AttributeError, TypeError:
                     # Built-in or decorated callables may reject attributes.
                     pass
         return {
@@ -132,7 +133,19 @@ def prepare_cell(
         )
     wrapper_line_offset = 0
     if wrap_in_function:
-        symbols = symtable.symtable(source, filename, "exec").get_symbols()
+        try:
+            symbols = symtable.symtable(source, filename, "exec").get_symbols()
+        except SyntaxError:
+            # Python 3.14+ rejects top-level `await` in module-mode symtable();
+            # indent raw source into an async wrapper without recursive AST unparse.
+            wrapped_src = "async def __repl_sym__():\n" + textwrap.indent(source, "    ")
+            sym_table = symtable.symtable(wrapped_src, filename, "exec")
+            fn_table = next(
+                child
+                for child in sym_table.get_children()
+                if child.get_type() == "function" and child.get_name() == "__repl_sym__"
+            )
+            symbols = fn_table.get_symbols()
         global_vars = sorted(
             name
             # Inherited functions may close over one call; only capture user definitions below.

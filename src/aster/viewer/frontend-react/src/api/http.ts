@@ -13,7 +13,7 @@ export class ViewerAuthError extends Error {
 
   constructor(status: number, what: string) {
     super(`${what}: not authorized (${status})`);
-    this.name = 'ViewerAuthError';
+    this.name = "ViewerAuthError";
     this.status = status;
   }
 }

@@ -21,7 +21,7 @@ from aster.runtime.sandbox import wire
 # process sends as hostile and decodes it as msgpack (``wire.py``), never pickle.
 _PROXY_STATE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
-_NO_PAYLOAD = object()
+_NO_PAYLOAD = sentinel("_NO_PAYLOAD")
 _CODEC = wire.Codec()
 
 

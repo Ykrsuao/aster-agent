@@ -133,7 +133,7 @@ class RestrictionsConfig(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _apply_global_restricted_imports(cls, data: Any, handler: Any) -> "RestrictionsConfig":
+    def _apply_global_restricted_imports(cls, data: Any, handler: Any) -> RestrictionsConfig:
         """Apply process-global restricted_imports if not explicitly set."""
         if isinstance(data, dict) and "restricted_imports" not in data:
             override = _global_restricted_imports

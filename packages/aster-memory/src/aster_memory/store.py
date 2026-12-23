@@ -443,8 +443,15 @@ class MemoryStore:
             self._data_version = version
             return True
 
-    def _row_to_memory(self, row: sqlite3.Row) -> Memory:
+    def _row_to_memory(
+        self, row: sqlite3.Row, *, edges_by_src: dict[str, list[dict]] | None = None
+    ) -> Memory:
         data = json.loads(row["data"])
+        raw_edges = (
+            edges_by_src.get(row["id"], ())
+            if edges_by_src is not None
+            else self._edge_rows(row["id"])
+        )
         edges = [
             Edge(
                 target_id=e["dst"],
@@ -452,7 +459,7 @@ class MemoryStore:
                 weight=e["weight"],
                 created_at=e["created_at"],
             )
-            for e in self._edge_rows(row["id"])
+            for e in raw_edges
         ]
         data["edges"] = [e.model_dump(mode="json") for e in edges]
         # Promoted columns are authoritative (archive() flips the column;
@@ -572,6 +579,10 @@ class MemoryStore:
     def save(self, memory: Memory, *, embedding: np.ndarray | None = None) -> None:
         """Persist mutations, keeping the stored embedding unless one is supplied."""
         with self.transaction():
+            prev = self._conn.execute(
+                "SELECT archived FROM memories WHERE id = ?", (memory.id,)
+            ).fetchone()
+            prev_archived = bool(prev["archived"]) if prev is not None else False
             payload = memory.model_dump(mode="json", exclude={"edges"})
             self._conn.execute(
                 """UPDATE memories SET type=?, content=?, importance=?, salience=?,
@@ -604,7 +615,7 @@ class MemoryStore:
                     " VALUES (?,?,?,?,?)",
                     (memory.id, e.target_id, e.type.value, e.weight, e.created_at),
                 )
-            if embedding is not None or memory.archived:
+            if embedding is not None or memory.archived or prev_archived != bool(memory.archived):
                 self._pending_index.add(memory.id)
 
     def add_edge(
@@ -714,7 +725,14 @@ class MemoryStore:
         return "(owner = ? OR substr(owner, 1, ?) = ? OR owner = '')", [owner, len(prefix), prefix]
 
     @classmethod
-    def _filters(cls, *, include_archived: bool, owner: str | None) -> tuple[str, list[object]]:
+    def _filters(
+        cls,
+        *,
+        include_archived: bool,
+        owner: str | None,
+        mem_type: MemoryType | None = None,
+        status: str | None = None,
+    ) -> tuple[str, list[object]]:
         """WHERE clause for the shared read filters.
 
         ``owner=None`` means no filtering (the manager resolves policy —
@@ -729,15 +747,49 @@ class MemoryStore:
             clause, owner_params = cls._owner_clause(owner)
             clauses.append(clause)
             params.extend(owner_params)
+        if mem_type is not None:
+            clauses.append("type = ?")
+            params.append(mem_type.value)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
         return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
+    def _bulk_edge_rows(self, ids: list[str]) -> dict[str, list[dict]]:
+        """Fetch edges for many memory IDs in chunked queries (avoids N+1 and SQL variable limit)."""
+        grouped: dict[str, list[dict]] = {}
+        for start in range(0, len(ids), 900):
+            batch = ids[start : start + 900]
+            placeholders = ",".join("?" * len(batch))
+            cur = self._conn.execute(
+                f"SELECT src, dst, type, weight, created_at FROM memory_edges WHERE src IN ({placeholders})",
+                batch,
+            )
+            for row in cur.fetchall():
+                grouped.setdefault(row["src"], []).append(dict(row))
+        return grouped
+
     def all_memories(
-        self, *, include_archived: bool = False, owner: str | None = None
+        self,
+        *,
+        include_archived: bool = False,
+        owner: str | None = None,
+        mem_type: MemoryType | None = None,
+        status: str | None = None,
     ) -> list[Memory]:
         with self._lock:
-            where, params = self._filters(include_archived=include_archived, owner=owner)
+            where, params = self._filters(
+                include_archived=include_archived,
+                owner=owner,
+                mem_type=mem_type,
+                status=status,
+            )
             q = "SELECT * FROM memories" + where
-            return [self._row_to_memory(r) for r in self._conn.execute(q, params).fetchall()]
+            rows = self._conn.execute(q, params).fetchall()
+            if not rows:
+                return []
+            edges_by_src = self._bulk_edge_rows([r["id"] for r in rows])
+            return [self._row_to_memory(r, edges_by_src=edges_by_src) for r in rows]
 
     def iter_memories(
         self, *, include_archived: bool = False, owner: str | None = None
@@ -754,13 +806,18 @@ class MemoryStore:
         with self._lock:
             if not ids:
                 return set()
-            placeholders = ",".join("?" * len(ids))
             clause, owner_params = self._owner_clause(owner)
-            rows = self._conn.execute(
-                f"SELECT id FROM memories WHERE id IN ({placeholders}) AND {clause}",
-                [*ids, *owner_params],
-            ).fetchall()
-            return {r["id"] for r in rows}
+            owned: set[str] = set()
+            # Chunk below SQLITE_MAX_VARIABLE_NUMBER (32,766)
+            for start in range(0, len(ids), 900):
+                batch = ids[start : start + 900]
+                placeholders = ",".join("?" * len(batch))
+                rows = self._conn.execute(
+                    f"SELECT id FROM memories WHERE id IN ({placeholders}) AND {clause}",
+                    [*batch, *owner_params],
+                ).fetchall()
+                owned.update(r["id"] for r in rows)
+            return owned
 
     def knn(
         self, query_vec: np.ndarray, k: int, *, owner: str | None = None

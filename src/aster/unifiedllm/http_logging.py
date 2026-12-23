@@ -186,7 +186,7 @@ def enable_http_request_logging(
                 if response_body:
                     try:
                         response_dict["body"] = json.loads(response_body.decode("utf-8"))
-                    except (json.JSONDecodeError, UnicodeDecodeError):
+                    except json.JSONDecodeError, UnicodeDecodeError:
                         response_dict["body"] = response_body.decode("utf-8", errors="ignore")
                 else:
                     response_dict["body"] = "[Empty response body]"
@@ -225,7 +225,7 @@ def enable_http_request_logging(
                 if response_body:
                     try:
                         response_dict["body"] = json.loads(response_body.decode("utf-8"))
-                    except (json.JSONDecodeError, UnicodeDecodeError):
+                    except json.JSONDecodeError, UnicodeDecodeError:
                         response_dict["body"] = response_body.decode("utf-8", errors="ignore")
                 else:
                     response_dict["body"] = "[Empty response body]"
@@ -296,7 +296,7 @@ def enable_http_request_logging(
                     if response_body:
                         try:
                             body_content = json.loads(response_body.decode("utf-8"))
-                        except (json.JSONDecodeError, UnicodeDecodeError):
+                        except json.JSONDecodeError, UnicodeDecodeError:
                             # If not JSON, store as string
                             body_content = response_body.decode("utf-8", errors="replace")
 
@@ -384,7 +384,7 @@ def enable_http_request_logging(
                     if response_body:
                         try:
                             body_content = json.loads(response_body.decode("utf-8"))
-                        except (json.JSONDecodeError, UnicodeDecodeError):
+                        except json.JSONDecodeError, UnicodeDecodeError:
                             # If not JSON, store as string
                             body_content = response_body.decode("utf-8", errors="replace")
 

@@ -64,7 +64,7 @@ def scoped_endpoint_limits(entry: dict) -> dict:
     provenance = entry.get("provenance") or {}
     try:
         matches = provenance.get("endpoint_limit_scope") == effective_route_scope(entry)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         matches = False
     if not matches or not provenance.get("endpoint_model_id"):
         return {}

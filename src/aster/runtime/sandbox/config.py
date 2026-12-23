@@ -231,7 +231,7 @@ def _interpreter_read_paths() -> list[str]:
             path = sysconfig.get_path(key)
             if path:
                 paths.append(path)
-        except (KeyError, OSError):
+        except KeyError, OSError:
             pass
     try:
         paths.extend(site.getsitepackages())

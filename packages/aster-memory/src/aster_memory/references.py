@@ -108,7 +108,8 @@ def _lookup(agent: object, store: MemoryStore, kind: str, key: str) -> str | Non
         if not path.is_file():
             return None
         try:
-            return _clip(path.read_text(errors="replace")[:_MAX_FILE_CHARS])
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                return _clip(fh.read(_MAX_FILE_CHARS))
         except OSError:
             return None
     if kind == "todo":

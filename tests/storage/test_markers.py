@@ -54,7 +54,23 @@ class TestIsNosnapshotField:
         # 2. Causes get_type_hints() to raise (unresolvable forward ref)
         # 3. _resolve_single() also returns None (name not in module namespace)
         class ClassWithUnresolvableAnnotation:
-            x: "TypeThatDoesNotExistAnywhere"  # noqa: F821
+            x: TypeThatDoesNotExistAnywhere  # noqa: F821
 
         result = is_nosnapshot_field(ClassWithUnresolvableAnnotation, "x")
         assert result is False
+
+    def test_detects_nosnapshot_and_hidden_on_agent_with_future_annotations(self):
+        """Agent's stringified TYPE_CHECKING Annotated fields must stay nosnapshot & hidden."""
+        from aster.agent import Agent
+        from aster.agentdoc.visibility import is_hidden_field
+
+        for attr in (
+            "_storage",
+            "runtime",
+            "event_manager",
+            "context_manager",
+            "context",
+            "events",
+        ):
+            assert is_nosnapshot_field(Agent, attr) is True, attr
+            assert is_hidden_field(Agent, attr) is True, attr

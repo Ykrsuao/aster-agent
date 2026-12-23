@@ -16,7 +16,6 @@ asyncio and subprocess engines behave identically.
 from __future__ import annotations
 
 import asyncio
-import logging
 import socket
 import tempfile
 import threading
@@ -29,10 +28,6 @@ from pathlib import Path
 from fastapi import Request as _FastAPIRequest
 from fastapi.responses import JSONResponse as _JSONResponse
 from starlette.requests import ClientDisconnect as _ClientDisconnect
-
-log = logging.getLogger(__name__)
-
-_INGEST_MAX_BATCH = 32
 
 
 def _find_free_port() -> int:
@@ -47,49 +42,18 @@ def _make_headless_app():
     import fastapi
     from fastapi.middleware.cors import CORSMiddleware
 
-    from aster.viewer import otlp_store
+    from aster.viewer import _ingest, otlp_store
     from aster.viewer.trace_routes import router as trace_router
 
-    _ingest_queue: asyncio.Queue[bytes | asyncio.Event] = asyncio.Queue()
+    _ingest_queue: _ingest.IngestQueue = asyncio.Queue()
     _write_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="headless-writer")
-
-    async def _ingest_worker() -> None:
-        loop = asyncio.get_running_loop()
-        while True:
-            item = await _ingest_queue.get()
-            # Sentinel event from /v1/sync — everything before it is written.
-            if isinstance(item, asyncio.Event):
-                item.set()
-                _ingest_queue.task_done()
-                continue
-            batch: list[bytes] = [item]
-            barrier: asyncio.Event | None = None
-            while len(batch) < _INGEST_MAX_BATCH:
-                try:
-                    next_item = _ingest_queue.get_nowait()
-                    if isinstance(next_item, asyncio.Event):
-                        barrier = next_item
-                        break
-                    batch.append(next_item)
-                except asyncio.QueueEmpty:
-                    break
-            try:
-                await loop.run_in_executor(
-                    _write_executor, otlp_store.ingest_batch_write_bytes, batch
-                )
-            except Exception:
-                log.exception("headless ingest_worker: failed to write batch of %d", len(batch))
-            finally:
-                for _ in batch:
-                    _ingest_queue.task_done()
-                if barrier is not None:
-                    barrier.set()
-                    _ingest_queue.task_done()
 
     @asynccontextmanager
     async def lifespan(app: fastapi.FastAPI):
         otlp_store.init_db()
-        worker = asyncio.create_task(_ingest_worker())
+        worker = asyncio.create_task(
+            _ingest.run_worker(_ingest_queue, _write_executor, otlp_store.ingest_batch_write_bytes)
+        )
         try:
             yield
         finally:
@@ -188,18 +152,7 @@ def _make_headless_app():
 
     @app.post("/v1/sync")
     async def sync():
-        """Wait until all spans queued before this call are written.
-
-        Inserts a sentinel Event into the queue.  The ingest worker
-        processes items in order; when it reaches the sentinel it sets
-        the event, guaranteeing everything enqueued before it has been
-        written to SQLite.  Unlike Queue.join(), this is not affected
-        by new items arriving from other concurrent tasks.
-        """
-        event = asyncio.Event()
-        await _ingest_queue.put(event)
-        await asyncio.wait_for(event.wait(), timeout=30)
-        return _JSONResponse(content={"synced": True})
+        return await _ingest.sync(_ingest_queue)
 
     @app.get("/health")
     def health():

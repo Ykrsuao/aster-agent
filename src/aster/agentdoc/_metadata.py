@@ -22,7 +22,7 @@ def _object_namespace(obj: Any) -> Any:
     """Return ``obj.__dict__`` without invoking an instance ``__getattr__``."""
     try:
         return object.__getattribute__(obj, "__dict__")
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return {}
 
 

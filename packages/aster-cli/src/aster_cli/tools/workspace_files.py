@@ -218,7 +218,7 @@ class WorkspaceFiles:
             with ExitStack() as inspection:
                 try:
                     entries = inspection.enter_context(self._entries(directory))
-                except (OSError, ValueError):
+                except OSError, ValueError:
                     if directory == root:
                         raise
                     skipped += 1
@@ -253,7 +253,7 @@ class WorkspaceFiles:
                             skipped += 1
                             continue
                         content = raw.decode("utf-8")
-                    except (OSError, UnicodeError, ValueError):
+                    except OSError, UnicodeError, ValueError:
                         skipped += 1
                         continue
                     for line_number, line in enumerate(content.splitlines(), 1):

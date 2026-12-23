@@ -1,5 +1,5 @@
-@import 'tailwindcss';
-@import 'highlight.js/styles/vs2015.css';
+@import "tailwindcss";
+@import "highlight.js/styles/vs2015.css";
 
 /* Exclude the build output from Tailwind's automatic source detection.
  *

@@ -155,7 +155,7 @@ def _is_prefix(path: tuple[str, ...], prefix: tuple[str, ...]) -> bool:
 def _analyze_code(code: str) -> dict[str, int]:
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError, TypeError):
+    except SyntaxError, ValueError, TypeError:
         return {}
     visitor = _CodeSignals()
     visitor.visit(tree)

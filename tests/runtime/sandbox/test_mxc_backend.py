@@ -259,3 +259,38 @@ async def test_mxc_platform_check_passes_on_host():
         assert aster_mxc.platform_support()["is_supported"] is True
         probe = aster_mxc.probe_process_container()
         assert probe is not None and probe["error"] is None
+
+
+@pytest.mark.sandbox
+async def test_mxc_process_class_is_cloudpickle_safe_in_exec_globals(tmp_path, monkeypatch):
+    """Importing aster_mxc at module level must not break MXC worker startup via cloudpickle."""
+    import types
+
+    import aster_mxc
+    import cloudpickle
+
+    assert aster_mxc.MxcProcess.__module__ == "aster_mxc._aster_mxc"
+    assert cloudpickle.loads(cloudpickle.dumps(aster_mxc.MxcProcess)) is aster_mxc.MxcProcess
+
+    mod = types.ModuleType("_test_mxc_user_mod")
+    mod.aster_mxc = aster_mxc
+    mod.MxcProcess = aster_mxc.MxcProcess
+    monkeypatch.setitem(sys.modules, mod.__name__, mod)
+
+    class _DummyAgent:
+        pass
+
+    _DummyAgent.__module__ = mod.__name__
+    mod._DummyAgent = _DummyAgent
+
+    ex = SandboxedExecutor(
+        _DummyAgent(),
+        SandboxConfig(backend="mxc", workspace=str(tmp_path)),
+        cell_timeout=10.0,
+    )
+    try:
+        res = await ex.run_cell("40 + 2")
+        assert res.error is None, res.error
+        assert res.returned_value == 42
+    finally:
+        await ex.aclose()

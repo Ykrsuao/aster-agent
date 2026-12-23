@@ -32,6 +32,7 @@ async def test_sync_waits_for_the_batch_before_its_marker(monkeypatch):
             second_started.set()
             assert release_second.wait(5)
         committed.extend(batch)
+        return [{} for _ in batch]
 
     monkeypatch.setattr(otlp_store, "init_db", lambda: None)
     monkeypatch.setattr(otlp_store, "ingest_batch_write_bytes", write)
@@ -74,6 +75,10 @@ def test_stop_closes_only_the_headless_database(tmp_path, monkeypatch):
         temporary = Path(backend._tmpdir.name)
         schema_db = otlp_store._db
         with httpx.Client(base_url=endpoint) as client:
+            assert client.post("/v1/traces", content=b"{").status_code == 200
+            error = client.post("/v1/sync")
+            assert error.status_code == 503
+            assert error.json()["synced"] is False
             assert client.post("/v1/traces", json={"resourceSpans": []}).status_code == 200
             assert client.post("/v1/sync").status_code == 200
             assert client.get("/api/traces").status_code == 200

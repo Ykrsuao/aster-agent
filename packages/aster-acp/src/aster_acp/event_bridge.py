@@ -52,7 +52,7 @@ from aster_acp._terminal_result import terminal_output_text, terminal_result_upd
 # the logging default sends them.
 logger = logging.getLogger(__name__)
 
-_STOP = object()
+_STOP = sentinel("_STOP")
 
 # Bound on a rendered Out[n] value; large results belong in the agent's
 # context, not repeated in full inside a client tool card.

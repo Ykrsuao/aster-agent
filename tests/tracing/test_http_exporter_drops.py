@@ -11,6 +11,7 @@ Verifies that:
 """
 
 import urllib.error
+from io import BytesIO
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -76,6 +77,38 @@ class TestSuccessfulExport:
         assert caplog.text == ""
 
 
+def _queue_full():
+    return urllib.error.HTTPError(
+        "http://localhost:5001/v1/traces",
+        503,
+        "Service Unavailable",
+        {},
+        BytesIO(b'{"error":"ingest queue is full"}'),
+    )
+
+
+def test_retry_explicit_queue_rejection(exporter):
+    with (
+        patch("urllib.request.urlopen", side_effect=[_queue_full(), _ok_response()]) as send,
+        patch("time.sleep"),
+    ):
+        assert exporter.export(_spans()) == SpanExportResult.SUCCESS
+    assert send.call_count == 2
+    assert send.call_args_list[0] == send.call_args_list[1]
+    assert exporter._dropped_spans == 0
+
+
+def test_full_queue_exhausts_retries_once(exporter):
+    with (
+        patch("urllib.request.urlopen", side_effect=[_queue_full() for _ in range(4)]) as send,
+        patch("time.sleep"),
+    ):
+        assert exporter.export(_spans()) == SpanExportResult.FAILURE
+    assert send.call_count == 4
+    assert exporter._dropped_spans == 3
+    assert exporter._failed_batches == 1
+
+
 class TestFailedExport:
     def test_timeout_increments_drop_counter(self, exporter):
         with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
@@ -92,8 +125,9 @@ class TestFailedExport:
             hdrs=None,  # type: ignore[arg-type]
             fp=None,
         )
-        with patch("urllib.request.urlopen", side_effect=err):
+        with patch("urllib.request.urlopen", side_effect=err) as send:
             exporter.export(_spans(2))
+        send.assert_called_once()
         assert exporter._dropped_spans == 2
         assert exporter._failed_batches == 1
 

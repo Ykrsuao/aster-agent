@@ -6,6 +6,8 @@ This is the foundational strategy that all other strategies build upon.
 No LLM call, just template rendering with Python expression evaluation.
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from aster.strategies.base import GenerationStrategy
@@ -67,8 +69,8 @@ class TemplateStrategy(GenerationStrategy):
 
     async def execute(
         self,
-        runtime: "RuntimeServices",
-        call: "CurrentCall",
+        runtime: RuntimeServices,
+        call: CurrentCall,
     ) -> str:
         """Render template from call.docstring using call.kwargs as variables.
 

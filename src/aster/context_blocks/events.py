@@ -17,7 +17,7 @@ Each event class has:
 - timestamp: Creation time
 """
 
-import inspect
+import annotationlib
 import logging
 from datetime import datetime
 from enum import StrEnum
@@ -38,7 +38,7 @@ CODEACT_INLINE_RETURN = "codeact_inline_return"
 # Mapping of event_type string -> EventBase subclass.
 # Populated automatically by EventBase.__init_subclass__.
 # Backends (e.g. SQLiteEventBackend) use this as a fallback for deserialization.
-_EVENT_REGISTRY: dict[str, type["EventBase"]] = {}
+_EVENT_REGISTRY: dict[str, type[EventBase]] = {}
 
 
 def _is_empty(value: Any) -> bool:
@@ -160,7 +160,7 @@ class EventBase(BaseModel):
         # Determine the registry key.
         # If the subclass explicitly declares event_type with a non-empty
         # default, use that value. Otherwise use the class name.
-        own_annotations = inspect.get_annotations(cls)
+        own_annotations = annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF)
         has_explicit = "event_type" in own_annotations
 
         if has_explicit:

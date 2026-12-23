@@ -43,6 +43,8 @@ class JournalExporter(SpanExporter):
     wire payload.  The litellm callback handles message delivery separately.
     """
 
+    synchronous = False
+
     def __init__(self, base_url: str) -> None:
         from aster.tracing._otlp_http_exporter import (
             OtlpJsonHttpExporter,

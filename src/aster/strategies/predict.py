@@ -14,6 +14,8 @@ The return type annotation is used to validate the output. Supports Pydantic mod
 basic types (str, int, bool, dict, list), Optional[T], and nested models.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import types
@@ -67,7 +69,7 @@ class PredictStrategy(GenerationStrategy):
             '''Analyze data and return structured results.'''
     """
 
-    def __init__(self, config: "PredictConfig | None" = None):
+    def __init__(self, config: PredictConfig | None = None):
         """Initialize PREDICT strategy.
 
         Args:
@@ -150,7 +152,7 @@ class PredictStrategy(GenerationStrategy):
         Try again with valid JSON output."""
         ...
 
-    async def execute(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def execute(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         """Execute PREDICT strategy.
 
         Args:
@@ -203,7 +205,7 @@ class PredictStrategy(GenerationStrategy):
                 record=False,
             )
 
-    async def _execute_inner(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def _execute_inner(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         """Actual PREDICT body — wrapped by :meth:`execute` for BeforeTurn/AfterTurn."""
         # Return type is pre-resolved by _execute_with_generation (handles PEP 563).
         return_type = call.return_type
@@ -383,7 +385,7 @@ class PredictStrategy(GenerationStrategy):
 
     @strategy(TemplateStrategy())
     async def _build_task_message(
-        self, runtime: RuntimeServices, original_call: "CurrentCall"
+        self, runtime: RuntimeServices, original_call: CurrentCall
     ) -> str:
         """
         # Your task
@@ -397,7 +399,7 @@ class PredictStrategy(GenerationStrategy):
         """
         ...
 
-    def _assert_param_sizes(self, call: "CurrentCall") -> None:
+    def _assert_param_sizes(self, call: CurrentCall) -> None:
         """Raise ValueError if any parameter's repr size exceeds max_param_chars.
 
         PredictStrategy makes a single-shot call — a silently truncated input produces
@@ -773,18 +775,13 @@ class PredictStrategy(GenerationStrategy):
             if not hidden_names:
                 return return_type
             # Build a model with only public fields so the LLM schema omits hidden fields
-            from pydantic_core import PydanticUndefined
+            import copy
 
             public_fields = {}
             for name, field_info in return_type.model_fields.items():
                 if name in hidden_names:
                     continue
-                ann = field_info.annotation
-                default = field_info.default
-                if default is PydanticUndefined:
-                    public_fields[name] = (ann, ...)
-                else:
-                    public_fields[name] = (ann, default)
+                public_fields[name] = (field_info.annotation, copy.copy(field_info))
             public_name = f"{return_type.__name__}Public"
             public_model = create_model(public_name, **cast(dict[str, Any], public_fields))
             public_model.model_rebuild(_types_namespace=vars(__import__("typing")))
@@ -878,28 +875,18 @@ class PredictStrategy(GenerationStrategy):
                 return validated_root
             return validated_root.root
 
-        # Regular model validation
         validated = response_model(**response_data)
-
-        # If we used a public-only subset (hidden fields stripped for LLM), rebuild original type
-        original_cls = getattr(response_model, "_agentdoc_original_model", None)
-        if original_cls is not None:
-            return original_cls(**validated.model_dump())
-
-        # If original return type is already a Pydantic model, return as-is
+        # Unwrap scalar and optional results before restoring public-only subsets.
         if isinstance(original_return_type, type) and issubclass(original_return_type, BaseModel):
-            return validated
-
-        # Otherwise, unwrap the "value" field from wrapper model
-        if hasattr(validated, "value"):
-            value = getattr(validated, "value", None)
-            original_cls = getattr(type(value), "_agentdoc_original_model", None)
-            if original_cls is not None and isinstance(value, BaseModel):
-                return original_cls(**value.model_dump())
-            return value
-
-        # Fallback: return the model as-is (shouldn't happen)
-        return validated
+            value = validated
+        else:
+            value = getattr(validated, "value", validated)
+        original_cls = getattr(type(value), "_agentdoc_original_model", None)
+        if original_cls is not None and isinstance(value, BaseModel):
+            return original_cls.model_validate(
+                value.model_dump(by_alias=False), by_name=True, by_alias=False
+            )
+        return value
 
     async def _format_validation_error(
         self, error: Exception, return_type: Any, runtime: RuntimeServices

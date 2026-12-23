@@ -1,4 +1,4 @@
-import { assertOk } from './http';
+import { assertOk } from "./http";
 
 // Typed fetchers for the Memory tab endpoints (/api/memory/*).
 
@@ -151,7 +151,7 @@ export interface MemoryExplainRow {
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   if (!res.ok) {
-    assertOk(res, 'Memory request failed'); // tags 401/403; falls through otherwise
+    assertOk(res, "Memory request failed"); // tags 401/403; falls through otherwise
     let detail = res.statusText;
     try {
       const body = await res.json();
@@ -165,7 +165,7 @@ async function getJson<T>(url: string): Promise<T> {
 }
 
 export async function fetchMemoryDbs(): Promise<MemoryDbInfo[]> {
-  return getJson('/api/memory/dbs');
+  return getJson("/api/memory/dbs");
 }
 
 export async function fetchMemoryRecords(params: {
@@ -179,17 +179,20 @@ export async function fetchMemoryRecords(params: {
   limit?: number;
 }): Promise<MemoryRecordsResponse> {
   const searchParams = new URLSearchParams({ db: params.db });
-  if (params.owner) searchParams.set('owner', params.owner);
-  if (params.type) searchParams.set('type', params.type);
-  if (params.status) searchParams.set('status', params.status);
-  if (params.q) searchParams.set('q', params.q);
-  if (params.include_archived) searchParams.set('include_archived', 'true');
-  if (params.page) searchParams.set('page', String(params.page));
-  if (params.limit) searchParams.set('limit', String(params.limit));
+  if (params.owner) searchParams.set("owner", params.owner);
+  if (params.type) searchParams.set("type", params.type);
+  if (params.status) searchParams.set("status", params.status);
+  if (params.q) searchParams.set("q", params.q);
+  if (params.include_archived) searchParams.set("include_archived", "true");
+  if (params.page) searchParams.set("page", String(params.page));
+  if (params.limit) searchParams.set("limit", String(params.limit));
   return getJson(`/api/memory/records?${searchParams}`);
 }
 
-export async function fetchMemoryRecord(db: string, id: string): Promise<MemoryRecordDetail> {
+export async function fetchMemoryRecord(
+  db: string,
+  id: string,
+): Promise<MemoryRecordDetail> {
   const searchParams = new URLSearchParams({ db, id });
   return getJson(`/api/memory/record?${searchParams}`);
 }
@@ -206,7 +209,7 @@ export async function fetchMemoryExplain(
   dim?: number,
 ): Promise<MemoryExplainRow[]> {
   const searchParams = new URLSearchParams({ db, q });
-  if (k) searchParams.set('k', String(k));
-  if (dim) searchParams.set('dim', String(dim));
+  if (k) searchParams.set("k", String(k));
+  if (dim) searchParams.set("dim", String(dim));
   return getJson(`/api/memory/explain?${searchParams}`);
 }

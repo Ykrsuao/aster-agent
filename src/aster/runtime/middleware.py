@@ -41,7 +41,7 @@ from aster.unifiedllm import CacheBoundary, LLMResponse, UnifiedLLM
 
 # Sentinel indicating that ``AgentCallContext.result`` has not been set yet.
 # Distinguishes "middleware never ran the inner handler" from "method returned None".
-_AGENT_RESULT_NOT_SET = object()
+_AGENT_RESULT_NOT_SET = sentinel("_AGENT_RESULT_NOT_SET")
 
 __all__ = [
     "MIDDLEWARE_AGENT_CALL",

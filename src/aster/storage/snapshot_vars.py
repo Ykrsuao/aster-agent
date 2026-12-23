@@ -57,13 +57,13 @@ class SnapshotVars(MutableMapping):
     (clients, connections, sockets, callables).
     """
 
-    _data: "dict[str, Any]"
+    _data: dict[str, Any]
     # Checkpoints serialize ``_data`` per key: a value that became
     # unserializable after it was stored (e.g. a list that now contains itself)
     # is skipped with a warning instead of dropping every var.
     __snapshot_lenient_dict__ = "_data"
 
-    def __init__(self, data: "dict[str, Any] | None" = None) -> None:
+    def __init__(self, data: dict[str, Any] | None = None) -> None:
         self._data = {}
         if data:
             for k, v in data.items():

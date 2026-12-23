@@ -55,7 +55,7 @@ def _has_unreviewable_characters(code: str) -> bool:
     )
 
 
-_REASONING_UNCHANGED = object()
+_REASONING_UNCHANGED = sentinel("_REASONING_UNCHANGED")
 _PERMISSION_MODES = {
     "auto": ("code", "session"),
     "manual": ("code", "ask"),
@@ -126,7 +126,7 @@ def _configured_reasoning(name: str) -> dict[str, Any]:
         selection = config.get("reasoning_level")
         if selection is not None:
             declaration.settings(selection)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         # An invalid alias must not break inspection of an otherwise usable session.
         return _reasoning_status(None, None, None, {})
     levels = None if declaration.levels is None else tuple(declaration.levels)
@@ -430,6 +430,7 @@ class RuntimeControls:
             return None
         from aster_acp._file_edits import file_edit_executor
 
+        revision = self._permission_revision
         shell = self.agent._base_shell
         return file_edit_executor(
             code,
@@ -441,6 +442,12 @@ class RuntimeControls:
             workspace=getattr(self.agent, "cwd", None),
             extra_roots=self._sandbox_roots if self.execution_backend == "sandbox" else (),
             journal=getattr(self.agent, "_action_journal", None),
+            allowed=lambda: (
+                self.mode == "code"
+                and self.approval == "accept_edits"
+                and not self._recovery_pending()
+                and self._permission_revision == revision
+            ),
         )
 
     def _recovery_pending(self) -> bool:

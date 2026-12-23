@@ -155,7 +155,7 @@ class SpanHierarchyNode(BaseModel):
     start_timestamp: str
     end_timestamp: str
     events: list[int]  # Indices of all events with this span_id
-    children: list["SpanHierarchyNode"] = Field(default_factory=list)
+    children: list[SpanHierarchyNode] = Field(default_factory=list)
     depth: int = 0  # Nesting level (0 = root)
 
 

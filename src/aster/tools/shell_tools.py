@@ -576,11 +576,8 @@ class ShellTools(Skill):
         stdout, stderr, code, timed_out = await session.run_with_timeout_flag(
             command, timeout=timeout, stdin=stdin, cwd=cwd
         )
-        # Track cwd changes for read/replace/write_file path resolution
-        pwd_command = "(Get-Location).Path" if is_native_windows() else "pwd"
-        pwd_out, _, _, _ = await session.run_with_timeout_flag(pwd_command, timeout=5.0)
-        if pwd_out.strip():
-            self.cwd = Path(pwd_out.strip())
+        # Sync cwd from session control channel (avoids extra shell round-trip)
+        self.cwd = session.cwd
 
         matches: list[Match] | None = None
         # Match anchors are harvested from the shell's directory, so a search run
@@ -625,7 +622,7 @@ class ShellTools(Skill):
                 )
             ),
         ] = None,
-    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone]:
         """Stream command output line-by-line as it arrives, ending with a done event.
 
         Yields ``StreamEvent`` chunks (``.kind`` is "stdout"/"stderr", ``.text``
@@ -649,11 +646,14 @@ class ShellTools(Skill):
         """
         timeout = self.default_timeout if timeout is None else timeout
         session = self._session
-        async with aclosing(
-            session.stream(command, timeout=timeout, stdin=stdin, cwd=cwd)
-        ) as events:
-            async for event in events:
-                yield event
+        try:
+            async with aclosing(
+                session.stream(command, timeout=timeout, stdin=stdin, cwd=cwd)
+            ) as events:
+                async for event in events:
+                    yield event
+        finally:
+            self.cwd = session.cwd
 
     async def _harvest_matches(self, command: str, displayed_stdout: str) -> list[Match] | None:
         """Run the rg --json equivalent and parse anchors — fail-closed.
@@ -779,7 +779,7 @@ class ShellTools(Skill):
                     resolved,
                     read_specific_lines(resolved, line_nos, max_line_chars=self.max_file_bytes),
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 # Includes FileTooLargeError. Harvesting is fail-closed by
                 # design: no anchors is a supported outcome, a wrong anchor
                 # is not.

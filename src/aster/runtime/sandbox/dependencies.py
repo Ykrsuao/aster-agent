@@ -17,12 +17,8 @@ class _LocatedFile(Protocol):
 
 
 def _inferred_root(path: metadata.PackagePath) -> str | None:
-    # Match the supported stdlib versions, including extensionless files in 3.13.
-    if sys.version_info >= (3, 13):
-        top, *rest = path.parts
-        name = top if rest else inspect.getmodulename(path) or str(path)
-    else:
-        name = path.parts[0] if len(path.parts) > 1 else inspect.getmodulename(path)
+    top, *rest = path.parts
+    name = top if rest else inspect.getmodulename(path) or str(path)
     return name if name is not None and "." not in name else None
 
 
@@ -45,7 +41,7 @@ def _record_matches(
                 located = cast(_LocatedFile, distribution.locate_file(path))
                 if located.exists():
                     found.add(root)
-    except (csv.Error, ValueError):
+    except csv.Error, ValueError:
         return None
     return found
 

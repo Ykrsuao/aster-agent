@@ -4,7 +4,51 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import urllib.error
+import urllib.request
 from typing import Any
+from urllib.parse import quote
+
+
+def model_key(model_id: str | None) -> str:
+    """Keep the provider in IDs and escape file separators, including literal percent signs."""
+    return quote(model_id or "default", safe="")
+
+
+def trace_session_id(
+    agent_class: str, model: str | None, method: str, sample_id: str, experiment: str | None
+) -> str:
+    """Keep trace paths bounded and distinct even on case-insensitive filesystems."""
+    identity = json.dumps([agent_class, model, method, sample_id, experiment])
+    suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
+    prefix = f"{agent_class}_{model_key(model)}_{method}_{sample_id}"
+    return f"{quote(prefix, safe='%')[:150]}_{suffix}"
+
+
+def validate_run_options(
+    *, parallel: int, runs: int, batch_size: int | None, limit: int | None
+) -> None:
+    for name, value in (("parallel", parallel), ("runs", runs), ("batch_size", batch_size)):
+        if value is not None and value < 1:
+            raise ValueError(f"{name} must be at least 1")
+    if limit is not None and limit < 0:
+        raise ValueError("limit must be non-negative")
+
+
+def sync_trace_backend(base_url: str) -> None:
+    """Require an explicit commit acknowledgement before scoring a sample."""
+    request = urllib.request.Request(f"{base_url.rstrip('/')}/v1/sync", method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=35) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as error:
+        with error:
+            detail = error.read(2048).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Trace sync failed (HTTP {error.code}): {detail}") from error
+    if not isinstance(result, dict) or result.get("synced") is not True:
+        raise RuntimeError(f"Trace sync failed: {result}")
 
 
 def classify_error_type(error_msg: str | None) -> str | None:
@@ -96,5 +140,5 @@ def sanitize_for_json(value: Any) -> Any:
 
         json.dumps(value)
         return value
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return str(value)

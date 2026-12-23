@@ -5,6 +5,9 @@
 Captures all context needed by strategies to generate code for a method call.
 """
 
+from __future__ import annotations
+
+import annotationlib
 import inspect
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -93,7 +96,7 @@ def merge_call_arguments(
     return merged
 
 
-class SignatureParameterNames(TypedDict):
+class SignatureParameterNames(TypedDict, closed=True):
     """Parameter-name metadata that :class:`CurrentCall` takes from a live signature."""
 
     param_names: list[str] | None
@@ -290,7 +293,7 @@ class CurrentCall:
         self,
         value_formatter: Callable[[Any], str] | None = None,
         *,
-        tc: "TruncationConfig | None" = None,
+        tc: TruncationConfig | None = None,
     ) -> str:
         """Format method parameters as Python variable assignments.
 
@@ -370,7 +373,7 @@ class CurrentCall:
         try:
             lines = [f"{name} = {fmt_for(name)(value)}" for name, value in param_dict.items()]
             return "\n".join(lines)
-        except (ValueError, AttributeError):
+        except ValueError, AttributeError:
             # A value's repr/formatter raised (e.g. a broken __repr__). Fall back to
             # formatting only the explicitly-passed kwargs, which are the safe values.
             if not self.kwargs:
@@ -407,7 +410,7 @@ class CurrentCall:
         kwargs: dict[str, Any] | None = None,
         decorator: str = "plan",
         parent_id: str | None = None,
-    ) -> "CurrentCall":
+    ) -> CurrentCall:
         """Create CurrentCall from a method object.
 
         Extracts signature and docstring automatically.
@@ -428,9 +431,9 @@ class CurrentCall:
 
         # Extract signature
         try:
-            sig = inspect.signature(method)
+            sig = inspect.signature(method, annotation_format=annotationlib.Format.FORWARDREF)
             signature_str = str(sig)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             sig = None
             signature_str = None
 
@@ -455,7 +458,7 @@ class CurrentCall:
                 return_annotation = hints.get("return", inspect.Signature.empty)
                 # Stash per-parameter hints for spec extraction below.
                 param_hints = {k: v for k, v in hints.items() if k != "return"}
-            except (NameError, TypeError, AttributeError):
+            except NameError, TypeError, AttributeError:
                 return_annotation = sig.return_annotation
             if return_annotation is not inspect.Signature.empty:
                 return_type = return_annotation

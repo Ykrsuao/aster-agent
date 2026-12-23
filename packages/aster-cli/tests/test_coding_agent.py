@@ -53,9 +53,12 @@ async def test_close_awaits_background_components_before_closing_shared_client(t
     agent = CodingAgent(llm=FakeLLMClient(), cwd=tmp_path)
     calls = []
     agent.event_manager.on_close(AsyncMock(side_effect=lambda: calls.append("component")))
+    shell = agent._base_shell
+    shell.close = AsyncMock(wraps=shell.close)
     agent.llm.aclose = AsyncMock(side_effect=lambda: calls.append("client"))
     await agent.close()
     assert calls == ["component", "client"]
+    shell.close.assert_awaited_once()
 
 
 def test_agent_instructions_follow_repository_hierarchy(tmp_path):

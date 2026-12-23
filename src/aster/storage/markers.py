@@ -12,10 +12,12 @@ Usage::
         memory: list[str]                            # snapshotted normally
 """
 
-import inspect
+import annotationlib
 import sys
 import typing
 from typing import Annotated, Any
+
+from aster._forward_refs import _ForwardRefNS, _UnresolvedRef
 
 
 class _NoSnapshot:
@@ -42,7 +44,7 @@ def is_nosnapshot_field(cls: type, name: str) -> bool:
     Walks the MRO so subclasses can override parent annotations.
     """
     for klass in cls.__mro__:
-        if name not in inspect.get_annotations(klass):
+        if name not in annotationlib.get_annotations(klass, format=annotationlib.Format.FORWARDREF):
             continue
         try:
             resolved = typing.get_type_hints(klass, include_extras=True)
@@ -63,15 +65,16 @@ def is_nosnapshot_field(cls: type, name: str) -> bool:
 
 def _resolve_single(klass: type, name: str) -> Any:
     """Resolve a single string annotation when full get_type_hints fails."""
-    raw = inspect.get_annotations(klass).get(name)
+    raw = annotationlib.get_annotations(klass, format=annotationlib.Format.FORWARDREF).get(name)
     if raw is None or not isinstance(raw, str):
         return raw
     mod = sys.modules.get(klass.__module__)
-    ns = vars(mod) if mod else {}
+    ns = _ForwardRefNS(vars(mod) if mod else {})
     try:
-        return eval(raw, ns)  # noqa: S307
+        value = eval(raw, ns)  # noqa: S307
     except Exception:
         return None
+    return None if isinstance(value, _UnresolvedRef) else value
 
 
 def is_nosnapshot_value(value: Any) -> bool:

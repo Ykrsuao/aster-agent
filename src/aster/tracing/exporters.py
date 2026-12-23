@@ -18,9 +18,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from opentelemetry.sdk.trace.export import SpanExporter
+
+if TYPE_CHECKING:
+    from aster.tracing._journal_exporter import JournalExporter
 
 
 def jsonl(trace_dir: str | Path | None = None) -> SpanExporter:
@@ -123,7 +127,7 @@ def local_otlp(
 
 def journal(
     endpoint: str | None = None,
-) -> SpanExporter:
+) -> JournalExporter:
     """Content-addressed journal exporter for the local aster viewer.
 
     Sends spans to the viewer with ``llm.input_messages.*`` /

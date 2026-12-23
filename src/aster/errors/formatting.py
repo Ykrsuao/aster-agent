@@ -254,7 +254,7 @@ def _is_user_code_frame(filename: str) -> bool:
 
     try:
         Path(filename).resolve().relative_to(_ASTER_PACKAGE_ROOT)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return True
     return False
 

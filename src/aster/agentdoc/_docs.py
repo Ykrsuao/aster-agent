@@ -43,7 +43,7 @@ from typing import Annotated, Any, overload
 
 from aster.agentdoc._metadata import set_docs_metadata, set_field_metadata
 
-_SENTINEL: Any = object()
+_SENTINEL: Any = sentinel("_SENTINEL")
 
 
 def _sync_hidden(target: Any, hidden_value: bool | None) -> None:
@@ -58,7 +58,7 @@ def _sync_hidden(target: Any, hidden_value: bool | None) -> None:
     elif hidden_value is False:
         try:
             target._agentdoc_hidden = False
-        except (AttributeError, TypeError):
+        except AttributeError, TypeError:
             # C-extension method: fall back to class-level metadata
             owner = getattr(target, "__objclass__", None)
             mname = getattr(target, "__name__", None)

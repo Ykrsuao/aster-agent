@@ -18,6 +18,8 @@ Usage:
         ...  # Cannot use 'with' statement in ellipsis body
 """
 
+from __future__ import annotations
+
 import contextvars
 from typing import TYPE_CHECKING, Any
 
@@ -36,7 +38,7 @@ _scoped_blocks_var: contextvars.ContextVar[
 # Context variable for scoped event query (inherits to nested calls).
 # Structure: EventQuery or None
 # Read by _prepare_context() to filter events shown in context.
-_scoped_events_var: contextvars.ContextVar["EventQuery | None"] = contextvars.ContextVar(
+_scoped_events_var: contextvars.ContextVar[EventQuery | None] = contextvars.ContextVar(
     "scoped_events", default=None
 )
 
@@ -89,7 +91,7 @@ class ScopedContext:
     def __init__(
         self,
         context: dict[str, str | Context | DynamicContext | None] | None = None,
-        events: "EventQuery | None" = None,
+        events: EventQuery | None = None,
     ):
         """Initialize scoped block and event filtering overrides.
 
@@ -102,7 +104,7 @@ class ScopedContext:
         self._ctx_token: contextvars.Token[Any] | None = None
         self._evt_token: contextvars.Token[Any] | None = None
 
-    def __enter__(self) -> "ScopedContext":
+    def __enter__(self) -> ScopedContext:
         """Enter the context manager scope.
 
         Merges context with parent scope; overrides event query.

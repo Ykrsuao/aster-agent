@@ -8,6 +8,7 @@ import asyncio
 import fnmatch as _fnmatch
 import os
 import re as _re
+import shutil as _shutil
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import aclosing
@@ -19,6 +20,7 @@ from aster_cli.tools.pyp.errors import make_pipe_error
 from aster_cli.tools.pyp.stream import Stream
 
 _STDERR_CAP = 128 * 1024  # 128 KB max stderr buffered
+_REAL_BASH_SESSION = BashSession
 
 
 async def _stream_bash_lines(
@@ -28,7 +30,7 @@ async def _stream_bash_lines(
     cwd: str | None = None,
     ok_codes: tuple[int, ...] = (0,),
     error_prefix: str = "Command failed",
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     """Stream stdout lines from a BashSession command, handling line buffering.
 
     Shared implementation for run(), rg(), and find() sources.
@@ -221,41 +223,52 @@ def find(
     """
     regex = _re.compile(pattern) if pattern else None
 
-    # rg --files doesn't list directories; fall back for type="d"
-    if type == "d":
+    # rg --files doesn't list directories, and rg may not be installed (e.g. Windows).
+    # Keep the BashSession streaming path when BashSession is patched by tests.
+    if type == "d" or (BashSession is _REAL_BASH_SESSION and _shutil.which("rg") is None):
         root_path = Path(root)
         exclude_set = set(exclude) if exclude else set()
+        want_dirs = type == "d"
 
-        async def _gen_dirs() -> AsyncIterator[str]:
-            def _walk_dirs() -> list[str]:
+        async def _gen_walk() -> AsyncIterator[str]:
+            def _walk() -> list[str]:
                 results = []
-                for dirpath_str, dirnames, _ in os.walk(root_path):
+                for dirpath_str, dirnames, filenames in os.walk(root_path):
                     dirpath = Path(dirpath_str)
-                    if max_depth is not None:
-                        rel = dirpath.relative_to(root_path)
-                        if len(rel.parts) > max_depth:
-                            dirnames.clear()
-                            continue
+                    rel = dirpath.relative_to(root_path)
+                    depth = 0 if rel == Path(".") else len(rel.parts)
+                    if not hidden:
+                        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
                     if exclude_set:
                         dirnames[:] = [
                             d
                             for d in dirnames
                             if not any(_fnmatch.fnmatch(d, pat) for pat in exclude_set)
                         ]
-                    for d in dirnames:
-                        path_str = str(dirpath / d)
-                        if name and not _fnmatch.fnmatch(d, name):
+                    if max_depth is not None and depth >= max_depth:
+                        dirnames.clear()
+                        if depth > max_depth:
                             continue
+                    candidates = dirnames if want_dirs else filenames
+                    for entry in candidates:
+                        if not hidden and entry.startswith("."):
+                            continue
+                        if exclude_set and any(_fnmatch.fnmatch(entry, pat) for pat in exclude_set):
+                            continue
+                        if name and not _fnmatch.fnmatch(entry, name):
+                            continue
+                        path_str = str(dirpath / entry)
                         if regex and not regex.search(path_str):
                             continue
                         results.append(path_str)
                 return results
 
-            paths = await asyncio.to_thread(_walk_dirs)
+            paths = await asyncio.to_thread(_walk)
             for p in paths:
                 yield p
 
-        return Stream(_gen_dirs(), _steps=[f"find({str(root)!r}, type='d')"])
+        step_label = f"find({str(root)!r}, type='d')" if want_dirs else f"find({str(root)!r})"
+        return Stream(_gen_walk(), _steps=[step_label])
 
     # Build rg --files command
     args = ["rg", "--files"]

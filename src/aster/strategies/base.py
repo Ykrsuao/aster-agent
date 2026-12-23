@@ -6,6 +6,8 @@ GenerationStrategy ABC - all strategies inherit from this.
 RuntimeServices Protocol - what strategies can use from the runtime.
 """
 
+from __future__ import annotations
+
 import inspect
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -51,7 +53,7 @@ class RuntimeServices(Protocol):
         ...
 
     @property
-    def truncation_config(self) -> "TruncationConfig":
+    def truncation_config(self) -> TruncationConfig:
         """Truncation configuration for the current agent."""
         ...
 
@@ -92,7 +94,7 @@ class RuntimeServices(Protocol):
         timeout: float | None = 90.0,
         tool_call_id: str | None = None,
         execution_count: int = 1,
-        restrictions: "RestrictionsConfig | None" = None,
+        restrictions: RestrictionsConfig | None = None,
         sandbox_executor: Any = None,
         namespace: dict[str, Any] | None = None,
     ) -> Any:
@@ -118,8 +120,8 @@ class RuntimeServices(Protocol):
 
     async def execute_nested(
         self,
-        strategy: "GenerationStrategy",
-        call: "CurrentCall",
+        strategy: GenerationStrategy,
+        call: CurrentCall,
     ) -> Any:
         """Execute nested strategy within current generation session.
 
@@ -192,7 +194,7 @@ class DecisionRuntimeServices(RuntimeServices, Protocol):
     """Additional runtime operation required only by decision strategies."""
 
     @property
-    def decision_model(self) -> "UnifiedDecisionModel":
+    def decision_model(self) -> UnifiedDecisionModel:
         """Return the decision model resolved for the current call."""
         ...
 
@@ -208,8 +210,8 @@ class DecisionRuntimeServices(RuntimeServices, Protocol):
         ...
 
     async def decide(
-        self, request: "DecisionRequest", *, include_raw_response: bool = False
-    ) -> "DecisionResponse":
+        self, request: DecisionRequest, *, include_raw_response: bool = False
+    ) -> DecisionResponse:
         """Evaluate one backend-neutral decision request and return its answers.
 
         With ``include_raw_response``, the durable record also stores the
@@ -252,7 +254,7 @@ class GenerationStrategy(ABC, metaclass=AgentMeta):
         """
         return self.__class__.__name__
 
-    def get_block_overrides(self) -> dict[str, "str | DynamicContext | None"]:
+    def get_block_overrides(self) -> dict[str, str | DynamicContext | None]:
         """Return strategy-specific context block overrides.
 
         Returns:
@@ -305,7 +307,7 @@ class GenerationStrategy(ABC, metaclass=AgentMeta):
         return True
 
     @abstractmethod
-    async def execute(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def execute(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         """Execute the strategy to generate code for a method call.
 
         Args:
@@ -388,7 +390,7 @@ class GenerationStrategy(ABC, metaclass=AgentMeta):
             )
 
 
-def build_sampling_kwargs(config: "Any") -> dict[str, "Any"]:
+def build_sampling_kwargs(config: Any) -> dict[str, Any]:
     """Build sampling kwargs for LLM calls, excluding None values.
 
     Shared by PredictStrategy, CodeActStrategy, and ReflexionStrategy.

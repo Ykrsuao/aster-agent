@@ -108,6 +108,7 @@ class CodingAgent(InteractiveAgent):
     todo: TodoManager
     libs: Annotated[SkillWriting, nosnapshot]
     skills: Annotated[SkillRegistry, nosnapshot]
+    _managed_shell_attrs = ("_base_shell",)
     _base_shell: Annotated[ShellTools, hidden, nosnapshot]
     _summarizers: Annotated[list[Any], hidden, nosnapshot]
     _command_registry: Annotated[Any, hidden, nosnapshot]

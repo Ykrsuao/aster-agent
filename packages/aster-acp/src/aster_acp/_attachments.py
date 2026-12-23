@@ -63,7 +63,7 @@ def _image_bytes(data: Any, mime: str) -> bytes:
         raise ValueError("Each image attachment must be at most 8 MiB.")
     try:
         decoded = base64.b64decode(data, validate=True)
-    except (ValueError, binascii.Error):
+    except ValueError, binascii.Error:
         raise ValueError("The image attachment is not valid base64.") from None
     if not decoded or len(decoded) > MAX_IMAGE_BYTES:
         raise ValueError("Each image attachment must contain between 1 byte and 8 MiB.")

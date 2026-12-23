@@ -7,6 +7,7 @@ there is no shared state between test functions.
 """
 
 import gc
+import json
 import runpy
 import sqlite3
 import weakref
@@ -954,6 +955,37 @@ class TestJournalV2ToV3Migration:
         ).fetchall()
         assert msg_content_tables == []
 
+    def test_v2_call_messages_survive_migration_and_reimport(self, tmp_path, monkeypatch):
+        db_path = tmp_path / "legacy.db"
+        monkeypatch.setattr(store, "DB_PATH", db_path)
+        monkeypatch.setattr(store, "_db", None)
+        self._build_v2_schema(db_path)
+        user = {"role": "user", "content": "hello"}
+        reply = {"role": "assistant", "content": "world"}
+        db = sqlite3.connect(db_path)
+        try:
+            with db:
+                db.executemany(
+                    "INSERT INTO msg_content VALUES (?, ?)",
+                    [("a", json.dumps(reply)), ("b", json.dumps(user))],
+                )
+                db.execute(
+                    "INSERT INTO llm_calls (call_id, session_id, input_hashes, output_hashes) "
+                    "VALUES (?, ?, ?, ?)",
+                    ("call", "original", '["b","a","missing","b"]', '["a"]'),
+                )
+        finally:
+            db.close()
+        try:
+            store.init_db()
+            store.ingest_journal_call({"call_id": "call", "session_id": "copy"})
+            [original] = store.get_session_calls("original")
+            assert original["input_skeleton"] == [user, reply, None, user]
+            assert original["output_messages"] == [reply]
+            assert store.get_session_calls("copy")[0]["input_skeleton"] == []
+        finally:
+            store.close_db(db_path)
+
     def test_journal_ingest_works_after_migration(self, tmp_path, monkeypatch):
         """End-to-end: after migration, ingest_journal_call no longer 500s."""
         db_path = tmp_path / "v2_ingest.db"
@@ -1179,3 +1211,97 @@ class TestExistingSessionEvalEnrichment:
         resource = store.get_session_resource("trial-1")
         assert resource["hostname"] == "z590-0100"
         assert resource["batch_id"] == "run-42"
+
+
+@pytest.mark.parametrize("as_bytes", [True, False])
+def test_failed_payload_rolls_back_without_losing_neighbors(as_bytes):
+    store._get_db().execute("""
+        CREATE TRIGGER fail_span BEFORE INSERT ON spans WHEN NEW.span_id = 'fail'
+        BEGIN SELECT RAISE(ABORT, 'failed span'); END
+    """)
+    span = _make_body()["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    bad = _make_body("bad", spans=[span, {**span, "spanId": "fail"}])
+    bodies = [_make_body("before"), bad, _make_body("after")]
+    if as_bytes:
+        results = store.ingest_batch_write_bytes([json.dumps(body).encode() for body in bodies])
+    else:
+        results = store.ingest_batch_write(bodies)
+    assert [r["session_id"] for r in results] == ["before", "after"]
+    assert not store.session_exists("bad")
+    assert store._get_db().execute("SELECT COUNT(*) FROM spans").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("resource_id", [True, False])
+def test_mixed_session_payload_rejected_before_write(resource_id):
+    resources = []
+    for session in ("first", "second"):
+        [resource] = _make_body(session)["resourceSpans"]
+        if not resource_id:
+            resource["scopeSpans"][0]["spans"][0]["attributes"] = resource["resource"].pop(
+                "attributes"
+            )
+        resources.append(resource)
+    with pytest.raises(ValueError, match="one session"):
+        store.ingest({"resourceSpans": resources})
+    assert not store.session_exists("first")
+    assert not store.session_exists("second")
+
+
+def test_migrate_global_call_ids_and_reimport_across_sessions():
+    db = store._get_db()
+    db.executescript("""
+        DROP TABLE llm_calls;
+        CREATE TABLE llm_calls (
+            call_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, span_id TEXT,
+            model TEXT, input_skeleton TEXT NOT NULL, output_messages TEXT NOT NULL, extra TEXT
+        );
+        CREATE INDEX idx_llm_calls_span ON llm_calls(span_id);
+        INSERT INTO llm_calls VALUES ('c1', 'first', 'span1', 'old', '[]', '[]', '{"id":1}');
+    """)
+    store.init_db()
+    for model in ("new", "updated"):
+        store.ingest_journal_call({"session_id": "copy", "call_id": "c1", "model": model})
+    store.init_db()
+    [original] = store.get_session_calls("first")
+    [copy] = store.get_session_calls("copy")
+    assert original["model"] == "old"
+    assert original["extra"] == {"id": 1}
+    assert original["span_id"] == "span1"
+    assert copy["model"] == "updated"
+
+
+def test_offset_without_limit_preserves_insertion_order_on_ties():
+    span = _make_body()["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    store.ingest(_make_body("paged", spans=[{**span, "spanId": name} for name in ("c", "b", "a")]))
+    page, count = store.get_session_spans_page("paged", offset=1)
+    assert count == 3
+    assert [item["spanId"] for item in page] == ["b", "a"]
+
+
+def test_export_non_ascii_session_filename():
+    from aster.viewer import trace_routes
+
+    session = "会话 1"
+    store.ingest(_make_body(session))
+    response = trace_routes.export_trace(session)
+    header = response.headers["content-disposition"]
+    assert 'filename="trace.jsonl"' in header
+    assert "filename*=UTF-8''%E4%BC%9A%E8%AF%9D%201.jsonl" in header
+
+
+def test_failed_journal_write_does_not_poison_next_batch():
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.ingest_journal_blocks(
+            "session",
+            [
+                {"hash": "a", "content": "before"},
+                {"hash": "b", "content": {}},
+            ],
+        )
+    assert not store._get_write_db().in_transaction
+    assert store.get_session_blocks("session") == {}
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.ingest_journal_call({"session_id": "session", "call_id": "id", "model": {}})
+    assert not store._get_write_db().in_transaction
+    [result] = store.ingest_batch_write([_make_body("session")])
+    assert result["span_count"] == 1

@@ -296,6 +296,14 @@ async def get_overview_fast(
     return {"sessions": sessions, "session_id": session_id}
 
 
+def _run_explorer_coro(coro_factory):
+    """Run a CPU-bound TraceExplorer coroutine in a worker thread off the main event loop."""
+    return asyncio.run(coro_factory())
+
+
+_MAX_SEARCH_PATTERN_LEN = 256
+
+
 @router.get("/session-fast")
 async def get_session_fast(
     session_id: str = Query(..., description="Viewer session ID"),
@@ -310,8 +318,11 @@ async def get_session_fast(
     for large traces when you already know the span_id of the agent session.
     """
     explorer = await asyncio.to_thread(_build_explorer_for_span, session_id, span_id)
-    result = await explorer.get_session(
-        target_session_id, concise=concise, include_reasoning=include_reasoning
+    result = await asyncio.to_thread(
+        _run_explorer_coro,
+        lambda: explorer.get_session(
+            target_session_id, concise=concise, include_reasoning=include_reasoning
+        ),
     )
     return ExplorerTextResponse(result=result)
 
@@ -329,8 +340,11 @@ async def get_turn_fast(
     Uses get_descendant_spans() to avoid loading the full trace.
     """
     explorer = await asyncio.to_thread(_build_explorer_for_span, session_id, span_id)
-    result = await explorer.get_turn(
-        target_session_id, turn_index, include_reasoning=include_reasoning
+    result = await asyncio.to_thread(
+        _run_explorer_coro,
+        lambda: explorer.get_turn(
+            target_session_id, turn_index, include_reasoning=include_reasoning
+        ),
     )
     return ExplorerTextResponse(result=result)
 
@@ -342,7 +356,9 @@ async def get_overview(
 ) -> ExplorerTextResponse:
     """Run get_overview() server-side and return the formatted string."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.get_overview(concise=concise)
+    result = await asyncio.to_thread(
+        _run_explorer_coro, lambda: explorer.get_overview(concise=concise)
+    )
     return ExplorerTextResponse(result=result)
 
 
@@ -355,8 +371,11 @@ async def get_session(
 ) -> ExplorerTextResponse:
     """Run get_session() server-side for a specific session."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.get_session(
-        target_session_id, concise=concise, include_reasoning=include_reasoning
+    result = await asyncio.to_thread(
+        _run_explorer_coro,
+        lambda: explorer.get_session(
+            target_session_id, concise=concise, include_reasoning=include_reasoning
+        ),
     )
     return ExplorerTextResponse(result=result)
 
@@ -367,7 +386,7 @@ async def get_session_list(
 ) -> dict[str, Any]:
     """Return structured session list."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    summaries = await explorer.get_session_list()
+    summaries = await asyncio.to_thread(_run_explorer_coro, explorer.get_session_list)
     return {"sessions": [vars(s) for s in summaries]}
 
 
@@ -380,8 +399,11 @@ async def get_turn(
 ) -> ExplorerTextResponse:
     """Run get_turn() server-side."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.get_turn(
-        target_session_id, turn_index, include_reasoning=include_reasoning
+    result = await asyncio.to_thread(
+        _run_explorer_coro,
+        lambda: explorer.get_turn(
+            target_session_id, turn_index, include_reasoning=include_reasoning
+        ),
     )
     return ExplorerTextResponse(result=result)
 
@@ -392,7 +414,7 @@ async def get_errors(
 ) -> ExplorerTextResponse:
     """Run get_errors() server-side."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.get_errors()
+    result = await asyncio.to_thread(_run_explorer_coro, explorer.get_errors)
     return ExplorerTextResponse(result=result)
 
 
@@ -403,8 +425,15 @@ async def search(
     concise: bool = Query(True, description="Compact view"),
 ) -> ExplorerTextResponse:
     """Run search() server-side."""
+    if len(pattern) > _MAX_SEARCH_PATTERN_LEN:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Search pattern too long (max {_MAX_SEARCH_PATTERN_LEN} characters)",
+        )
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.search(pattern, concise=concise)
+    result = await asyncio.to_thread(
+        _run_explorer_coro, lambda: explorer.search(pattern, concise=concise)
+    )
     return ExplorerTextResponse(result=result)
 
 
@@ -415,7 +444,9 @@ async def get_timeline(
 ) -> ExplorerTextResponse:
     """Run get_timeline() server-side."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.get_timeline(max_events=max_events)
+    result = await asyncio.to_thread(
+        _run_explorer_coro, lambda: explorer.get_timeline(max_events=max_events)
+    )
     return ExplorerTextResponse(result=result)
 
 
@@ -425,7 +456,7 @@ async def find_first_error(
 ) -> ExplorerTextResponse:
     """Run find_first_error() server-side."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.find_first_error()
+    result = await asyncio.to_thread(_run_explorer_coro, explorer.find_first_error)
     return ExplorerTextResponse(result=result)
 
 
@@ -437,7 +468,9 @@ async def find_span(
 ) -> ExplorerTextResponse:
     """Run find_span() server-side."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.find_span(span_id, json_output=json_output)
+    result = await asyncio.to_thread(
+        _run_explorer_coro, lambda: explorer.find_span(span_id, json_output=json_output)
+    )
     return ExplorerTextResponse(result=result)
 
 
@@ -448,5 +481,7 @@ async def get_eval_context(
 ) -> ExplorerTextResponse:
     """Run get_eval_context() server-side."""
     explorer = await asyncio.to_thread(_build_explorer, session_id)
-    result = await explorer.get_eval_context(concise=concise)
+    result = await asyncio.to_thread(
+        _run_explorer_coro, lambda: explorer.get_eval_context(concise=concise)
+    )
     return ExplorerTextResponse(result=result)

@@ -3,10 +3,11 @@
 """aster completion — Generate shell completion scripts.
 
 Usage:
-    aster completion bash     # Print bash completion script
-    aster completion zsh      # Print zsh completion script
-    aster completion fish     # Print fish completion script
-    aster completion install  # Auto-install for current shell
+    aster completion bash        # Print bash completion script
+    aster completion zsh         # Print zsh completion script
+    aster completion fish        # Print fish completion script
+    aster completion powershell  # Print PowerShell completion script
+    aster completion install     # Auto-install for current shell
 """
 
 import os
@@ -104,6 +105,9 @@ def completion():
 
         # fish (~/.config/fish/config.fish)
         _ASTER_COMPLETE=fish_source aster | source
+
+        # PowerShell ($PROFILE)
+        aster completion powershell | Out-String | Invoke-Expression
     """
 
 
@@ -145,6 +149,22 @@ def fish():
 
 
 @completion.command()
+def powershell():
+    """Print PowerShell completion script.
+
+    \b
+    Usage:
+        aster completion powershell | Out-String | Invoke-Expression
+        # Or add to your $PROFILE:
+        aster completion powershell >> $PROFILE
+    """
+    from click.shell_completion import PowerShellComplete
+
+    root = click.get_current_context().find_root().command
+    click.echo(PowerShellComplete(root, {}, "aster", "_ASTER_COMPLETE").source())
+
+
+@completion.command()
 def install():
     """Auto-detect shell and install completions.
 
@@ -157,6 +177,7 @@ def install():
         click.echo("  aster completion bash")
         click.echo("  aster completion zsh")
         click.echo("  aster completion fish")
+        click.echo("  aster completion powershell")
         raise SystemExit(1)
 
     click.echo(f"Detected shell: {shell}")

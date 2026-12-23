@@ -1,12 +1,12 @@
-import { CodeBox } from './CodeBox';
+import { CodeBox } from "./CodeBox";
 
 interface Segment {
-  type: 'text';
+  type: "text";
   content: string;
 }
 
 interface BlockSegment {
-  type: 'block';
+  type: "block";
   key: string;
   attrsStr: string;
   content: string;
@@ -15,11 +15,11 @@ interface BlockSegment {
 type Part = Segment | BlockSegment;
 
 const FRAMEWORK_KEYS = new Set([
-  'system_prompt',
-  'self',
-  'doc',
-  'instructions',
-  'format_description',
+  "system_prompt",
+  "self",
+  "doc",
+  "instructions",
+  "format_description",
 ]);
 
 /**
@@ -29,7 +29,7 @@ const FRAMEWORK_KEYS = new Set([
  */
 function splitTopLevelArgs(argsStr: string): string[] {
   const args: string[] = [];
-  let current = '';
+  let current = "";
   let depth = 0;
   let i = 0;
 
@@ -50,7 +50,10 @@ function splitTopLevelArgs(argsStr: string): string[] {
     if ((ch === "'" || ch === '"') && depth === 0) {
       let j = i + 1;
       while (j < argsStr.length) {
-        if (argsStr[j] === '\\') { j += 2; continue; }
+        if (argsStr[j] === "\\") {
+          j += 2;
+          continue;
+        }
         if (argsStr[j] === ch) break;
         j++;
       }
@@ -59,13 +62,13 @@ function splitTopLevelArgs(argsStr: string): string[] {
       continue;
     }
 
-    if (ch === '(' || ch === '[' || ch === '{') depth++;
-    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
 
     // Top-level comma: split here
-    if (depth === 0 && ch === ',' && argsStr[i + 1] === ' ') {
+    if (depth === 0 && ch === "," && argsStr[i + 1] === " ") {
       args.push(current);
-      current = '';
+      current = "";
       i += 2; // skip ", "
       continue;
     }
@@ -88,7 +91,7 @@ function formatPythonRepr(text: string): string | null {
   const match = /^([A-Z]\w*)\(/.exec(trimmed);
   if (!match) return null;
   // Must end with ")"
-  if (!trimmed.endsWith(')')) return null;
+  if (!trimmed.endsWith(")")) return null;
 
   const className = match[1];
   const inner = trimmed.slice(className.length + 1, -1); // strip ClassName( and )
@@ -97,7 +100,7 @@ function formatPythonRepr(text: string): string | null {
   // Only reformat if there are multiple arguments — single-arg is fine as-is
   if (args.length <= 1) return null;
 
-  return `${className}(\n${args.map((a) => `  ${a.trim()}`).join(',\n')}\n)`;
+  return `${className}(\n${args.map((a) => `  ${a.trim()}`).join(",\n")}\n)`;
 }
 
 function parseContextBlocks(text: string): Part[] {
@@ -109,13 +112,13 @@ function parseContextBlocks(text: string): Part[] {
   while ((match = re.exec(text)) !== null) {
     const [fullMatch, key, attrsStr, content] = match;
     const before = text.slice(lastIndex, match.index);
-    if (before.trim()) parts.push({ type: 'text', content: before });
-    parts.push({ type: 'block', key, attrsStr, content });
+    if (before.trim()) parts.push({ type: "text", content: before });
+    parts.push({ type: "block", key, attrsStr, content });
     lastIndex = match.index + fullMatch.length;
   }
 
   const tail = text.slice(lastIndex);
-  if (tail.trim()) parts.push({ type: 'text', content: tail });
+  if (tail.trim()) parts.push({ type: "text", content: tail });
 
   return parts;
 }
@@ -125,54 +128,82 @@ interface ContextBlockRendererProps {
   plain?: boolean;
 }
 
-export function ContextBlockRenderer({ content, plain }: ContextBlockRendererProps) {
+export function ContextBlockRenderer({
+  content,
+  plain,
+}: ContextBlockRendererProps) {
   if (plain) {
-    return <CodeBox code={content} language="markdown" showLineNumbers={false} />;
+    return (
+      <CodeBox code={content} language="markdown" showLineNumbers={false} />
+    );
   }
 
   const parts = parseContextBlocks(content);
 
-  if (parts.length === 0 || parts.every((p) => p.type === 'text')) {
-    return <CodeBox code={content} language="markdown" showLineNumbers={false} />;
+  if (parts.length === 0 || parts.every((p) => p.type === "text")) {
+    return (
+      <CodeBox code={content} language="markdown" showLineNumbers={false} />
+    );
   }
 
   return (
     <div className="space-y-1.5">
       {parts.map((part, i) => {
-        if (part.type === 'text') {
+        if (part.type === "text") {
           return (
-            <CodeBox key={i} code={part.content.trim()} language="markdown" showLineNumbers={false} />
+            <CodeBox
+              key={i}
+              code={part.content.trim()}
+              language="markdown"
+              showLineNumbers={false}
+            />
           );
         }
 
         const isFramework = FRAMEWORK_KEYS.has(part.key);
         const attrs = part.attrsStr.trim();
-        const borderColor = isFramework ? 'border-gray-600' : 'border-teal-700';
-        const keyColor = isFramework ? 'text-gray-400' : 'text-teal-300';
+        const borderColor = isFramework ? "border-gray-600" : "border-teal-700";
+        const keyColor = isFramework ? "text-gray-400" : "text-teal-300";
 
         const reformatted = formatPythonRepr(part.content);
         const displayContent = reformatted ?? part.content;
         // Use python highlighting when we reformatted (looks like a repr call),
         // otherwise keep markdown which handles prose/markdown fine.
-        const language = reformatted ? 'python' : 'markdown';
+        const language = reformatted ? "python" : "markdown";
 
         return (
-          <div key={i} className={`rounded border ${borderColor} overflow-hidden`}>
-            <div className={`px-3 py-1.5 flex items-start gap-2 text-xs ${isFramework ? 'bg-gray-800/60' : 'bg-teal-900/25'}`}>
+          <div
+            key={i}
+            className={`rounded border ${borderColor} overflow-hidden`}
+          >
+            <div
+              className={`px-3 py-1.5 flex items-start gap-2 text-xs ${isFramework ? "bg-gray-800/60" : "bg-teal-900/25"}`}
+            >
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className={`font-mono font-semibold ${keyColor} shrink-0`}>{part.key}</span>
+                  <span
+                    className={`font-mono font-semibold ${keyColor} shrink-0`}
+                  >
+                    {part.key}
+                  </span>
                   <span className="ml-auto shrink-0 text-gray-600 font-mono">
-                    {part.content.split('\n').length} lines
+                    {part.content.split("\n").length} lines
                   </span>
                 </div>
                 {attrs && (
-                  <div className="text-gray-500 font-mono mt-0.5 break-all">{attrs}</div>
+                  <div className="text-gray-500 font-mono mt-0.5 break-all">
+                    {attrs}
+                  </div>
                 )}
               </div>
             </div>
             <div className="border-t border-gray-700/50">
-              <CodeBox code={displayContent} language={language} showLineNumbers={false} className="rounded-none pl-3" />
+              <CodeBox
+                code={displayContent}
+                language={language}
+                showLineNumbers={false}
+                className="rounded-none pl-3"
+              />
             </div>
           </div>
         );

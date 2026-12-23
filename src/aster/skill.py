@@ -369,7 +369,7 @@ class Skill:
         cls = type(self)
         try:
             source_file = inspect.getfile(cls)
-        except (TypeError, OSError):
+        except TypeError, OSError:
             return None
         source_path = Path(source_file).resolve().parent
         return source_path

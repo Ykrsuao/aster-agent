@@ -314,7 +314,7 @@ class CodingACPAdapter:
         try:
             with phase("session_storage"):
                 handle = self._store(root).open(session_id, check_same_thread=False)
-        except (InvalidSessionIdError, SessionNotFoundError):
+        except InvalidSessionIdError, SessionNotFoundError:
             raise RequestError.resource_not_found(session_id) from None
         runtime: SessionRuntime[_ACPSession] | None = None
         try:
@@ -794,7 +794,7 @@ class CodingACPAdapter:
                     progress.stop("command_error")
                     session.agent.message(message)
                     return PromptResponse(stop_reason="end_turn")
-                except (GenerationError, SandboxError, TaskBudgetError):
+                except GenerationError, SandboxError, TaskBudgetError:
                     # Preserve generation limits and sandbox failures for the outer mapping.
                     raise
                 except Exception as exc:
@@ -1009,6 +1009,7 @@ class CodingACPAdapter:
             raise RequestError.internal_error({"reason": "ACP client is not connected"})
         agent: CodingAgent | None = None
         mcp: SessionMCP | None = None
+        bridge: ACPEventBridge | None = None
         commands: CodingSlashCommandRegistry | None = None
         value: _ACPSession | None = None
         try:
@@ -1107,6 +1108,8 @@ class CodingACPAdapter:
             elif agent is not None and hasattr(agent, "skills"):
                 if mcp is not None:
                     await mcp.close()
+                if bridge is not None:
+                    await bridge.close()
                 if commands is not None:
                     commands.close()
                 await agent.close()

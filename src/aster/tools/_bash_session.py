@@ -83,7 +83,7 @@ def _process_start_time(pid: int) -> str | None:
     """Linux process identity, so escalation cannot signal a reused PID."""
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
+    except OSError, IndexError:
         return None
 
 
@@ -172,7 +172,7 @@ class BashSession:
                 except Exception:
                     pass
 
-    async def __aenter__(self) -> "BashSession":
+    async def __aenter__(self) -> BashSession:
         """Support ``async with BashSession() as session:`` usage."""
         await self.start()
         return self
@@ -202,7 +202,7 @@ class BashSession:
                 sig_num = -proc.returncode
                 try:
                     sig_name = signal.Signals(sig_num).name
-                except (ValueError, AttributeError):
+                except ValueError, AttributeError:
                     sig_name = f"signal {sig_num}"
                 parts.append(f"  killed_by={sig_name}")
             # Try to read /proc/<pid>/status before it disappears
@@ -211,7 +211,7 @@ class BashSession:
                     for line in f:
                         if any(k in line for k in ("State:", "SigPnd:", "SigCgt:")):
                             parts.append(f"  /proc/status: {line.strip()}")
-            except (FileNotFoundError, PermissionError, OSError):
+            except FileNotFoundError, PermissionError, OSError:
                 parts.append("  /proc/status: unavailable (process reaped)")
         # Check cwd accessibility (detects virtiofs / mount failures)
         try:
@@ -266,18 +266,37 @@ class BashSession:
             raise
 
         # Dup the write end to fd 3 inside bash, then close the original.
-        assert self._process.stdin is not None
-        self._process.stdin.write(f"exec 3>&{ctrl_w} {ctrl_w}>&-\n".encode())
-        await self._process.stdin.drain()
-        os.close(ctrl_w)
+        ctrl_w_closed = False
+        ctrl_r_wrapped = False
+        try:
+            assert self._process.stdin is not None
+            self._process.stdin.write(f"exec 3>&{ctrl_w} {ctrl_w}>&-\n".encode())
+            await self._process.stdin.drain()
+            os.close(ctrl_w)
+            ctrl_w_closed = True
 
-        # Wrap the read end in an asyncio StreamReader.
-        loop = asyncio.get_running_loop()
-        reader = asyncio.StreamReader(limit=2**20)
-        transport, _ = await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(reader),
-            os.fdopen(ctrl_r, "rb", 0),
-        )
+            # Wrap the read end in an asyncio StreamReader.
+            loop = asyncio.get_running_loop()
+            reader = asyncio.StreamReader(limit=2**20)
+            ctrl_file = os.fdopen(ctrl_r, "rb", 0)
+            ctrl_r_wrapped = True
+            transport, _ = await loop.connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader),
+                ctrl_file,
+            )
+        except BaseException:
+            if not ctrl_w_closed:
+                with suppress(OSError):
+                    os.close(ctrl_w)
+            if not ctrl_r_wrapped:
+                with suppress(OSError):
+                    os.close(ctrl_r)
+            with suppress(ProcessLookupError, OSError):
+                self._process.kill()
+            with suppress(Exception):
+                await self._process.wait()
+            self._process = None
+            raise
         self._control_reader = reader
         self._control_transport = transport
         self._started = True
@@ -359,8 +378,9 @@ class BashSession:
             return command
         b64 = base64.b64encode(stdin.encode()).decode()
         return (
-            f"__aster_in=$(mktemp); base64 -d <<<'{b64}' > $__aster_in; "
-            f"{{ {command}\n}} < $__aster_in; __aster_rc=$?; rm -f $__aster_in; "
+            f"__aster_in=$(mktemp) && base64 -d <<<'{b64}' > \"$__aster_in\" "
+            f'&& exec 4<"$__aster_in" && rm -f "$__aster_in" && '
+            f"{{ {command}\n}} <&4; __aster_rc=$?; exec 4<&-; "
             "( exit $__aster_rc )"
         )
 
@@ -447,7 +467,7 @@ class BashSession:
         if ctrl_lines:
             try:
                 exit_code = int(ctrl_lines[0].strip())
-            except (ValueError, IndexError):
+            except ValueError, IndexError:
                 pass
             if len(ctrl_lines) >= 2:
                 candidate = ctrl_lines[1].strip()
@@ -474,7 +494,7 @@ class BashSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[tuple[str, str], None]:
+    ) -> AsyncGenerator[tuple[str, str]]:
         """Yield legacy output tuples; use stream() for typed events.
 
         Ends with ('__done__', 'exit_code,timed_out_flag'), with a 0/1 timeout flag.
@@ -493,7 +513,7 @@ class BashSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone]:
         """Yield output as it arrives, followed by one explicit completion event.
 
         Commands are serialized. Closing the stream before completion stops the
@@ -515,7 +535,7 @@ class BashSession:
         *,
         stdin: str | None = None,
         cwd: str | Path | None = None,
-    ) -> AsyncGenerator[StreamEvent | StreamDone, None]:
+    ) -> AsyncGenerator[StreamEvent | StreamDone]:
         """Actual streaming implementation (caller must hold self._lock)."""
         if not self._started:
             await self.start()
@@ -529,13 +549,13 @@ class BashSession:
         proc = await self._write_script(script, sentinel, timeout)
         assert proc.stdout is not None and proc.stderr is not None
 
-        events: asyncio.Queue[StreamEvent] = asyncio.Queue()
+        events: asyncio.Queue[StreamEvent] = asyncio.Queue(maxsize=128)
 
         async def read_stream(stream: asyncio.StreamReader, name: Literal["stdout", "stderr"]):
             try:
                 while chunk := await stream.read(4096):
-                    events.put_nowait(StreamEvent(name, chunk.decode("utf-8", errors="replace")))
-            except (asyncio.CancelledError, Exception):
+                    await events.put(StreamEvent(name, chunk.decode("utf-8", errors="replace")))
+            except asyncio.CancelledError, Exception:
                 pass
 
         stdout_task = asyncio.create_task(read_stream(proc.stdout, "stdout"))
@@ -577,7 +597,7 @@ class BashSession:
                         events.put_nowait(
                             StreamEvent(name, chunk.decode("utf-8", errors="replace"))
                         )
-                    except (TimeoutError, Exception):
+                    except TimeoutError, Exception:
                         break
 
         while not events.empty():
@@ -588,7 +608,7 @@ class BashSession:
         if ctrl_lines:
             try:
                 exit_code = int(ctrl_lines[0].strip())
-            except (ValueError, IndexError):
+            except ValueError, IndexError:
                 pass
             if len(ctrl_lines) >= 2:
                 candidate = ctrl_lines[1].strip()
@@ -668,26 +688,35 @@ class BashSession:
         """
         proc = await self._write_script(script, sentinel, timeout)
 
-        # Drain stdout/stderr concurrently with control fd to prevent deadlock.
+        # Drain stdout/stderr concurrently into bounded buffers to prevent pipe
+        # deadlock and unbounded memory spikes on huge output.
         assert proc.stdout is not None and proc.stderr is not None
-        stdout_buf: list[bytes] = []
-        stderr_buf: list[bytes] = []
+        import codecs
 
-        async def accumulate(stream: asyncio.StreamReader, buf: list[bytes]) -> None:
+        stdout_buf = TruncatingStringIO(limit=MAX_OUTPUT_CHARS)
+        stderr_buf = TruncatingStringIO(limit=MAX_OUTPUT_CHARS)
+        stdout_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        stderr_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+        async def accumulate(
+            stream: asyncio.StreamReader,
+            buf: TruncatingStringIO,
+            decoder: codecs.IncrementalDecoder,
+        ) -> None:
             """Read from stream until EOF or external cancellation."""
             try:
                 while True:
                     chunk = await stream.read(65536)
                     if not chunk:
                         return
-                    buf.append(chunk)
+                    buf.write(decoder.decode(chunk))
             except asyncio.CancelledError:
                 return
             except Exception:
                 return
 
-        stdout_task = asyncio.create_task(accumulate(proc.stdout, stdout_buf))
-        stderr_task = asyncio.create_task(accumulate(proc.stderr, stderr_buf))
+        stdout_task = asyncio.create_task(accumulate(proc.stdout, stdout_buf, stdout_dec))
+        stderr_task = asyncio.create_task(accumulate(proc.stderr, stderr_buf, stderr_dec))
 
         try:
             ctrl_lines, timed_out = await self._read_control_until(sentinel, timeout)
@@ -698,19 +727,23 @@ class BashSession:
             await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
 
             # Drain even on cancellation so output cannot spill into the next command.
-            for stream, buf in [(proc.stdout, stdout_buf), (proc.stderr, stderr_buf)]:
+            for stream, buf, decoder in [
+                (proc.stdout, stdout_buf, stdout_dec),
+                (proc.stderr, stderr_buf, stderr_dec),
+            ]:
                 while True:
                     try:
                         chunk = await asyncio.wait_for(stream.read(65536), timeout=_DRAIN_TIMEOUT)
                         if not chunk:
                             break
-                        buf.append(chunk)
-                    except (TimeoutError, Exception):
+                        buf.write(decoder.decode(chunk))
+                    except TimeoutError, Exception:
                         break
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    buf.write(tail)
 
-        stdout = b"".join(stdout_buf).decode("utf-8", errors="replace")
-        stderr = b"".join(stderr_buf).decode("utf-8", errors="replace")
-        return ctrl_lines, stdout, stderr, timed_out
+        return ctrl_lines, stdout_buf.getvalue(), stderr_buf.getvalue(), timed_out
 
     async def _read_control_until(self, sentinel: str, timeout: float) -> tuple[list[str], bool]:
         """Read lines from control fd until sentinel. Returns (lines, timed_out)."""
@@ -785,7 +818,7 @@ class BashSession:
                         try:
                             fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
                             parent, identity = int(fields[1]), fields[19]
-                        except (OSError, IndexError, ValueError):
+                        except OSError, IndexError, ValueError:
                             # Processes may exit between enumeration and read.
                             continue
                         children.setdefault(parent, []).append((int(entry.name), identity))
@@ -837,7 +870,7 @@ class BashSession:
                 try:
                     os.kill(pid, sig)
                     killed_any = True
-                except (ProcessLookupError, OSError):
+                except ProcessLookupError, OSError:
                     pass
             return killed_any
 
@@ -846,7 +879,7 @@ class BashSession:
             # A shell builtin may be waiting without any command children.
             try:
                 os.kill(proc.pid, signal.SIGINT)
-            except (ProcessLookupError, OSError):
+            except ProcessLookupError, OSError:
                 pass
         recovered = await try_drain(_SIGTERM_GRACE)
         # Refresh reachable descendants, but retain orphaned original targets.
@@ -915,7 +948,7 @@ class BashSession:
                     else:
                         pgid = os.getpgid(self._process.pid)
                         os.killpg(pgid, signal.SIGTERM)
-                except (ProcessLookupError, OSError):
+                except ProcessLookupError, OSError:
                     try:
                         self._process.kill()
                     except Exception:
@@ -929,7 +962,7 @@ class BashSession:
                         else:
                             pgid = os.getpgid(self._process.pid)
                             os.killpg(pgid, signal.SIGKILL)
-                    except (ProcessLookupError, OSError):
+                    except ProcessLookupError, OSError:
                         pass
             else:
                 # Cross-loop (gl-212): transport is dead, just kill immediately.
@@ -939,7 +972,7 @@ class BashSession:
                     else:
                         pgid = os.getpgid(self._process.pid)
                         os.killpg(pgid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
+                except ProcessLookupError, OSError:
                     try:
                         self._process.kill()
                     except Exception:
@@ -987,11 +1020,11 @@ class BashSession:
                 proc.stdin.close()
                 await asyncio.wait_for(proc.wait(), timeout=3.0)
                 return
-            except (TimeoutError, OSError):
+            except TimeoutError, OSError:
                 pass
         try:
             proc.kill()
-        except (ProcessLookupError, OSError):
+        except ProcessLookupError, OSError:
             pass
         if same_loop:
             try:

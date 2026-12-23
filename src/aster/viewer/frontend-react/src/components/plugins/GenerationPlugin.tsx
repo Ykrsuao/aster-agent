@@ -60,7 +60,7 @@ export function GenerationPlugin({
   const { ms, sec } = formatDuration(durationNs);
 
   const headerLine = (
-    <div className="flex items-center gap-3 text-xs">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       <span className="px-1.5 py-0.5 rounded bg-purple-900 text-purple-200 text-xs font-semibold">
         {strategy}
       </span>

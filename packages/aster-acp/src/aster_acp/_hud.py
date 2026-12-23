@@ -34,7 +34,7 @@ def _epoch(value: Any) -> float | None:
     if isinstance(value, str):
         try:
             return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-        except (ValueError, OverflowError, OSError):
+        except ValueError, OverflowError, OSError:
             pass
     return None
 
@@ -117,7 +117,7 @@ def _provider_facts(response: Any, now: float) -> dict[str, Any]:
             try:
                 limit = float(safe[names[0]])
                 remaining = float(safe[names[1]])
-            except (KeyError, ValueError, TypeError, OverflowError):
+            except KeyError, ValueError, TypeError, OverflowError:
                 continue
             if _number(limit) is not None and limit > 0 and _number(remaining) is not None:
                 limits.append(

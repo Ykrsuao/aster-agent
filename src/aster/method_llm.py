@@ -185,7 +185,7 @@ def _resolve_alias(
         try:
             cache = {}
             setattr(agent, _INSTANCE_LLM_CACHE_ATTR, cache)
-        except (AttributeError, TypeError):
+        except AttributeError, TypeError:
             cache = None
     return resolve_alias(alias, cache, method_name, origin=origin)
 

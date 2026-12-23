@@ -31,8 +31,8 @@ mod win_limits {
     };
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-        PROCESS_TERMINATE,
+        GetProcessTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_QUOTA, PROCESS_TERMINATE,
     };
 
     pub struct LimitJob {
@@ -164,6 +164,18 @@ mod win_limits {
         pub peak_commit_bytes: u64,
         pub user_cpu_seconds: f64,
         pub total_cpu_seconds: f64,
+    }
+
+    pub fn terminate_pid(pid: u32) {
+        if pid == 0 {
+            return;
+        }
+        unsafe {
+            if let Ok(hproc) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(hproc, 1);
+                let _ = CloseHandle(hproc);
+            }
+        }
     }
 
     pub fn query_process_usage(pid: u32) -> Option<ProcessUsage> {
@@ -299,7 +311,7 @@ fn read_stream<'py>(
     Ok(PyBytes::new(py, &data))
 }
 
-#[pyclass]
+#[pyclass(module = "aster_mxc._aster_mxc")]
 struct MxcProcess {
     pid: u32,
     warnings: Vec<String>,
@@ -434,8 +446,45 @@ impl MxcProcess {
 
     fn kill(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| {
-            // Unblock readers and kill the process tree before touching stdin so a
-            // write_stdin blocked on a full pipe cannot deadlock kill().
+            // Kill the process before closing stdout/stderr pipes: closing stdout
+            // wakes the reader thread, which immediately calls wait() and takes
+            // self.process.lock(). Killing first avoids racing with wait().
+            #[cfg(windows)]
+            if let Ok(job) = self.limit_job.lock() {
+                if let Some(j) = job.as_ref() {
+                    j.terminate();
+                }
+            }
+            let killed_via_sdk = if let Ok(mut guard) = self.process.try_lock() {
+                if let Some(proc) = guard.as_mut() {
+                    let _ = proc.kill();
+                    true
+                } else {
+                    true
+                }
+            } else {
+                false
+            };
+            if !killed_via_sdk && self.pid != 0 {
+                // Another thread holds self.process inside wait_detailed(); send
+                // an OS-level kill so wait() unblocks and close() cannot deadlock.
+                #[cfg(windows)]
+                win_limits::terminate_pid(self.pid);
+                #[cfg(unix)]
+                {
+                    // SAFETY: POSIX kill(2) on a live child PID currently being
+                    // waited on by wait_detailed() (so the PID cannot be recycled).
+                    unsafe extern "C" {
+                        fn kill(pid: i32, sig: i32) -> i32;
+                    }
+                    const SIGKILL: i32 = 9;
+                    if let Ok(pid) = i32::try_from(self.pid) {
+                        unsafe {
+                            kill(pid, SIGKILL);
+                        }
+                    }
+                }
+            }
             if let Ok(mut closer) = self.stdout_closer.lock() {
                 if let Some(c) = closer.take() {
                     c.close();
@@ -444,17 +493,6 @@ impl MxcProcess {
             if let Ok(mut closer) = self.stderr_closer.lock() {
                 if let Some(c) = closer.take() {
                     c.close();
-                }
-            }
-            #[cfg(windows)]
-            if let Ok(job) = self.limit_job.lock() {
-                if let Some(j) = job.as_ref() {
-                    j.terminate();
-                }
-            }
-            if let Ok(mut guard) = self.process.try_lock() {
-                if let Some(proc) = guard.as_mut() {
-                    let _ = proc.kill();
                 }
             }
             if let Ok(mut stdin) = self.stdin.try_lock() {

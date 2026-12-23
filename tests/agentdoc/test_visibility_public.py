@@ -70,8 +70,6 @@ class TestVisibilityPublicImports:
 class TestIsHiddenFieldMatchesDocOutput:
     def test_is_hidden_field_consistent_with_doc(self):
         """is_hidden_field() must agree with what doc() actually renders."""
-        from typing import Annotated
-
         from aster.agentdoc import doc, hidden
         from aster.agentdoc._visibility import is_hidden_field
 

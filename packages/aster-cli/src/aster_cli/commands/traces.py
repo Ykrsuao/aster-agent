@@ -10,17 +10,17 @@ Usage:
     aster traces stats                           # Show trace file statistics
 """
 
+import json
 import os
-import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import click
 
 from aster_cli._common import find_project_root, format_size
-
-SESSION_ID_RE = re.compile(r'"session\.id"\s*:\s*"[^"]+"')
+from aster_cli.commands._otlp_helpers import get_journal_record
 
 # Recognize historical results without treating them as execution traces.
 EVAL_SUFFIXES = (".aster-eval.jsonl", ".noo-eval.jsonl", ".006eval.json")
@@ -35,6 +35,8 @@ EXCLUDE_DIRS = {
     "__pycache__",
     ".mypy_cache",
     ".ruff_cache",
+    ".pytest_cache",
+    "target",
 }
 
 
@@ -72,11 +74,98 @@ def _project_trace_dir(root: Path | None = None) -> Path:
     return project_root / ".aster" / "traces"
 
 
+class _TraceInfo(NamedTuple):
+    has_session: bool
+    stat: os.stat_result
+
+
+def _is_trace_record(record: dict) -> bool:
+    def objects(items: object) -> bool:
+        return isinstance(items, list) and all(isinstance(item, dict) for item in items)
+
+    if "resourceSpans" in record:
+        resources = record["resourceSpans"]
+        if not objects(resources):
+            return False
+        for resource in resources:
+            if not isinstance(resource.get("resource", {}), dict):
+                return False
+            scopes = resource.get("scopeSpans", [])
+            if not objects(scopes) or any(not objects(scope.get("spans", [])) for scope in scopes):
+                return False
+            if "resource" not in resource and "scopeSpans" not in resource:
+                return False
+        return True
+    if journal := get_journal_record(record):
+        match journal.get("type"):
+            case "manifest":
+                return True
+            case "call":
+                return isinstance(journal.get("call"), dict)
+            case "blocks":
+                return objects(journal.get("blocks"))
+            case _:
+                return False
+    span_id = record.get("span_id") or record.get("spanId")
+    name = record.get("name")
+    return isinstance(span_id, str) and bool(span_id) and isinstance(name, str) and bool(name)
+
+
+def _inspect_trace_file(path: Path) -> _TraceInfo | None:
+    """Identify the exact file inspected, skipping unrecognized or incomplete files."""
+    if path.name.endswith(NON_TRACE_SUFFIXES):
+        return None
+    has_session = False
+    has_trace = False
+
+    def check_session(fields: dict) -> dict:
+        nonlocal has_session
+        # Flat attributes, journal envelopes and OTLP key/value pairs.
+        if fields.get("session.id") or fields.get("session_id"):
+            has_session = True
+        if fields.get("key") == "session.id" and fields.get("value"):
+            has_session = True
+        return fields
+
+    try:
+        with path.open(encoding="utf-8-sig") as stream:
+            stat = os.fstat(stream.fileno())
+            for line in stream:
+                if not line.strip():
+                    continue
+                record = json.loads(line, object_hook=check_session)
+                if not isinstance(record, dict):
+                    return None
+                if (
+                    has_trace
+                    and set(record) == {"annotations"}
+                    and isinstance(record["annotations"], list)
+                ):
+                    continue
+                if not _is_trace_record(record):
+                    return None
+                has_trace = True
+    except OSError, ValueError, RecursionError:
+        return None
+    return _TraceInfo(has_session, stat) if has_trace else None
+
+
+def _trace_candidates(root: Path) -> list[Path]:
+    files: list[Path] = []
+    _collect_files(root, "*.jsonl", files)
+    return files
+
+
+def _scan_traces(roots: list[Path]) -> dict[Path, _TraceInfo]:
+    return {
+        path: info
+        for path in _collect_unique(roots, _trace_candidates)
+        if (info := _inspect_trace_file(path)) is not None
+    }
+
+
 def _find_trace_files(root: Path) -> list[Path]:
-    """Find all trace JSONL files, excluding annotation and eval files."""
-    trace_files: list[Path] = []
-    _collect_files(root, "*.jsonl", trace_files, exclude_non_trace=True)
-    return sorted(trace_files)
+    return list(_scan_traces([root]))
 
 
 def _find_eval_files(root: Path) -> list[Path]:
@@ -87,28 +176,42 @@ def _find_eval_files(root: Path) -> list[Path]:
     return sorted(eval_files)
 
 
-def _collect_files(root: Path, pattern: str, out: list[Path], *, exclude_non_trace: bool = False):
+def _collect_files(root: Path, pattern: str, out: list[Path]):
     """Walk directory tree collecting files matching pattern, skipping excluded dirs."""
     try:
         for f in root.glob(pattern):
-            if exclude_non_trace and f.name.endswith(NON_TRACE_SUFFIXES):
-                continue
-            out.append(f)
+            if f.is_file() and not f.is_symlink():
+                out.append(f)
         for entry in root.iterdir():
-            if entry.is_dir() and entry.name not in EXCLUDE_DIRS:
-                _collect_files(entry, pattern, out, exclude_non_trace=exclude_non_trace)
+            if (
+                entry.is_dir()
+                and not entry.is_symlink()
+                and not entry.is_junction()
+                and entry.name not in EXCLUDE_DIRS
+            ):
+                _collect_files(entry, pattern, out)
     except PermissionError:
         pass
 
 
-def _has_session_id(file_path: Path) -> bool:
-    """Check if a trace file has session.id in the first 4KB."""
-    try:
-        with open(file_path, encoding="utf-8") as f:
-            chunk = f.read(4096)
-    except OSError:
-        return True  # Conservatively keep
-    return bool(SESSION_ID_RE.search(chunk))
+def _resolve_scan_roots(directory: str | None) -> list[Path]:
+    """Return target directories to scan: explicit DIRECTORY or discovered trace dirs."""
+    if directory is not None:
+        return [Path(directory).resolve()]
+    return _discover_trace_dirs()
+
+
+def _collect_unique(roots: list[Path], finder) -> list[Path]:
+    """Run *finder* across *roots* and return sorted unique resolved paths."""
+    seen: set[Path] = set()
+    files: list[Path] = []
+    for r in roots:
+        for f in finder(r):
+            resolved = f.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                files.append(f)
+    return sorted(files)
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +225,7 @@ def command():
 
 
 @command.command()
-@click.argument("directory", type=click.Path(exists=True), default=".")
+@click.argument("directory", type=click.Path(exists=True), required=False, default=None)
 @click.option("--dry-run", "-n", is_flag=True, help="Show what would be deleted without deleting.")
 @click.option("--older-than", type=int, metavar="DAYS", help="Only files older than N days.")
 @click.option("--all", "delete_all", is_flag=True, help="Delete ALL traces (ignore session.id).")
@@ -130,7 +233,7 @@ def command():
 @click.option("--evals-only", is_flag=True, help="Only delete eval files (skip traces).")
 @click.option("-y", "--yes", is_flag=True, help="Skip confirmation prompt.")
 def delete(
-    directory: str,
+    directory: str | None,
     dry_run: bool,
     older_than: int | None,
     delete_all: bool,
@@ -140,7 +243,8 @@ def delete(
 ):
     """Delete trace and evaluation files.
 
-    DIRECTORY is the root directory to scan (default: current directory).
+    DIRECTORY is the root directory to scan (default: discovered trace
+    directories from ``aster traces list``).
 
     \b
     By default, traces with a session.id are preserved (they belong to a
@@ -154,18 +258,23 @@ def delete(
         aster traces delete --all -y                 # Delete everything, no prompt
         aster traces delete --evals                  # Include eval files
     """
-    root = Path(directory).resolve()
-    click.echo(f"Scanning: {root}")
+    roots = _resolve_scan_roots(directory)
+    if not roots:
+        click.echo("No trace directories found.")
+        return
+
+    click.echo(f"Scanning: {', '.join(str(r) for r in roots)}")
 
     all_files: list[tuple[str, Path]] = []
+    trace_files: dict[Path, _TraceInfo] = {}
 
     if not evals_only:
-        trace_files = _find_trace_files(root)
+        trace_files = _scan_traces(roots)
         click.echo(f"Found {len(trace_files)} trace files")
         all_files.extend(("trace", f) for f in trace_files)
 
     if evals or evals_only:
-        eval_files = _find_eval_files(root)
+        eval_files = _collect_unique(roots, _find_eval_files)
         click.echo(f"Found {len(eval_files)} eval files")
         all_files.extend(("eval", f) for f in eval_files)
 
@@ -181,9 +290,7 @@ def delete(
 
     to_delete = []
     for file_type, f in all_files:
-        if file_type == "eval":
-            to_delete.append((file_type, f))
-        elif delete_all or not _has_session_id(f):
+        if file_type == "eval" or delete_all or not trace_files[f].has_session:
             to_delete.append((file_type, f))
 
     if not to_delete:
@@ -216,16 +323,28 @@ def delete(
 
     click.echo("\nDeleting files...")
     deleted = 0
+    freed = 0
     for file_type, f in to_delete:
         try:
+            current = f.lstat()
+            if file_type == "trace":
+                scanned = trace_files[f].stat
+                if (
+                    not os.path.samestat(current, scanned)
+                    or current.st_size != scanned.st_size
+                    or current.st_mtime_ns != scanned.st_mtime_ns
+                ):
+                    click.secho(f"  Skipped [changed since scan]: {f}", fg="yellow")
+                    continue
             f.unlink()
             deleted += 1
+            freed += current.st_size
             if not sys.stdout.isatty() or deleted <= 20 or deleted == len(to_delete):
                 click.echo(f"  Deleted [{file_type}]: {f}")
         except OSError as e:
             click.secho(f"  Error deleting {f}: {e}", fg="red")
 
-    click.secho(f"\nDeleted {deleted} files ({format_size(total_size)} freed).", fg="green")
+    click.secho(f"\nDeleted {deleted} files ({format_size(freed)} freed).", fg="green")
 
 
 @command.command("list")
@@ -252,10 +371,9 @@ def list_dirs(root: str | None):
 
     click.echo(f"Trace directories (from {project_root}):\n")
     for d in dirs:
-        trace_count = len([f for f in d.glob("*.jsonl") if not f.name.endswith(NON_TRACE_SUFFIXES)])
-        total_size = sum(
-            f.stat().st_size for f in d.glob("*.jsonl") if not f.name.endswith(NON_TRACE_SUFFIXES)
-        )
+        matched = _find_trace_files(d)
+        trace_count = len(matched)
+        total_size = sum(f.stat().st_size for f in matched)
         rel = d.relative_to(project_root) if d.is_relative_to(project_root) else d
 
         count_str = f"{trace_count} traces" if trace_count else "empty"
@@ -265,8 +383,8 @@ def list_dirs(root: str | None):
 
 
 @command.command()
-@click.argument("directory", type=click.Path(exists=True), default=".")
-def stats(directory: str):
+@click.argument("directory", type=click.Path(exists=True), required=False, default=None)
+def stats(directory: str | None):
     """Show statistics about trace files.
 
     \b
@@ -274,23 +392,28 @@ def stats(directory: str):
         aster traces stats
         aster traces stats ./traces
     """
-    root = Path(directory).resolve()
-    trace_files = _find_trace_files(root)
-    eval_files = _find_eval_files(root)
-
-    if not trace_files and not eval_files:
-        click.echo(f"No trace or eval files found in {root}")
+    roots = _resolve_scan_roots(directory)
+    if not roots:
+        click.echo("No trace directories found.")
         return
 
-    click.echo(f"Trace statistics for: {root}\n")
+    trace_files = _scan_traces(roots)
+    eval_files = _collect_unique(roots, _find_eval_files)
+    label = ", ".join(str(r) for r in roots)
+
+    if not trace_files and not eval_files:
+        click.echo(f"No trace or eval files found in {label}")
+        return
+
+    click.echo(f"Trace statistics for: {label}\n")
 
     if trace_files:
-        total_size = sum(f.stat().st_size for f in trace_files)
-        with_session = sum(1 for f in trace_files if _has_session_id(f))
+        total_size = sum(info.stat.st_size for info in trace_files.values())
+        with_session = sum(info.has_session for info in trace_files.values())
         without_session = len(trace_files) - with_session
 
         now = datetime.now().timestamp()
-        ages = [(now - f.stat().st_mtime) / 86400 for f in trace_files]
+        ages = [(now - info.stat.st_mtime) / 86400 for info in trace_files.values()]
 
         click.echo(f"  Trace files:     {len(trace_files)}")
         click.echo(f"  Total size:      {format_size(total_size)}")

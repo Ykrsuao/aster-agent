@@ -72,7 +72,24 @@ def test_lazy_names_resolve_to_the_defining_objects():
     assert set_default_strategy is aster.strategies.set_default_strategy
     assert LLMResponse is aster.unifiedllm.LLMResponse
     assert llm_config_chain is aster.llm_config.llm_config_chain
-    for name in aster._LAZY:
+    lazy_names = (
+        "CodeActStrategy",
+        "CodeActV2",
+        "DecideStrategy",
+        "GenerationStrategy",
+        "InspectInputsPrefill",
+        "PredictStrategy",
+        "TextOnlyResponseAction",
+        "TextOnlyResponseContext",
+        "TextOnlyResponseHandler",
+        "get_default_strategy",
+        "retry_text_only_response",
+        "return_text_as_result",
+        "set_default_strategy",
+        "LLMResponse",
+        "llm_config_chain",
+    )
+    for name in lazy_names:
         assert name in aster.__all__
         assert getattr(aster, name) is not None
 
@@ -82,3 +99,15 @@ def test_unknown_attribute_still_raises():
 
     with pytest.raises(AttributeError):
         aster.does_not_exist  # noqa: B018
+
+
+def test_coding_package_uses_pep810_lazy_imports():
+    code = (
+        "import sys, aster_cli.coding\n"
+        "assert 'aster_cli.coding.agent' not in sys.modules\n"
+        "from aster_cli.coding import CodingAgent\n"
+        "assert 'aster_cli.coding.agent' in sys.modules\n"
+        "assert CodingAgent is not None\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

@@ -10,6 +10,8 @@ Use by setting _block_formatter on your agent:
         _block_formatter = PlainBlockFormatter()
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from aster.agentdoc import pformat
@@ -39,7 +41,7 @@ class PlainBlockFormatter(XMLBlockFormatter):  # type: ignore[misc]
     def format_event(
         self,
         event: EventBase,
-        event_format: "FormatConfig | None" = None,
+        event_format: FormatConfig | None = None,
     ) -> str:
         """Serialize event fields not marked repr=False as plain XML elements.
 

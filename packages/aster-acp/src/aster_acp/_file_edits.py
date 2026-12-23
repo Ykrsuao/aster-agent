@@ -123,9 +123,9 @@ def _protected_target(target: Path, roots: Iterable[Path]) -> bool:
                             pending.append((Path(entry.path), True))
                         elif entry.is_dir(follow_symlinks=False):
                             pending.append((Path(entry.path), False))
-            except (FileNotFoundError, NotADirectoryError):
+            except FileNotFoundError, NotADirectoryError:
                 pass
-    except (OSError, ValueError, RuntimeError):
+    except OSError, ValueError, RuntimeError:
         return True
     return False
 
@@ -167,7 +167,7 @@ def _parse_operation(code: str) -> _Operation | None:
         tree = ast.parse(code)
         if any(index >= _MAX_AST_NODES for index, _ in enumerate(ast.walk(tree))):
             return None
-    except (SyntaxError, ValueError, UnicodeError, RecursionError, MemoryError):
+    except SyntaxError, ValueError, UnicodeError, RecursionError, MemoryError:
         return None
     if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Expr):
         return None
@@ -225,6 +225,7 @@ class FileEditExecutor:
     _identity: tuple[int, int] | None
     _parent_identity: tuple[int, int]
     _journal: SessionActions | None = None
+    _allowed: Callable[[], bool] | None = None
 
     async def run_cell(self, code: str, *, execution_count: int = 1) -> ExecutionResult:
         """Run a standalone request with the timeout selected during preparation."""
@@ -236,6 +237,12 @@ class FileEditExecutor:
         self, code: str, *, timeout: float | None, execution_count: int = 1
     ) -> ExecutionResult:
         """Recheck the final source after middleware, then run only the stored operation."""
+        if self._allowed is not None and not self._allowed():
+            return ExecutionResult(
+                error=PermissionError(
+                    "The permission mode changed before the file operation ran. The edit was not applied."
+                )
+            )
         if _parse_operation(code) != self._operation:
             return ExecutionResult(
                 error=PermissionError(
@@ -302,7 +309,7 @@ class FileEditExecutor:
                     and not _needs_approval(opened_path, self._roots)
                     and not _protected_target(opened_path, self._roots)
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 allowed = False
             if not allowed:
                 reason = "The file changed or is outside the approved boundary."
@@ -364,13 +371,17 @@ class FileEditExecutor:
                     try:
                         with open(os.dup(fd), encoding="utf-8") as preview:
                             old_text = preview.read(_MAX_DIFF_INPUT_CHARS + 1)
-                    except (OSError, UnicodeError):
+                    except OSError, UnicodeError:
                         pass
                     if old_text and len(old_text) <= _MAX_EVENT_TEXT_CHARS:
                         start, end = 1, _line_count(old_text)
 
             def before_commit() -> None:
                 nonlocal fd
+                if self._allowed is not None and not self._allowed():
+                    raise PermissionError(
+                        "The permission mode changed before the file edit was committed."
+                    )
                 current = os.fstat(fd)
                 named = path.stat(follow_symlinks=False)
                 parent = path.parent.stat()
@@ -461,6 +472,7 @@ def file_edit_executor(
     workspace: str | Path | None = None,
     extra_roots: Iterable[tuple[str | Path, bool]] = (),
     journal: SessionActions | None = None,
+    allowed: Callable[[], bool] | None = None,
 ) -> FileEditExecutor | None:
     """Prepare one literal read/write/replace; all other Python needs normal approval.
 
@@ -493,7 +505,7 @@ def file_edit_executor(
         return None
     try:
         resolved = requested.resolve()
-    except (OSError, ValueError, RuntimeError):
+    except OSError, ValueError, RuntimeError:
         return None
     if _needs_approval(resolved, roots) or _protected_target(resolved, roots):
         return None
@@ -522,4 +534,5 @@ def file_edit_executor(
         (info.st_dev, info.st_ino) if info is not None else None,
         (parent.st_dev, parent.st_ino),
         journal,
+        allowed,
     )

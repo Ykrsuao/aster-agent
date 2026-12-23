@@ -33,7 +33,7 @@ from aster.llm_types import LLMResponse as LLMResponse
 from aster.llm_types import LLMUsage as LLMUsage
 
 # Sentinel value to distinguish "no return" from "return None"
-_NO_RETURN = object()
+_NO_RETURN = sentinel("_NO_RETURN")
 
 
 # === Execution Signals ===
@@ -248,7 +248,7 @@ def _json_safe(value: Any) -> Any:
         return value
     try:
         to_json(value)
-    except (PydanticSerializationError, TypeError, ValueError):
+    except PydanticSerializationError, TypeError, ValueError:
         from aster.agentdoc import pformat
         from aster.config.truncation_config import FormatConfig
 

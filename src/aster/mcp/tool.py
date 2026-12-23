@@ -13,6 +13,8 @@ import asyncio
 import concurrent.futures
 import copy
 import json
+import keyword
+import math
 import time
 import types
 from collections.abc import Awaitable, Callable, Sequence
@@ -182,8 +184,8 @@ def _json_schema_type_to_python_type(json_type: Any) -> Any:
 
 def _json_schema_to_python_type(schema: dict[str, Any]) -> Any:
     """Resolve supported scalar and composed JSON Schema types."""
-    for keyword in ("anyOf", "oneOf"):
-        branches = schema.get(keyword)
+    for combinator in ("anyOf", "oneOf"):
+        branches = schema.get(combinator)
         if isinstance(branches, list):
             branch_types = [
                 _json_schema_to_python_type(branch)
@@ -205,6 +207,12 @@ def _python_type_allows_none(python_type: Any) -> bool:
 
 def _value_to_ast_node(value: Any) -> ast.expr:
     """Convert a JSON-schema default value into an AST expression node."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return ast.Call(
+            func=ast.Name(id="float", ctx=ast.Load()),
+            args=[ast.Constant(value=str(value))],
+            keywords=[],
+        )
     return ast.parse(repr(value), mode="eval").body
 
 
@@ -256,8 +264,14 @@ def _create_method_from_schema(
     # Process each property
     param_constraints: dict[str, list[str]] = {}  # Store constraints for docstring
     for param_name, param_schema in properties.items():
-        # Skip if not a valid Python identifier or not a dict
-        if not param_name.isidentifier() or not isinstance(param_schema, dict):
+        # Skip invalid/reserved Python identifiers or non-dict schemas
+        if (
+            not isinstance(param_name, str)
+            or not param_name.isidentifier()
+            or param_name in {"self", "__aster_is_default__"}
+            or keyword.iskeyword(param_name)
+            or not isinstance(param_schema, dict)
+        ):
             continue
 
         param_names.append(param_name)
@@ -417,32 +431,14 @@ Args:
                 ops=[ast.NotEq()],
                 comparators=[ast.Constant(value="self")],
             ),
-            # Omit optional params whose value equals their default
-            # (i.e. caller didn't pass them, so they still have the schema default)
+            # Omit optional params whose value and exact type match their default
+            # (so False != 0 and a param named '_defaults' cannot shadow the check)
             ast.UnaryOp(
                 op=ast.Not(),
-                operand=ast.BoolOp(
-                    op=ast.And(),
-                    values=[
-                        # k in _defaults
-                        ast.Compare(
-                            left=ast.Name(id="k", ctx=ast.Load()),
-                            ops=[ast.In()],
-                            comparators=[ast.Name(id="_defaults", ctx=ast.Load())],
-                        ),
-                        # v == _defaults[k]
-                        ast.Compare(
-                            left=ast.Name(id="v", ctx=ast.Load()),
-                            ops=[ast.Eq()],
-                            comparators=[
-                                ast.Subscript(
-                                    value=ast.Name(id="_defaults", ctx=ast.Load()),
-                                    slice=ast.Name(id="k", ctx=ast.Load()),
-                                    ctx=ast.Load(),
-                                )
-                            ],
-                        ),
-                    ],
+                operand=ast.Call(
+                    func=ast.Name(id="__aster_is_default__", ctx=ast.Load()),
+                    args=[ast.Name(id="k", ctx=ast.Load()), ast.Name(id="v", ctx=ast.Load())],
+                    keywords=[],
                 ),
             ),
         ],
@@ -520,11 +516,17 @@ Args:
     module = ast.Module(body=[func_node], type_ignores=[])
     ast.fix_missing_locations(module)
 
+    def _is_default(key: str, value: Any) -> bool:
+        if key not in defaults:
+            return False
+        default = defaults[key]
+        return type(value) is type(default) and value == default
+
     code = compile(module, filename="<dynamic>", mode="exec")
     namespace: dict[str, Any] = {
         mcp_tool_class.__name__: mcp_tool_class,
         "Any": Any,
-        "_defaults": defaults,
+        "__aster_is_default__": _is_default,
         "__builtins__": __builtins__,
     }
     exec(code, namespace)
@@ -625,8 +627,8 @@ def _make_dynamic_class(
         class_name = "DynamicMCPServerTools"
 
     class_doc = f"MCP server '{server_name}'."
-    reserved = {"__doc__", "_tool_method_names"}
-    collisions = reserved.intersection(methods)
+    reserved = set(dir(mcp_tool_class)) | {"__doc__", "_tool_method_names"}
+    collisions = reserved.intersection(methods) | {m for m in methods if keyword.iskeyword(m)}
     if collisions:
         names = ", ".join(sorted(collisions))
         raise ValueError(
@@ -661,7 +663,7 @@ def _load_mcp_config(mcp_file: Path | None = None) -> dict[str, dict]:
         try:
             mcp_data = json.loads(mcp_path.read_text())
             return mcp_data.get("mcpServers", {})
-        except (json.JSONDecodeError, OSError):
+        except json.JSONDecodeError, OSError:
             pass
     return {}
 
@@ -1312,7 +1314,7 @@ class MCPManager:
                 )
             )
         except Exception as e:
-            exceptions = e.exceptions if isinstance(e, ExceptionGroup) else [e]
+            exceptions = _flatten_exceptions(e)
 
             auth_exceptions = [
                 ex
@@ -1367,7 +1369,7 @@ class MCPManager:
                         + (f": {details}" if details else "")
                     ) from retry_error
 
-            if non_auth_exceptions:
+            if tools_result is None and non_auth_exceptions:
                 if len(non_auth_exceptions) == 1:
                     raise non_auth_exceptions[0] from e
                 raise ExceptionGroup(

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """WebPublisher — push rich content to the web terminal side-channel."""
 
+from __future__ import annotations
+
 import logging
 import os
 from typing import TYPE_CHECKING, Any
@@ -149,7 +151,7 @@ class WebPublisher(Skill):
         if self._event_manager is None and hasattr(agent, "event_manager"):
             self._event_manager = agent.event_manager
 
-    def __init__(self, event_manager: "EventManager | None" = None) -> None:
+    def __init__(self, event_manager: EventManager | None = None) -> None:
         super().__init__()
         self._event_manager = event_manager
 

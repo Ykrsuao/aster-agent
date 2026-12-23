@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import contextvars
 import io
+import sys
 import threading
+from importlib.machinery import EXTENSION_SUFFIXES
 from types import SimpleNamespace
 from typing import Any
 
@@ -60,6 +62,14 @@ def dumps_namespace(value: Any, *, modules: Any = (), path_map: Any = None) -> b
         dispatch_table[contextvars.ContextVar] = _reduce_contextvar
 
         def reducer_override(self, value: Any) -> Any:
+            if isinstance(value, type):
+                mod = sys.modules.get(getattr(value, "__module__", ""))
+                location = getattr(mod, "__file__", None)
+                if location and location.endswith(tuple(EXTENSION_SUFFIXES)):
+                    # Native C/Rust extension types cannot be rebuilt by value via
+                    # cloudpickle's skeleton-class path; fall back to import-by-name.
+                    return NotImplemented
+
             from aster.metaclass import AgentMeta
 
             reduced = super().reducer_override(value)

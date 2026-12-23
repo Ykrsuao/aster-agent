@@ -88,7 +88,7 @@ class TraceExplorerClient:
                 if resp.status_code == 404:
                     try:
                         detail = resp.json().get("detail", f"Session not found: {self._session_id}")
-                    except (ValueError, TypeError):
+                    except ValueError, TypeError:
                         detail = resp.text[:200] or f"Session not found: {self._session_id}"
                     raise ValueError(detail)
                 resp.raise_for_status()

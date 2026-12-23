@@ -9,7 +9,7 @@ for filename in sys.argv[1:]:
     try:
         with open(filename, "rb") as f:
             contents = f.read()
-    except (PermissionError, IsADirectoryError):
+    except PermissionError, IsADirectoryError:
         continue
     if not contents:
         continue

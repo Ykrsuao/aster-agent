@@ -184,7 +184,7 @@ def test_pformat_excludes_callable_instance_attribute():
 
 def test_pformat_excludes_spec_hidden_true_annotation():
     """Annotated[T, spec(hidden=True)] must hide the field — not just Annotated[T, hidden]."""
-    from aster.agentdoc import doc, spec
+    from aster.agentdoc import doc
 
     class Agent:
         label: str = "ok"

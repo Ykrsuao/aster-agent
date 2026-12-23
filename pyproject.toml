@@ -11,18 +11,18 @@ readme = "README.md"
 authors = [
     {name = "Aster contributors"}
 ]
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.15,<3.16"
 keywords = ["agents", "llm", "codeact", "event-sourcing", "orchestration", "aster"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
     "pydantic>=2.14.2",
+    "pyyaml>=6.0",
     # context_blocks + unifiedllm now ship as aster.context_blocks /
     # aster.unifiedllm subpackages — pull their formerly-external deps in.
     # Connect snapshots use the native Anthropic extra_body admission rules.
@@ -68,40 +68,20 @@ aster-mxc = { workspace = true }
 [tool.uv]
 # Extra index URLs to search for packages (in addition to PyPI)
 # Ignore packages uploaded less than 7 days ago to mitigate supply-chain attacks
-exclude-newer = "2026-10-21T00:00:00Z"
+exclude-newer = "2026-12-11T00:00:00Z"
 # LiteLLM 使用已验证的稳定版，单独放行它及必需 AWS SDK 的发布时间。
 # OpenInference 的新版会导出不透明的推理状态，mcp 2.x 不再抛出工具级错误，
 # 因此继续保留这两项约束；mcp 1.30 包含 1.x 的安全修复。
 constraint-dependencies = [
     "litellm==1.112.2",
+    # openai 3.x switches to httpx2, incompatible with litellm 1.112.2 / httpx.AsyncClient.
+    "openai<3",
     "openinference-instrumentation==0.1.54",
     "openinference-instrumentation-litellm==0.1.34",
     "mcp>=1.30,<2",
     # ruff 0.16+ changes formatting; upgrade it separately with a reformat.
     "ruff==0.15.20",
 ]
-
-[tool.uv.exclude-newer-package]
-# Pydantic 2.14.3 and its matching core include the 2.14.2 security fixes.
-pydantic = "2026-11-05T23:59:59Z"
-pydantic-core = "2026-11-05T23:59:59Z"
-# virtualenv 21.14.13 fixes activation-script injection (GHSA-cx6f-vjhg-g3cc).
-virtualenv = "2026-10-22T23:59:59Z"
-microsandbox = "2026-11-13T23:59:59Z"
-litellm = "2026-12-05T23:59:59Z"
-boto3 = "2026-11-13T23:59:59Z"
-botocore = "2026-11-13T23:59:59Z"
-# OpenTelemetry 1.45.2 (2026-10-29) fixes CVE-2026-126360 in opentelemetry-api; its
-# packages are released together and pin one another, so every one in the lockfile is admitted.
-opentelemetry-api = "2026-10-29T23:59:59Z"
-opentelemetry-sdk = "2026-10-29T23:59:59Z"
-opentelemetry-semantic-conventions = "2026-10-29T23:59:59Z"
-opentelemetry-proto = "2026-10-29T23:59:59Z"
-opentelemetry-exporter-otlp-proto-common = "2026-10-29T23:59:59Z"
-opentelemetry-exporter-otlp-proto-http = "2026-10-29T23:59:59Z"
-opentelemetry-instrumentation = "2026-10-29T23:59:59Z"
-opentelemetry-exporter-http-transport = "2026-10-29T23:59:59Z"
-opentelemetry-exporter-otlp-common = "2026-10-29T23:59:59Z"
 
 [tool.uv.workspace]
 members = [
@@ -142,13 +122,12 @@ tracing = [
     "opentelemetry-sdk>=1.20.0",
     "openinference-instrumentation>=0.1.42",
     "openinference-semantic-conventions>=0.1.9",
-    "openinference-instrumentation-litellm>=0.1.28",
 ]
 viewer = [
-    "fastapi>=0.100.0",
-    "uvicorn[standard]>=0.20.0",
+    "fastapi>=0.123.4",
+    "uvicorn[standard]>=0.38.0",
     "python-dotenv>=1.0.0",
-    "python-multipart>=0.0.5",
+    "python-multipart>=0.0.20",
 ]
 # trace_explorer is now aster.trace_explorer (internal, no extra deps)
 sandbox = [
@@ -356,7 +335,7 @@ exclude_lines = [
 directory = "htmlcov"
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.15"
 strict = true
 warn_no_return = true
 warn_unreachable = true
@@ -366,7 +345,7 @@ disable_error_code = ["empty-body", "return", "call-arg"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py315"
 force-exclude = true
 extend-exclude = [
     "worktrees",
@@ -400,7 +379,7 @@ ignore = [
 known-first-party = ["aster", "eval_pipeline", "evaluation", "agentdoc"]
 
 [tool.pyright]
-pythonVersion = "3.12"
+pythonVersion = "3.15"
 venvPath = "."
 venv = ".venv"
 # Resolve workspace packages when IDE uses project root (same as pytest pythonpath)

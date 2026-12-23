@@ -93,7 +93,7 @@ def resolve_method_decision_model(
             cache = {}
             try:
                 setattr(agent, _INSTANCE_CACHE_ATTR, cache)
-            except (AttributeError, TypeError):
+            except AttributeError, TypeError:
                 cache = None
         return resolve_decision_alias(spec, cache, method_name, origin=origin)
     if not callable(spec):

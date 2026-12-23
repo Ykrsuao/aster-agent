@@ -126,7 +126,7 @@ def _set_cost_attributes(span: trace_api.Span, result: Any) -> None:
                 span.set_attribute(attr, float(raw))
                 if attr == SpanAttributes.LLM_COST_TOTAL:
                     total_from_header = True
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 pass
         if total_from_header:
             return
@@ -342,6 +342,6 @@ def apply_litellm_patch() -> None:
             if not getattr(finalize, "_aster_keeps_provider_stream", False):
                 setattr(litellm, name, _keep_provider_stream(finalize))
 
-    except (ImportError, AttributeError):
+    except ImportError, AttributeError:
         # If litellm instrumentation is not available, silently skip
         pass

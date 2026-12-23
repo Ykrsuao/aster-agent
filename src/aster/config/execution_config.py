@@ -14,7 +14,7 @@ class ExecutionConfig(BaseModel):
 
     max_nesting_depth: int = 10  # max agent-in-agent recursion depth
 
-    def merge_with(self, other: "ExecutionConfig") -> "ExecutionConfig":
+    def merge_with(self, other: ExecutionConfig) -> ExecutionConfig:
         if not other.model_fields_set:
             raise ValueError(
                 "merge_with() received a config with no model_fields_set. "

@@ -1,11 +1,11 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
-import { fetchExperiments } from '@/api/eval';
-import { useLiveUpdater } from '@/hooks/useLiveUpdater';
-import { useKeyboardNav } from '@/hooks/useKeyboardNav';
-import { KeyboardShortcutsHelp } from '@/components/shared/KeyboardShortcutsHelp';
-import { formatRelativeTime } from '@/utils/time';
-import type { ExperimentSummaryItem } from '@/api/types';
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+import { fetchExperiments } from "@/api/eval";
+import { useLiveUpdater } from "@/hooks/useLiveUpdater";
+import { useKeyboardNav } from "@/hooks/useKeyboardNav";
+import { KeyboardShortcutsHelp } from "@/components/shared/KeyboardShortcutsHelp";
+import { formatRelativeTime } from "@/utils/time";
+import type { ExperimentSummaryItem } from "@/api/types";
 
 const PAGE_SIZE = 50;
 
@@ -13,8 +13,8 @@ export function EvalExperimentList() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const page = parseInt(searchParams.get('page') || '1', 10);
-  const search = searchParams.get('q') || '';
+  const page = parseInt(searchParams.get("page") || "1", 10);
+  const search = searchParams.get("q") || "";
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -36,7 +36,7 @@ export function EvalExperimentList() {
       setExperiments(data.experiments);
       setTotal(data.total);
     } catch (err) {
-      console.error('Failed to load experiments:', err);
+      console.error("Failed to load experiments:", err);
     } finally {
       setLoading(false);
     }
@@ -46,7 +46,10 @@ export function EvalExperimentList() {
     loadExperiments();
   }, [loadExperiments]);
 
-  const hasRunning = useMemo(() => experiments.some((e) => e.status === 'running'), [experiments]);
+  const hasRunning = useMemo(
+    () => experiments.some((e) => e.status === "running"),
+    [experiments],
+  );
 
   useLiveUpdater(hasRunning, loadExperiments);
 
@@ -54,8 +57,8 @@ export function EvalExperimentList() {
     (e: React.FormEvent) => {
       e.preventDefault();
       const params = new URLSearchParams();
-      if (searchInput) params.set('q', searchInput);
-      params.set('page', '1');
+      if (searchInput) params.set("q", searchInput);
+      params.set("page", "1");
       setSearchParams(params, { replace: true });
     },
     [searchInput, setSearchParams],
@@ -64,7 +67,7 @@ export function EvalExperimentList() {
   const handlePageChange = useCallback(
     (newPage: number) => {
       const params = new URLSearchParams(searchParams);
-      params.set('page', String(newPage));
+      params.set("page", String(newPage));
       setSearchParams(params, { replace: true });
     },
     [searchParams, setSearchParams],
@@ -120,32 +123,44 @@ export function EvalExperimentList() {
         {loading && experiments.length === 0 ? (
           <div className="text-center py-12 text-gray-500">Loading...</div>
         ) : experiments.length === 0 ? (
-          <div className="text-center py-12 text-gray-500">No experiments found</div>
+          <div className="text-center py-12 text-gray-500">
+            No experiments found
+          </div>
         ) : (
           experiments.map((exp, idx) => {
             const passRate =
-              exp.test_count > 0 ? ((exp.passed_count / exp.test_count) * 100).toFixed(0) : '0';
+              exp.test_count > 0
+                ? ((exp.passed_count / exp.test_count) * 100).toFixed(0)
+                : "0";
             return (
               <div
                 key={exp.id}
                 data-list-index={idx}
-                onClick={() => navigate(`/eval/experiment/${encodeURIComponent(exp.id)}`)}
+                onClick={() =>
+                  navigate(`/eval/experiment/${encodeURIComponent(exp.id)}`)
+                }
                 className={`bg-gray-900 border rounded-lg p-4 cursor-pointer hover:bg-gray-800/70 transition-colors ${
-                  selectedIndex === idx ? 'border-gray-600 bg-gray-800/80 ring-1 ring-gray-600' : 'border-gray-800'
+                  selectedIndex === idx
+                    ? "border-gray-600 bg-gray-800/80 ring-1 ring-gray-600"
+                    : "border-gray-800"
                 }`}
               >
                 <div className="flex items-center justify-between">
                   <div className="min-w-0">
-                    <div className="font-mono text-sm text-gray-200 truncate">{exp.id}</div>
+                    <div className="font-mono text-sm text-gray-200 truncate">
+                      {exp.id}
+                    </div>
                     <div className="flex items-center gap-3 mt-1 text-xs text-gray-400">
                       <span title={new Date(exp.timestamp).toLocaleString()}>
                         {formatRelativeTime(exp.timestamp)}
                       </span>
-                      {exp.models.length > 0 && <span>{exp.models.join(', ')}</span>}
+                      {exp.models.length > 0 && (
+                        <span>{exp.models.join(", ")}</span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-4 shrink-0 ml-4">
-                    {exp.status === 'running' && (
+                    {exp.status === "running" && (
                       <span className="flex items-center gap-1.5 text-xs text-yellow-400">
                         <span className="relative flex h-2 w-2">
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-400 opacity-75" />
@@ -158,10 +173,10 @@ export function EvalExperimentList() {
                       <div
                         className={`text-lg font-semibold ${
                           parseInt(passRate) === 100
-                            ? 'text-green-400'
+                            ? "text-green-400"
                             : parseInt(passRate) >= 80
-                              ? 'text-yellow-400'
-                              : 'text-red-400'
+                              ? "text-yellow-400"
+                              : "text-red-400"
                         }`}
                       >
                         {passRate}%
@@ -181,7 +196,8 @@ export function EvalExperimentList() {
       {total > PAGE_SIZE && (
         <div className="flex items-center justify-between mt-4 px-1">
           <span className="text-sm text-gray-400">
-            {total} experiment{total !== 1 ? 's' : ''} &middot; Page {page} of {totalPages}
+            {total} experiment{total !== 1 ? "s" : ""} &middot; Page {page} of{" "}
+            {totalPages}
           </span>
           <div className="flex gap-2">
             <button

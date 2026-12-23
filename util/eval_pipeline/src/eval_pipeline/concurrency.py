@@ -29,6 +29,13 @@ class ConcurrencyConfig:
 
     max_concurrent: int = 10
     timeout_seconds: float | None = None
+    max_tasks_per_worker: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent < 1:
+            raise ValueError("max_concurrent must be at least 1")
+        if self.max_tasks_per_worker is not None and self.max_tasks_per_worker < 1:
+            raise ValueError("max_tasks_per_worker must be at least 1")
 
 
 class ConcurrencyEngine:
@@ -126,7 +133,11 @@ class SubprocessEngine:
 
             _first = _json.loads(task_data[pending_ids[0]])
             _one_shot = bool(_first.get("memory_limit_mb"))
-            pool = _WorkerPool(max_workers=config.max_concurrent, one_shot=_one_shot)
+            pool = _WorkerPool(
+                max_workers=min(config.max_concurrent, len(pending_ids)),
+                one_shot=_one_shot,
+                max_tasks_per_worker=config.max_tasks_per_worker,
+            )
             try:
                 pending_results = await pool.map(
                     [(tid, task_data[tid]) for tid in pending_ids],
@@ -165,25 +176,24 @@ def _split_checkpoint(
 class _WorkerPool:
     """Pool of persistent subprocess workers communicating via JSON lines."""
 
-    def __init__(self, max_workers: int = 4, one_shot: bool = False):
-        self._max_workers = max_workers
-        # one_shot=True: workers exit after every task (e.g. --memory-limit).
-        # Never put a completed worker back in the free queue in this mode —
-        # os._exit(0) and waitpid(WNOHANG) have a race on macOS where poll()
-        # returns None for a brief window after the process has actually exited,
-        # causing the dead worker to be reused for the next task.
-        self._one_shot = one_shot
+    def __init__(
+        self, max_workers: int = 4, one_shot: bool = False, max_tasks_per_worker: int | None = None
+    ):
+        # Memory-limited workers exit after one task. Recycle by count even
+        # when poll() has yet to observe that exit.
+        self._task_limit = 1 if one_shot else max_tasks_per_worker
+        self._tasks_completed: dict[Any, int] = {}
         self._workers: list = []
         self._free: asyncio.Queue = asyncio.Queue()
         try:
             for _ in range(max_workers):
-                self._spawn_worker()
+                self._free.put_nowait(self._spawn_worker())
         except Exception:
             # Clean up already-started workers on partial failure
             self.shutdown()
             raise
 
-    def _spawn_worker(self) -> None:
+    def _spawn_worker(self):
         import subprocess
         import sys
 
@@ -194,7 +204,21 @@ class _WorkerPool:
             stderr=None,  # inherit parent's stderr
         )
         self._workers.append(proc)
-        self._free.put_nowait(proc)
+        self._tasks_completed[proc] = 0
+        return proc
+
+    async def _acquire_worker(self):
+        # Recycle on demand so the last task never starts an unused process.
+        while True:
+            worker = await self._free.get()
+            if isinstance(worker, Exception):
+                return worker
+            completed = self._tasks_completed[worker]
+            if completed != self._task_limit and (not completed or worker.poll() is None):
+                return worker
+            replacement = self._replace_dead_worker(worker)
+            if replacement is not None:
+                return replacement
 
     async def map(
         self,
@@ -205,7 +229,7 @@ class _WorkerPool:
         loop = asyncio.get_running_loop()
 
         async def run_one(task_id: str, json_input: str) -> Any:
-            worker = await self._free.get()
+            worker = await self._acquire_worker()
             if isinstance(worker, Exception):
                 # Wake every waiter when no worker can be replaced.
                 self._free.put_nowait(worker)
@@ -214,13 +238,13 @@ class _WorkerPool:
                 try:
                     result = await loop.run_in_executor(None, _send_to_worker, worker, json_input)
                 except Exception as e:
-                    self._replace_dead_worker(worker)
+                    replacement = self._replace_dead_worker(worker)
+                    if replacement is not None:
+                        self._free.put_nowait(replacement)
                     result = e
                 else:
-                    if not self._one_shot and worker.poll() is None:
-                        self._free.put_nowait(worker)
-                    else:
-                        self._replace_dead_worker(worker)
+                    self._tasks_completed[worker] += 1
+                    self._free.put_nowait(worker)
 
             if on_task_complete:
                 try:
@@ -232,7 +256,7 @@ class _WorkerPool:
         tasks = [run_one(tid, data) for tid, data in items]
         return list(await asyncio.gather(*tasks, return_exceptions=True))
 
-    def _replace_dead_worker(self, dead: Any) -> None:
+    def _replace_dead_worker(self, dead: Any):
         """Kill a dead/broken worker and spawn a replacement."""
         try:
             with dead:
@@ -242,16 +266,18 @@ class _WorkerPool:
                     pass
         except OSError:
             pass  # Closing buffered stdin can fail after the worker has exited.
+        self._tasks_completed.pop(dead, None)
         if dead in self._workers:
             self._workers.remove(dead)
         try:
-            self._spawn_worker()
+            return self._spawn_worker()
         except Exception as error:
             import logging
 
             logging.getLogger(__name__).warning("Failed to spawn replacement worker", exc_info=True)
             if not self._workers:
-                self._free.put_nowait(error)
+                return error
+            return None
 
     def shutdown(self) -> None:
         """Close stdin on all workers and wait for them to exit."""
@@ -282,7 +308,7 @@ def _send_to_worker(worker, json_input: str) -> Any:
 
             try:
                 sig_name = _signal.Signals(-exit_code).name
-            except (ValueError, AttributeError):
+            except ValueError, AttributeError:
                 sig_name = str(-exit_code)
             raise RuntimeError(
                 f"Worker killed by {sig_name} (exit code {exit_code}). "

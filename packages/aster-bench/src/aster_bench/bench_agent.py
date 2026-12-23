@@ -137,6 +137,7 @@ class BenchAgent(
     report the blocker rather than claiming completion. Finish with ``TaskResult``.
     """
 
+    _managed_shell_attrs = ("shell",)
     shell: ShellTools
     repo: RepoTools
     methodwriting: MethodWriting

@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import hljs from 'highlight.js/lib/core';
-import json from 'highlight.js/lib/languages/json';
-import python from 'highlight.js/lib/languages/python';
-import markdown from 'highlight.js/lib/languages/markdown';
-import { CopyButton } from './CopyButton';
+import { useEffect, useRef, useState, useCallback } from "react";
+import hljs from "highlight.js/lib/core";
+import json from "highlight.js/lib/languages/json";
+import python from "highlight.js/lib/languages/python";
+import markdown from "highlight.js/lib/languages/markdown";
+import { CopyButton } from "./CopyButton";
 
-hljs.registerLanguage('json', json);
-hljs.registerLanguage('python', python);
-hljs.registerLanguage('markdown', markdown);
+hljs.registerLanguage("json", json);
+hljs.registerLanguage("python", python);
+hljs.registerLanguage("markdown", markdown);
 
 interface CodeBoxProps {
   code: string;
@@ -24,7 +24,10 @@ interface SearchMatch {
 }
 
 function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 function highlightLine(
@@ -36,7 +39,7 @@ function highlightLine(
 ): string {
   if (!searchTerm || lineMatches.length === 0) return escapeHtml(lineText);
 
-  let result = '';
+  let result = "";
   let pos = 0;
 
   for (let i = 0; i < lineMatches.length; i++) {
@@ -46,7 +49,9 @@ function highlightLine(
 
     result += escapeHtml(lineText.substring(pos, m.start));
     const matchText = lineText.substring(m.start, m.end);
-    const cls = isCurrent ? 'bg-yellow-400 text-gray-900' : 'bg-yellow-800 text-gray-100';
+    const cls = isCurrent
+      ? "bg-yellow-400 text-gray-900"
+      : "bg-yellow-800 text-gray-100";
     result += `<mark class="${cls} rounded-sm px-0">${escapeHtml(matchText)}</mark>`;
     pos = m.end;
   }
@@ -57,15 +62,16 @@ function highlightLine(
 
 export function CodeBox({
   code,
-  language = 'json',
+  language = "json",
   showLineNumbers = true,
-  className = '',
-  maxHeight = 'none',
+  className = "",
+  maxHeight = "none",
 }: CodeBoxProps) {
   // Defensive: upstream callers occasionally pass undefined/null/non-string
   // values (e.g. a missing span attribute). Coerce to string so split()
   // and subsequent operations never crash.
-  const safeCode = typeof code === 'string' ? code : code == null ? '' : String(code);
+  const safeCode =
+    typeof code === "string" ? code : code == null ? "" : String(code);
   // If the language isn't registered with highlight.js, skip highlighting
   // rather than warning/throwing. Falls back to escaped plain text.
   const highlightable = hljs.getLanguage(language) !== undefined;
@@ -73,7 +79,7 @@ export function CodeBox({
   const searchBarRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState("");
   const [currentMatch, setCurrentMatch] = useState(0);
 
   useEffect(() => {
@@ -85,16 +91,19 @@ export function CodeBox({
   useEffect(() => {
     if (!searchOpen) return;
     const handler = (e: MouseEvent) => {
-      if (searchBarRef.current && !searchBarRef.current.contains(e.target as Node)) {
-        setSearchTerm('');
+      if (
+        searchBarRef.current &&
+        !searchBarRef.current.contains(e.target as Node)
+      ) {
+        setSearchTerm("");
         setSearchOpen(false);
       }
     };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
   }, [searchOpen]);
 
-  const lines = safeCode.split('\n');
+  const lines = safeCode.split("\n");
 
   // Compute matches
   const allMatches: SearchMatch[][] = [];
@@ -127,19 +136,20 @@ export function CodeBox({
   }, [totalMatches]);
 
   const goPrev = useCallback(() => {
-    if (totalMatches > 0) setCurrentMatch((c) => (c - 1 + totalMatches) % totalMatches);
+    if (totalMatches > 0)
+      setCurrentMatch((c) => (c - 1 + totalMatches) % totalMatches);
   }, [totalMatches]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter') {
+      if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
         if (e.shiftKey) goPrev();
         else goNext();
-      } else if (e.key === 'Escape') {
+      } else if (e.key === "Escape") {
         e.stopPropagation();
-        setSearchTerm('');
+        setSearchTerm("");
         setSearchOpen(false);
       }
     },
@@ -149,8 +159,8 @@ export function CodeBox({
   // Scroll current match into view
   useEffect(() => {
     if (totalMatches > 0 && contentRef.current) {
-      const mark = contentRef.current.querySelector('mark.bg-yellow-400');
-      if (mark) mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const mark = contentRef.current.querySelector("mark.bg-yellow-400");
+      if (mark) mark.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }, [safeCurrentMatch, totalMatches, searchTerm]);
 
@@ -160,7 +170,7 @@ export function CodeBox({
     if (highlightable) {
       try {
         const result = hljs.highlight(safeCode, { language });
-        highlightedLines.current = result.value.split('\n');
+        highlightedLines.current = result.value.split("\n");
       } catch {
         highlightedLines.current = lines.map(escapeHtml);
       }
@@ -170,9 +180,19 @@ export function CodeBox({
     }
   }
 
-  const renderSearchLine = (line: string, i: number, globalIdx: { v: number }) => {
+  const renderSearchLine = (
+    line: string,
+    i: number,
+    globalIdx: { v: number },
+  ) => {
     const lineMatches = allMatches[i] || [];
-    const html = highlightLine(line, searchTerm, lineMatches, safeCurrentMatch, globalIdx.v);
+    const html = highlightLine(
+      line,
+      searchTerm,
+      lineMatches,
+      safeCurrentMatch,
+      globalIdx.v,
+    );
     globalIdx.v += lineMatches.length;
     return html;
   };
@@ -200,9 +220,11 @@ export function CodeBox({
             />
             {searchTerm && (
               <span
-                className={`text-[10px] min-w-[35px] text-center ${totalMatches > 0 ? 'text-green-400' : 'text-red-400'}`}
+                className={`text-[10px] min-w-[35px] text-center ${totalMatches > 0 ? "text-green-400" : "text-red-400"}`}
               >
-                {totalMatches > 0 ? `${safeCurrentMatch + 1}/${totalMatches}` : '0/0'}
+                {totalMatches > 0
+                  ? `${safeCurrentMatch + 1}/${totalMatches}`
+                  : "0/0"}
               </span>
             )}
             <button
@@ -228,7 +250,7 @@ export function CodeBox({
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                setSearchTerm('');
+                setSearchTerm("");
                 setSearchOpen(false);
               }}
               className="text-gray-400 hover:text-gray-200 text-xs px-0.5"
@@ -282,7 +304,7 @@ export function CodeBox({
                   )}
                   <span
                     className="flex-1 whitespace-pre-wrap break-words"
-                    dangerouslySetInnerHTML={{ __html: lineHtml || '&nbsp;' }}
+                    dangerouslySetInnerHTML={{ __html: lineHtml || "&nbsp;" }}
                   />
                 </div>
               );

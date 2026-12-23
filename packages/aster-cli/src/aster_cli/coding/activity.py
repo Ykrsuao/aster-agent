@@ -487,7 +487,7 @@ class ActivityShellTools(Skill):
                     offset = content.index(old_text)
                     start_line = content.count("\n", 0, offset) + 1
                     end_line = start_line + max(1, _line_count(old_text)) - 1
-            except (OSError, UnicodeError, ValueError):
+            except OSError, UnicodeError, ValueError:
                 pass
 
         bounded_old = pformat(old_text, max_string=_MAX_EVENT_TEXT_CHARS, unquote_strings=True)
@@ -535,7 +535,7 @@ class ActivityShellTools(Skill):
                 with resolved.open("r", encoding="utf-8") as stream:
                     old_diff_text = stream.read(_MAX_DIFF_INPUT_CHARS + 1)
                 old_content_complete = len(old_diff_text) <= _MAX_EVENT_TEXT_CHARS
-            except (OSError, UnicodeError):
+            except OSError, UnicodeError:
                 # Observation must not make an otherwise valid overwrite fail.
                 old_content_complete = False
 

@@ -220,7 +220,7 @@ def main() -> int:
             if '"unix_time_s"' in line:
                 try:
                     last_b = max(last_b, json.loads(line)["unix_time_s"] - t0_b)
-                except (json.JSONDecodeError, KeyError):
+                except json.JSONDecodeError, KeyError:
                     pass
                 break
     t_max = last_b

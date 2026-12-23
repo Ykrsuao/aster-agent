@@ -18,6 +18,8 @@ Cache lifecycle for DynamicContext blocks:
     self.context["key"]         → returns cached value from _dynamic_cache
 """
 
+from __future__ import annotations
+
 from collections.abc import ItemsView, Iterator, KeysView
 from dataclasses import dataclass
 from typing import Any
@@ -25,7 +27,7 @@ from typing import Any
 from aster.context_blocks import Context, DynamicContext
 from aster.context_blocks.exceptions import DynamicNotResolvedError, ProtectedBlockError
 
-_SENTINEL = object()
+_SENTINEL = sentinel("_SENTINEL")
 
 
 @dataclass(frozen=True)
@@ -342,7 +344,7 @@ class ContextManager:
         """Return True if a block key is currently suppressed."""
         return key in self.disabled_keys
 
-    def disabled(self) -> "set[str]":
+    def disabled(self) -> set[str]:
         """Return a copy of currently suppressed block keys."""
         return set(self.disabled_keys)
 
@@ -398,7 +400,7 @@ class ContextManager:
         """
         self._dynamic_cache.pop(key, None)
 
-    def apply_override(self, key: str, value: "Any | DynamicContext | None") -> None:
+    def apply_override(self, key: str, value: Any | DynamicContext | None) -> None:
         """Apply a single context block override, routing through the correct API.
 
         Handles both protected and unprotected keys. Used by Agent._apply_context_dict

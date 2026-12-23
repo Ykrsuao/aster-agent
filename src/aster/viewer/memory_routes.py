@@ -21,11 +21,22 @@ from __future__ import annotations
 
 import atexit
 import sqlite3
+import threading
 from collections import OrderedDict
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
+
+if TYPE_CHECKING:
+    from aster_memory.config import EmbeddingConfig, ForgetPolicy, RetrievalConfig
+    from aster_memory.embeddings import get_embedder
+    from aster_memory.forgetting import ForgettingEngine
+    from aster_memory.observability import per_memory_usage, store_kpis
+    from aster_memory.retrieval import RetrievalEngine
+    from aster_memory.schema import Memory
+    from aster_memory.store import MemorySchemaError, MemoryStore
 
 try:
     from aster_memory.config import EmbeddingConfig, ForgetPolicy, RetrievalConfig
@@ -54,15 +65,27 @@ _SEARCH_POOL = 500
 # bounded LRU: each entry holds a sqlite connection + vector index, so growth
 # must evict (and close) the least-recently-used store.
 _MAX_STORES = 8
+_stores_lock = threading.Lock()
 _stores: OrderedDict[str, MemoryStore] = OrderedDict()
+_store_in_use: dict[int, int] = {}
+_evicted_stores: set[int] = set()
+
+
+def _close_if_unused(store: MemoryStore) -> None:
+    sid = id(store)
+    if _store_in_use.get(sid, 0) == 0:
+        _evicted_stores.discard(sid)
+        with suppress(Exception):
+            store.close()
 
 
 def close_stores() -> None:
-    """Drain the store cache, closing every connection. Idempotent."""
-    while _stores:
-        _, store = _stores.popitem(last=False)
-        with suppress(Exception):
-            store.close()
+    """Drain the store cache, closing idle connections immediately and active ones on release."""
+    with _stores_lock:
+        while _stores:
+            _, store = _stores.popitem(last=False)
+            _evicted_stores.add(id(store))
+            _close_if_unused(store)
 
 
 atexit.register(close_stores)
@@ -93,24 +116,75 @@ def _resolve_db(db: str) -> Path:
 
 
 def _get_store(db: str) -> MemoryStore:
+    if not _HAS_MEMORY:
+        raise HTTPException(
+            status_code=503,
+            detail="aster-memory is not installed; install aster[memory] to use Memory viewer",
+        )
     key = str(_resolve_db(db))
-    store = _stores.get(key)
-    if store is None:
-        try:
-            store = MemoryStore(key)
-        except MemorySchemaError as e:
-            raise HTTPException(status_code=422, detail=str(e)) from e
-        except sqlite3.DatabaseError as e:
-            raise HTTPException(status_code=422, detail=f"Not a sqlite database: {db} ({e})") from e
-        _stores[key] = store
-        while len(_stores) > _MAX_STORES:
-            _, evicted = _stores.popitem(last=False)
-            with suppress(Exception):
-                evicted.close()
-    else:
-        _stores.move_to_end(key)
-        store.refresh_if_changed()
-    return store
+    with _stores_lock:
+        store = _stores.get(key)
+        if store is None:
+            try:
+                store = MemoryStore(key)
+            except MemorySchemaError as e:
+                raise HTTPException(status_code=422, detail=str(e)) from e
+            except sqlite3.DatabaseError as e:
+                raise HTTPException(
+                    status_code=422, detail=f"Not a sqlite database: {db} ({e})"
+                ) from e
+            _stores[key] = store
+            while len(_stores) > _MAX_STORES:
+                _, evicted = _stores.popitem(last=False)
+                _evicted_stores.add(id(evicted))
+                _close_if_unused(evicted)
+        else:
+            _stores.move_to_end(key)
+            store.refresh_if_changed()
+        return store
+
+
+@contextmanager
+def _borrow_store(db: str):
+    """Borrow a cached MemoryStore so LRU eviction cannot close it mid-request."""
+    if not _HAS_MEMORY:
+        raise HTTPException(
+            status_code=503,
+            detail="aster-memory is not installed; install aster[memory] to use Memory viewer",
+        )
+    key = str(_resolve_db(db))
+    with _stores_lock:
+        store = _stores.get(key)
+        if store is None:
+            try:
+                store = MemoryStore(key)
+            except MemorySchemaError as e:
+                raise HTTPException(status_code=422, detail=str(e)) from e
+            except sqlite3.DatabaseError as e:
+                raise HTTPException(
+                    status_code=422, detail=f"Not a sqlite database: {db} ({e})"
+                ) from e
+            _stores[key] = store
+            while len(_stores) > _MAX_STORES:
+                _, evicted = _stores.popitem(last=False)
+                _evicted_stores.add(id(evicted))
+                _close_if_unused(evicted)
+        else:
+            _stores.move_to_end(key)
+            store.refresh_if_changed()
+        sid = id(store)
+        _store_in_use[sid] = _store_in_use.get(sid, 0) + 1
+    try:
+        yield store
+    finally:
+        with _stores_lock:
+            remaining = _store_in_use.get(sid, 1) - 1
+            if remaining <= 0:
+                _store_in_use.pop(sid, None)
+                if sid in _evicted_stores:
+                    _close_if_unused(store)
+            else:
+                _store_in_use[sid] = remaining
 
 
 def _validate_owner(owner: str | None) -> str | None:
@@ -194,71 +268,73 @@ def list_records(
     ``owner`` matches that owner's rows plus unowned shared rows (store
     semantics).
     """
-    store = _get_store(db)
     owner = _validate_owner(owner)
     limit = max(1, min(limit, 500))
     page = max(1, page)
 
-    if q:
-        ids = store.keyword_search(q, _SEARCH_POOL, owner=owner)
-        memories = [m for mid in ids if (m := store.get(mid)) is not None]
-    else:
-        memories = store.all_memories(include_archived=include_archived, owner=owner)
-        memories.sort(key=lambda m: m.last_accessed_at, reverse=True)
+    with _borrow_store(db) as store:
+        if q:
+            ids = store.keyword_search(q, _SEARCH_POOL, owner=owner)
+            memories = [m for mid in ids if (m := store.get(mid)) is not None]
+        else:
+            memories = store.all_memories(include_archived=include_archived, owner=owner)
+            memories.sort(key=lambda m: m.last_accessed_at, reverse=True)
 
-    if type is not None:
-        memories = [m for m in memories if m.type.value == type]
-    if status is not None:
-        memories = [m for m in memories if m.status == status]
+        if type is not None:
+            memories = [m for m in memories if m.type.value == type]
+        if status is not None:
+            memories = [m for m in memories if m.status == status]
 
-    total = len(memories)
-    start = (page - 1) * limit
-    return {
-        "records": [_record_row(m) for m in memories[start : start + limit]],
-        "total": total,
-        "page": page,
-        "limit": limit,
-        "has_more": start + limit < total,
-    }
+        total = len(memories)
+        start = (page - 1) * limit
+        return {
+            "records": [_record_row(m) for m in memories[start : start + limit]],
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "has_more": start + limit < total,
+        }
 
 
 @router.get("/record")
 def get_record(db: str, id: str) -> dict:
     """Full detail for one memory: all fields + usage panel + hydrated edges."""
-    store = _get_store(db)
-    m = store.get(id)
-    if m is None:
-        raise HTTPException(status_code=404, detail=f"Memory not found: {id}")
+    with _borrow_store(db) as store:
+        m = store.get(id)
+        if m is None:
+            raise HTTPException(status_code=404, detail=f"Memory not found: {id}")
 
-    edges: list[dict] = []
-    for e in store.neighbors(id):
-        target = store.get(e.target_id)
-        edges.append(
-            {
-                "target_id": e.target_id,
-                "type": e.type.value,
-                "weight": e.weight,
-                "target_type": target.type.value if target else None,
-                "target_preview": (
-                    _head(target.title or target.content, _EDGE_PREVIEW_CHARS) if target else None
-                ),
-            }
-        )
+        edges: list[dict] = []
+        for e in store.neighbors(id):
+            target = store.get(e.target_id)
+            edges.append(
+                {
+                    "target_id": e.target_id,
+                    "type": e.type.value,
+                    "weight": e.weight,
+                    "target_type": target.type.value if target else None,
+                    "target_preview": (
+                        _head(target.title or target.content, _EDGE_PREVIEW_CHARS)
+                        if target
+                        else None
+                    ),
+                }
+            )
 
-    payload = m.model_dump(mode="json")
-    payload["edges"] = edges  # replace raw Edge dumps with hydrated previews
-    payload["importance_label"] = m.importance_label()
-    payload["salience_label"] = m.salience_label()
-    payload["confidence_label"] = m.confidence_label()
-    payload["usage"] = per_memory_usage(m, forgetting=_forgetting(store))
-    return payload
+        payload = m.model_dump(mode="json")
+        payload["edges"] = edges  # replace raw Edge dumps with hydrated previews
+        payload["importance_label"] = m.importance_label()
+        payload["salience_label"] = m.salience_label()
+        payload["confidence_label"] = m.confidence_label()
+        payload["usage"] = per_memory_usage(m, forgetting=_forgetting(store))
+        return payload
 
 
 @router.get("/stats")
 def get_stats(db: str) -> dict:
     """Store-level KPI payload for the dashboard (see observability.store_kpis)."""
-    store = _get_store(db)
-    return store_kpis(store, forgetting=_forgetting(store))
+    with _borrow_store(db) as store:
+        return store_kpis(store, forgetting=_forgetting(store))
 
 
 @router.get("/explain")
@@ -276,12 +352,14 @@ def explain(db: str, q: str, k: int = 10, dim: int = 256, owner: str | None = No
     if dim < 1:
         raise HTTPException(status_code=422, detail="dim must be >= 1")
     owner = _validate_owner(owner)
-    store = _get_store(db)
-    try:
-        engine = RetrievalEngine(store, get_embedder(EmbeddingConfig(dim=dim)), RetrievalConfig())
-        return engine.explain(q, k=k, owner=owner)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=422,
-            detail=f"explain failed — embedding identity or dimension mismatch ({e})",
-        ) from e
+    with _borrow_store(db) as store:
+        try:
+            engine = RetrievalEngine(
+                store, get_embedder(EmbeddingConfig(dim=dim)), RetrievalConfig()
+            )
+            return engine.explain(q, k=k, owner=owner)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=422,
+                detail=f"explain failed — embedding identity or dimension mismatch ({e})",
+            ) from e

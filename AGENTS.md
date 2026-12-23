@@ -126,10 +126,6 @@ Common typing constructs and framework symbols (`asyncio`, `typing`, strategies,
 | `PredictStrategy` | Single-shot LLM call that solves the task in one go (no iteration). Output types are validated against the return type annotation. |
 | **`CodeActStrategy`** (default) | Code execution + iteration in REPL; anything that needs to run code or use tools |
 
-### Reserved Parameters
-
-- **`reasoning`** — Reserved. Declaring it as a generation-method parameter raises `ValueError` at class creation; chain-of-thought is provided via the `reasoning()` builtin available in CodeAct-generated code. Use an alternative like `rationale`.
-
 ### Context Blocks
 
 - **Fixed context blocks for once-computed values.** Use a literal `Context`

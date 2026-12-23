@@ -78,7 +78,7 @@ in a large PR.
 
 ## Platform support
 
-Aster currently supports Linux and native Windows. Host features must provide native implementations; Windows shell commands use PowerShell and process-tree cleanup uses Job Objects. Sandbox execution uses microsandbox, with fine-grained permissions applied inside its Linux guest. macOS is outside the current support scope: existing compatibility code is retained and checked on Python 3.12 and 3.13 in every CI run. Real macOS microVM checks require an explicitly requested `workflow_dispatch` run with `macos_sandbox` and a capable self-hosted runner.
+Aster currently supports Linux and native Windows. Host features must provide native implementations; Windows shell commands use PowerShell and process-tree cleanup uses Job Objects. Sandbox execution uses microsandbox, with fine-grained permissions applied inside its Linux guest. macOS is outside the current support scope: existing compatibility code is retained and checked on Python 3.15 in every CI run. Real macOS microVM checks require an explicitly requested `workflow_dispatch` run with `macos_sandbox` and a capable self-hosted runner.
 
 - Import platform-specific modules inside the implementation that uses them.
 - Keep microsandbox initialization and virtualization requirements confined to sandbox execution; in-process execution must work without its runtime.

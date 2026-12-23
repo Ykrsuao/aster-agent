@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 
 import click
 
@@ -52,7 +53,7 @@ def _viewer_headers(headers: dict[str, str]) -> dict[str, str]:
 
 def inject_resource_attrs(
     body: dict,
-    attrs: dict[str, str | bool | int],
+    attrs: Mapping[str, str | bool | int],
     *,
     overwrite: bool = False,
 ) -> dict:
@@ -127,6 +128,9 @@ def _post_trace_checked(endpoint: str, body: dict, timeout: float = 30) -> None:
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            # Drain small acknowledgements before close to avoid resetting the
+            # viewer connection on Windows when headers arrive ahead of the body.
+            resp.read()
             if resp.status >= 300:
                 raise OtlpRequestError(
                     f"HTTP {resp.status} from {url}",
@@ -243,6 +247,11 @@ def sync_ingest(endpoint: str, timeout: float = 35) -> None:
                     status_code=response.status,
                     retryable=response.status in RETRYABLE_HTTP_STATUS_CODES,
                 )
+            result = json.load(response)
+            if not isinstance(result, dict) or result.get("synced") is not True:
+                raise OtlpRequestError(f"Viewer did not confirm trace sync: {result}")
+    except ValueError as error:
+        raise OtlpRequestError(f"Invalid trace sync response from {url}: {error}") from error
     except urllib.error.HTTPError as error:
         response_body = _http_error_body(error)
         detail = f": {response_body}" if response_body else ""
@@ -271,6 +280,7 @@ def post_annotations(endpoint: str, annotations: list[dict]) -> int:
         )
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
                 if resp.status < 300:
                     imported += 1
         except Exception:
@@ -303,7 +313,16 @@ def post_journal_record(endpoint: str, record: dict, session_id: str) -> bool:
         if not isinstance(payload, list):
             return False
         path = "/v1/journal/blocks"
-        headers = {"Content-Type": "application/json", "X-Session-Id": session_id}
+        headers = {"Content-Type": "application/json"}
+        if session_id.isascii():
+            headers["X-Session-Id"] = session_id
+        else:
+            # The viewer also accepts the session on each JSON block.
+            if not all(isinstance(item, dict) for item in payload):
+                return False
+            if not payload:
+                return True
+            payload = [{**item, "session_id": session_id} for item in payload]
     elif record_type == "call":
         source = record.get("call")
         if not isinstance(source, dict):
@@ -324,6 +343,7 @@ def post_journal_record(endpoint: str, record: dict, session_id: str) -> bool:
     )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
+            response.read()
             return response.status < 300
     except Exception:
         return False
@@ -335,7 +355,12 @@ def session_exists(endpoint: str, session_id: str) -> bool:
     req = urllib.request.Request(url, headers=_viewer_headers({}), method="GET")
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
+            resp.read()
             return resp.status == 200
+    except urllib.error.HTTPError as error:
+        with error:
+            _http_error_body(error)
+        return False
     except Exception:
         return False
 
@@ -348,7 +373,8 @@ def check_endpoint_reachable(endpoint: str) -> bool:
         method="GET",
     )
     try:
-        with urllib.request.urlopen(request, timeout=5):
+        with urllib.request.urlopen(request, timeout=5) as response:
+            response.read()
             return True
     except urllib.error.HTTPError as error:
         response_body = _http_error_body(error)
@@ -357,7 +383,7 @@ def check_endpoint_reachable(endpoint: str) -> bool:
             f"HTTP {error.code} {error.reason} from {request.full_url}{detail}",
             status_code=error.code,
         ) from error
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except urllib.error.URLError, TimeoutError, OSError:
         return False
 
 

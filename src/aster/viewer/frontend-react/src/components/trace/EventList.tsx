@@ -1,9 +1,9 @@
-import { useCallback, useMemo } from 'react';
-import type { TraceEvent, ViewState } from '@/api/types';
-import type { Annotation } from '@/api/annotations';
-import { EventItem } from './EventItem';
+import { useCallback, useMemo } from "react";
+import type { TraceEvent, ViewState } from "@/api/types";
+import type { Annotation } from "@/api/annotations";
+import { EventItem } from "./EventItem";
 
-const COLLAPSED_BY_DEFAULT = ['span.context_snapshot'];
+const COLLAPSED_BY_DEFAULT = ["span.context_snapshot"];
 
 interface EventListProps {
   events: TraceEvent[];
@@ -16,7 +16,7 @@ interface EventListProps {
   sessionId?: string;
   onSelect: (index: number) => void;
   onViewStateChange: (index: number, state: ViewState) => void;
-  onQuickFeedback?: (spanId: string, label: 'positive' | 'negative') => void;
+  onQuickFeedback?: (spanId: string, label: "positive" | "negative") => void;
   onOpenAnnotationForm?: (spanId: string) => void;
 }
 
@@ -40,8 +40,11 @@ export function EventList({
       if (explicit !== undefined) return explicit;
 
       const eventType = events[index]?.type;
-      if (eventType && COLLAPSED_BY_DEFAULT.some((p) => eventType.startsWith(p))) {
-        return 'collapsed';
+      if (
+        eventType &&
+        COLLAPSED_BY_DEFAULT.some((p) => eventType.startsWith(p))
+      ) {
+        return "collapsed";
       }
       return defaultState;
     },
@@ -78,7 +81,11 @@ export function EventList({
   }, [events]);
 
   if (events.length === 0) {
-    return <div className="text-center py-12 text-gray-500">No events to display</div>;
+    return (
+      <div className="text-center py-12 text-gray-500">
+        No events to display
+      </div>
+    );
   }
 
   return (
@@ -93,7 +100,7 @@ export function EventList({
           isSelected={selectedIndex === index}
           searchQuery={searchQuery}
           rawJsonOpen={rawJsonOpenSet?.has(index)}
-          annotations={annotationsBySpan?.get(event.ids?.span_id || '')}
+          annotations={annotationsBySpan?.get(event.ids?.span_id || "")}
           sessionId={sessionId}
           onSelect={onSelect}
           onViewStateChange={onViewStateChange}

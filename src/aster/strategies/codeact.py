@@ -16,10 +16,13 @@ until ready to return a structured result matching the method's return type.
 Reference: "Executable Code Actions Elicit Better LLM Agents" (Wang et al.)
 """
 
+from __future__ import annotations
+
 import ast
 import asyncio
 import inspect
 import json
+import keyword
 import logging
 import types
 import typing
@@ -129,7 +132,7 @@ class TextOnlyResponseContext:
 
     response: LLMResponse
     content: str
-    call: "CurrentCall"
+    call: CurrentCall
     return_type: Any
 
 
@@ -148,17 +151,17 @@ class TextOnlyResponseAction:
     calls: tuple[ToolCall, ...] = ()
 
     @classmethod
-    def return_result(cls, value: Any) -> "TextOnlyResponseAction":
+    def return_result(cls, value: Any) -> TextOnlyResponseAction:
         """Validate *value* using CodeAct's normal return-result path."""
         return cls(kind="return_result", value=value)
 
     @classmethod
-    def retry(cls, *events: EventBase) -> "TextOnlyResponseAction":
+    def retry(cls, *events: EventBase) -> TextOnlyResponseAction:
         """Append model-visible feedback events, then ask the model again."""
         return cls(kind="retry", events=events)
 
     @classmethod
-    def tool_calls(cls, *calls: ToolCall) -> "TextOnlyResponseAction":
+    def tool_calls(cls, *calls: ToolCall) -> TextOnlyResponseAction:
         """Process synthetic tool calls while retaining the original model turn."""
         if not calls:
             raise ValueError("TextOnlyResponseAction.tool_calls() needs at least one call")
@@ -465,9 +468,9 @@ class CodeActStrategy(CompositeStrategy):
 
     def __init__(
         self,
-        config: "CodeActConfig | None" = None,
+        config: CodeActConfig | None = None,
         *,
-        error_formatter: "ErrorFormatter | None" = None,
+        error_formatter: ErrorFormatter | None = None,
         on_text_only: TextOnlyResponseHandler = retry_text_only_response,
     ):
         """Initialize CodeAct strategy.
@@ -509,7 +512,7 @@ class CodeActStrategy(CompositeStrategy):
         """Get the active runtime config, including method-level overrides."""
         return runtime.truncation_config
 
-    def get_block_overrides(self) -> dict[str, "str | DynamicContext | None"]:
+    def get_block_overrides(self) -> dict[str, str | DynamicContext | None]:
         overrides: dict[str, str | DynamicContext | None] = {
             "strategy_prompt": DynamicContext("strategy.strategy_instructions(runtime)"),
             "execution_context": DynamicContext("strategy.execution_context(runtime)"),
@@ -834,7 +837,7 @@ Standard Python builtins and agent instance (`self`) are available."""
 
     @strategy(TemplateStrategy())
     async def _build_task_message(
-        self, runtime: RuntimeServices, original_call: "CurrentCall"
+        self, runtime: RuntimeServices, original_call: CurrentCall
     ) -> str:
         """
         ## Task: {original_call.method_name}
@@ -849,7 +852,7 @@ Standard Python builtins and agent instance (`self`) are available."""
     _SESSION_INTERNAL_KEYS = frozenset({"Out", "__repl_captured_locals__"})
 
     @staticmethod
-    def _sync_session_locals(call: "CurrentCall", session: "CodeActSession") -> None:
+    def _sync_session_locals(call: CurrentCall, session: CodeActSession) -> None:
         """Write back session_locals to caller's dict, filtering session internals."""
         if call.session_locals is None:
             return
@@ -862,7 +865,7 @@ Standard Python builtins and agent instance (`self`) are available."""
         call.session_locals.update(filtered)
 
     def _create_sandbox_executor(
-        self, runtime: RuntimeServices, call: "CurrentCall", builtins: dict[str, Any]
+        self, runtime: RuntimeServices, call: CurrentCall, builtins: dict[str, Any]
     ) -> Any:
         """Build the per-session sandboxed executor (fails closed on unavailable guards)."""
         from aster.runtime.sandbox.executor import SandboxedExecutor
@@ -883,7 +886,7 @@ Standard Python builtins and agent instance (`self`) are available."""
         call._sandbox_executor = executor
         return executor
 
-    async def _close_sandbox(self, session: "CodeActSession") -> None:
+    async def _close_sandbox(self, session: CodeActSession) -> None:
         """Tear down the session's sandbox worker, if any."""
         executor = getattr(session, "sandbox_executor", None)
         if executor is None:
@@ -894,7 +897,7 @@ Standard Python builtins and agent instance (`self`) are available."""
         except Exception as exc:  # noqa: BLE001 - teardown must not mask the result
             logger.debug(f"[CODEACT] sandbox teardown error (ignored): {exc}")
 
-    async def execute(self, runtime: RuntimeServices, call: "CurrentCall") -> Any:
+    async def execute(self, runtime: RuntimeServices, call: CurrentCall) -> Any:
         """Execute CodeAct strategy with two-tool approach.
 
         Uses two tools:
@@ -924,7 +927,7 @@ Standard Python builtins and agent instance (`self`) are available."""
     async def _run_generation(
         self,
         runtime: RuntimeServices,
-        call: "CurrentCall",
+        call: CurrentCall,
         session_holder: dict[str, Any],
     ) -> Any:
         """Body of :meth:`execute`; ``session_holder`` receives the session for teardown."""
@@ -985,7 +988,7 @@ Standard Python builtins and agent instance (`self`) are available."""
         try:
             with _init_hm.timer("time_prefill"):
                 await self._run_prefill(runtime, call, builtins, session)
-        except (ReasoningReplayError, AdmissionQueueFullError, TaskBudgetError):
+        except ReasoningReplayError, AdmissionQueueFullError, TaskBudgetError:
             raise
         except Exception as e:
             logger.warning(f"[CODEACT] Prefill error (continuing): {e}")
@@ -1034,7 +1037,7 @@ Standard Python builtins and agent instance (`self`) are available."""
                         tool_choice=tool_choice,
                         **self._build_sampling_kwargs(),
                     )
-                except (ReasoningReplayError, AdmissionError, TaskBudgetError):
+                except ReasoningReplayError, AdmissionError, TaskBudgetError:
                     # Admission is an application policy decision, not a provider
                     # failure that an immediate strategy retry can repair.
                     turn_state.is_final = True
@@ -1287,25 +1290,42 @@ Standard Python builtins and agent instance (`self`) are available."""
         Returns Python code string if translatable, None otherwise.
         """
         # Determine how to call the function
+        if not tool_name.isidentifier() or keyword.iskeyword(tool_name):
+            return None
+        for k in args:
+            if not isinstance(k, str) or not k.isidentifier() or keyword.iskeyword(k):
+                return None
+
+        from aster.agentdoc._visibility import is_hidden_field, is_hidden_method
+
         call_target = None
         is_async = False
 
-        # Check if it's a method on the agent (accessible via self.)
+        # Check if it's a visible method on the agent (accessible via self.)
         agent = runtime.agent
-        if (
-            not tool_name.startswith("_")
-            and hasattr(agent, tool_name)
-            and callable(getattr(agent, tool_name))
-        ):
-            call_target = f"self.{tool_name}"
-            is_async = inspect.iscoroutinefunction(getattr(agent, tool_name))
+        if not tool_name.startswith("_"):
+            try:
+                static_attr = inspect.getattr_static(agent, tool_name)
+            except AttributeError:
+                static_attr = None
+            if (
+                static_attr is not None
+                and not is_hidden_method(static_attr)
+                and not is_hidden_field(agent, tool_name)
+            ):
+                bound_attr = getattr(agent, tool_name, None)
+                if callable(bound_attr):
+                    call_target = f"self.{tool_name}"
+                    is_async = inspect.iscoroutinefunction(bound_attr)
         # Check if it's a known builtin (module-level function, etc.)
-        elif tool_name in builtins and callable(builtins.get(tool_name)):
+        if call_target is None and tool_name in builtins and callable(builtins.get(tool_name)):
             call_target = tool_name
             is_async = inspect.iscoroutinefunction(builtins[tool_name])
         # Check session locals (previously defined functions)
-        elif tool_name in session.session_locals and callable(
-            session.session_locals.get(tool_name)
+        elif (
+            call_target is None
+            and tool_name in session.session_locals
+            and callable(session.session_locals.get(tool_name))
         ):
             call_target = tool_name
             is_async = inspect.iscoroutinefunction(session.session_locals[tool_name])
@@ -1415,7 +1435,7 @@ Standard Python builtins and agent instance (`self`) are available."""
         runtime: RuntimeServices,
         builtins: dict[str, Any],
         session: CodeActSession,
-        call: "CurrentCall",
+        call: CurrentCall,
         return_type: Any,
         event_id: str,
         preserve_llm_response: bool = False,
@@ -1462,6 +1482,15 @@ Standard Python builtins and agent instance (`self`) are available."""
                     )
                     return _ToolCallsResult()
                 if result is not None:
+                    if not result.completed and index + 1 < len(tool_calls):
+                        self._defer_tool_calls(
+                            tool_calls[index + 1 :],
+                            runtime,
+                            session,
+                            llm_response_id,
+                            "Not executed: previous tool call failed.",
+                            emit_python_output=False,
+                        )
                     return result
                 continue
 
@@ -1470,6 +1499,15 @@ Standard Python builtins and agent instance (`self`) are available."""
                 guard, action, parsed_args, tool_call, runtime, llm_response_id
             )
             if blocked is not None:
+                if index + 1 < len(tool_calls):
+                    self._defer_tool_calls(
+                        tool_calls[index + 1 :],
+                        runtime,
+                        session,
+                        llm_response_id,
+                        "Not executed: previous tool call was blocked.",
+                        emit_python_output=False,
+                    )
                 return blocked
             first_new = len(runtime.event_manager.keys())
             result = await self._process_one_tool_call(
@@ -1484,6 +1522,15 @@ Standard Python builtins and agent instance (`self`) are available."""
                 return result
             self._loop_guard_after(guard, action, parsed_args, tool_call, runtime, first_new)
             if result is not None:
+                if index + 1 < len(tool_calls):
+                    self._defer_tool_calls(
+                        tool_calls[index + 1 :],
+                        runtime,
+                        session,
+                        llm_response_id,
+                        "Not executed: previous tool call failed.",
+                        emit_python_output=False,
+                    )
                 return result
 
         # All tool calls processed without completion or error-break
@@ -1503,12 +1550,14 @@ Standard Python builtins and agent instance (`self`) are available."""
         session: CodeActSession,
         llm_response_id: str | None,
         feedback: str,
+        *,
+        emit_python_output: bool = True,
     ) -> None:
         """Pair every unexecuted native call without changing its provider response."""
         for tool_call in tool_calls:
             try:
                 args = json.loads(tool_call.arguments)
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 args = {}
             runtime.event_manager.add(
                 ToolCallEvent(
@@ -1524,7 +1573,7 @@ Standard Python builtins and agent instance (`self`) are available."""
                     metadata={"not_executed": True},
                 )
             )
-            if tool_call.name == self._python_tool_name():
+            if emit_python_output and tool_call.name == self._python_tool_name():
                 runtime.event_manager.add(
                     PythonOutput(
                         tool_call_id=tool_call.id,
@@ -1710,7 +1759,7 @@ Standard Python builtins and agent instance (`self`) are available."""
         runtime: RuntimeServices,
         builtins: dict[str, Any],
         session: CodeActSession,
-        call: "CurrentCall",
+        call: CurrentCall,
         return_type: Any,
         llm_response_id: str | None,
     ) -> _ToolCallsResult | None:
@@ -1869,7 +1918,7 @@ Standard Python builtins and agent instance (`self`) are available."""
     @staticmethod
     def _handle_block_syntax_error(
         e: BlockSyntaxError,
-        session: "CodeActSession",
+        session: CodeActSession,
         runtime: RuntimeServices,
     ) -> None:
         """Handle a BlockSyntaxError raised during generate().
@@ -1884,9 +1933,10 @@ Standard Python builtins and agent instance (`self`) are available."""
 
         # Remove the bad block so subsequent attempts can proceed
         try:
-            _ctx = getattr(runtime, "context", None)
-            if _ctx is not None:
-                _ctx.remove(e.key)
+            _agent = getattr(runtime, "agent", None)
+            _ctx_mgr = getattr(_agent, "context_manager", None)
+            if _ctx_mgr is not None:
+                _ctx_mgr.pop(e.key, None)
                 logger.debug(f"[CODEACT] Removed bad block '{e.key}' from context")
         except Exception as remove_err:
             logger.debug(f"[CODEACT] Could not remove block '{e.key}': {remove_err}")
@@ -1898,10 +1948,10 @@ Standard Python builtins and agent instance (`self`) are available."""
             f"The {_field} parameter must be a valid Python expression.\n"
             f"  Invalid {_field}: {e.expr[:100]}{'...' if len(e.expr) > 100 else ''}\n"
             f"  Error: {e.original_error}\n\n"
-            f"To fix this, use context.set() with value= for static content:\n"
-            f'  context.set("{e.key}", value="your content here")\n'
+            f"To fix this, use self.context.set() with value= for static content:\n"
+            f'  self.context.set("{e.key}", value="your content here")\n'
             f"Or use a valid Python expression:\n"
-            f'  context.set("{e.key}", expr="self.my_variable")'
+            f'  self.context.set("{e.key}", expr="self.my_variable")'
         )
         runtime.event_manager.add(Error(content=error_msg))
 
@@ -2329,13 +2379,23 @@ Standard Python builtins and agent instance (`self`) are available."""
             # Accept empty args, result=None, or no result key - all valid for -> None methods
             # Note: `-> None` annotation gives `None` (the value), not `type(None)` (NoneType)
             if return_type is None or return_type is type(None):
-                # For None return type, just verify result is None (or missing)
+                # For None return type, reject unexpected keys or any non-None value
+                extra_keys = {k for k in args if k != "result"}
                 result_value = args.get("result", None)
-                if result_value is not None:
-                    error_msg = (
-                        f"Method returns None but got result={result_value!r}. "
-                        f"Call return_result() with no arguments."
-                    )
+                if extra_keys or result_value is not None:
+                    session.record_error()
+                    if extra_keys:
+                        error_msg = (
+                            f"Method returns None but got unexpected arguments {sorted(extra_keys)}. "
+                            f"Call return_result() with no arguments."
+                        )
+                    else:
+                        error_msg = (
+                            f"Method returns None but got result={result_value!r}. "
+                            f"Call return_result() with no arguments."
+                        )
+                    if session.is_exhausted():
+                        raise session.build_failure_error()
                     return (None, error_msg)
                 run_postconditions(runtime.agent, None, call, self.config.postconditions)
                 return (None, None)  # Success - return None
@@ -2566,7 +2626,7 @@ Standard Python builtins and agent instance (`self`) are available."""
                 parsed = ast.literal_eval(value)
                 get_harness_metrics().json_auto_parsed("literal_eval")
                 return parsed
-            except (ValueError, SyntaxError):
+            except ValueError, SyntaxError:
                 pass  # Not valid Python literal, return as-is
 
         return value
@@ -2589,7 +2649,7 @@ Standard Python builtins and agent instance (`self`) are available."""
                 # For non-Pydantic types, try JSON round-trip
                 json.dumps(validated)
                 corrected_result = validated
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return original_args
 
         return {"result": corrected_result}
@@ -3065,7 +3125,7 @@ Standard Python builtins and agent instance (`self`) are available."""
     async def _run_prefill(
         self,
         runtime: RuntimeServices,
-        call: "CurrentCall",
+        call: CurrentCall,
         builtins: dict[str, Any],
         session: CodeActSession,
     ) -> None:
@@ -3319,7 +3379,7 @@ Standard Python builtins and agent instance (`self`) are available."""
     def _format_execution_error(
         self,
         runtime: RuntimeServices,
-        result: "ExecutionResult",
+        result: ExecutionResult,
         code: str,
         *,
         return_type: Any = None,
@@ -3417,11 +3477,11 @@ Standard Python builtins and agent instance (`self`) are available."""
                 context[name] = obj
                 continue
 
-            # Include imported classes/functions
+            # Include imported classes/functions and typing union aliases (non-callable in 3.14+)
             # Check if it was imported (not defined in an MRO module)
             obj_module = getattr(obj, "__module__", None)
             if obj_module and obj_module not in own_module_names:
-                if isinstance(obj, type) or callable(obj):
+                if isinstance(obj, (type, types.UnionType)) or callable(obj):
                     context[name] = obj
                     continue
 
@@ -3480,7 +3540,7 @@ Standard Python builtins and agent instance (`self`) are available."""
         except Exception:
             pass  # Convenience feature — never break execution
 
-    def _build_builtins(self, runtime: RuntimeServices, call: "CurrentCall") -> dict[str, Any]:
+    def _build_builtins(self, runtime: RuntimeServices, call: CurrentCall) -> dict[str, Any]:
         """Build execution builtins including module context.
 
         This creates an execution environment that behaves as if the LLM's code

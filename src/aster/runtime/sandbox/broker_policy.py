@@ -24,6 +24,7 @@ refused at ``runtime`` exactly as ``self.runtime`` is.
 
 from __future__ import annotations
 
+import annotationlib
 import inspect
 from typing import Any
 
@@ -123,8 +124,10 @@ def check_call(target: Any, path: list[str], args: tuple[Any, ...], kwargs: dict
     if any(_registers_expression(value) for value in (*args, *kwargs.values())):
         raise _refuse(path, reason)
     try:
-        bound = inspect.signature(target).bind(*args, **kwargs)
-    except (TypeError, ValueError):
+        bound = inspect.signature(target, annotation_format=annotationlib.Format.FORWARDREF).bind(
+            *args, **kwargs
+        )
+    except TypeError, ValueError:
         return  # The call itself reports the bad arguments.
     if bound.arguments.get("expr") is not None:
         raise _refuse(path, reason)

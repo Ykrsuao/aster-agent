@@ -10,6 +10,8 @@ EventManager is a unified event pipeline:
 Design: phase-2-strategy-middleware.md
 """
 
+from __future__ import annotations
+
 import asyncio
 import itertools
 import logging
@@ -313,7 +315,7 @@ class EventManager:
         """Swap the persistence backend; handlers and middleware are preserved."""
         self._backend = backend
 
-    def set_event_query(self, query: "EventQuery | None") -> None:
+    def set_event_query(self, query: EventQuery | None) -> None:
         """Set runtime event query for filtering context events.
 
         This overrides the agent-level and decorator-level event queries
@@ -334,7 +336,7 @@ class EventManager:
         """
         self._event_query = query
 
-    def get_event_query(self) -> "EventQuery | None":
+    def get_event_query(self) -> EventQuery | None:
         """Get current runtime event query.
 
         Returns:
@@ -374,7 +376,10 @@ class EventManager:
     def intercept(
         self,
         kind: str,
-        fn: "AgentCallMiddleware | LLMCallMiddleware | DecisionCallMiddleware | ExecutePythonMiddleware",
+        fn: AgentCallMiddleware
+        | LLMCallMiddleware
+        | DecisionCallMiddleware
+        | ExecutePythonMiddleware,
     ) -> Callable[[], None]:
         """Register middleware that wraps a lifecycle operation.
 
@@ -439,9 +444,9 @@ class EventManager:
     async def run_middleware(
         self,
         kind: str,
-        ctx: "AgentCallContext | LLMCallContext | DecisionCallContext | ExecutePythonContext",
-        core: "AgentCallNext | LLMCallNext | DecisionCallNext | ExecutePythonNext",
-    ) -> "AgentCallContext | LLMCallContext | DecisionCallContext | ExecutePythonContext":
+        ctx: AgentCallContext | LLMCallContext | DecisionCallContext | ExecutePythonContext,
+        core: AgentCallNext | LLMCallNext | DecisionCallNext | ExecutePythonNext,
+    ) -> AgentCallContext | LLMCallContext | DecisionCallContext | ExecutePythonContext:
         """Execute middleware chain for *kind*, finishing with *core*.
 
         When no middleware is registered, calls *core* directly (zero overhead).

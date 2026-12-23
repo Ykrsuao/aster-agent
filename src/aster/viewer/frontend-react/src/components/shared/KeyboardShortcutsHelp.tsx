@@ -17,7 +17,10 @@ const sections = [
   {
     title: "Expand / Collapse",
     shortcuts: [
-      { keys: ["Click view buttons"], action: "Set collapsed, concise, or expanded" },
+      {
+        keys: ["Click view buttons"],
+        action: "Set collapsed, concise, or expanded",
+      },
       { keys: ["→", "Enter", "l"], action: "Expand event" },
       { keys: ["←", "h"], action: "Collapse event" },
       { keys: ["r"], action: "Toggle raw JSON" },

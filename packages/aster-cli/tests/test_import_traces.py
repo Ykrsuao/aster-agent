@@ -62,6 +62,9 @@ def _patch_viewer_preflight(
 class _Response:
     status = 200
 
+    def read(self):
+        return b'{"synced":true}'
+
     def __enter__(self):
         return self
 
@@ -198,6 +201,15 @@ def test_remote_import_requests_use_configured_viewer_auth(
     )
 
 
+@pytest.mark.parametrize("body", [b'{"synced":false}', b"{}", b"invalid"])
+def test_sync_requires_success_acknowledgement(monkeypatch, body):
+    response = _Response()
+    monkeypatch.setattr(response, "read", lambda: body)
+    monkeypatch.setattr(_otlp_helpers.urllib.request, "urlopen", lambda *a, **kw: response)
+    with pytest.raises(_otlp_helpers.OtlpRequestError, match="sync"):
+        _otlp_helpers.sync_ingest("http://viewer:5001")
+
+
 def test_resource_attribute_injection_skips_malformed_entries():
     body = {
         "resourceSpans": [
@@ -319,7 +331,7 @@ def test_import_batches_179_records_and_syncs_before_annotations(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    annotation_record = {"annotations": [{"session_id": "session", "label": "good"}]}
+    annotation_record = {"annotations": [{"session_id": "original", "label": "good"}]}
     trace_file = tmp_path / "session.jsonl"
     _write_trace(trace_file, 179, annotation_record)
     _patch_viewer_preflight(monkeypatch, stored_span_count=179)
@@ -336,6 +348,7 @@ def test_import_batches_179_records_and_syncs_before_annotations(
         events.append("sync")
 
     def post_annotations(_endpoint, annotations):
+        assert annotations == [{"session_id": "session", "label": "good"}]
         events.append("annotations")
         return len(annotations)
 

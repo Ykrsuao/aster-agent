@@ -5,7 +5,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
-from types import MappingProxyType
 from typing import Annotated, Any
 
 from pydantic import BeforeValidator, PlainSerializer, SkipValidation
@@ -16,6 +15,8 @@ class _FrozenObject(Mapping):
     """Deeply immutable, not hashable; immutability need not hash provider blobs."""
 
     _values: Mapping
+    # Intentionally unhashable even though _values is a hashable frozendict (Python 3.15).
+    __hash__ = None  # type: ignore[assignment]
 
     def __init__(self, values):
         """Freeze a JSON object after validating its key types."""
@@ -26,7 +27,7 @@ class _FrozenObject(Mapping):
                     f"Native extension object keys must be strings, got {type(key).__name__}"
                 )
             frozen[key] = freeze(value)
-        object.__setattr__(self, "_values", MappingProxyType(frozen))
+        object.__setattr__(self, "_values", frozendict(frozen))  # pyright: ignore[reportCallIssue]
 
     def __getitem__(self, key):
         return self._values[key]

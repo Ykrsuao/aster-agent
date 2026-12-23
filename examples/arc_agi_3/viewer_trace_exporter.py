@@ -79,7 +79,7 @@ class ViewerMessageExporter(SpanExporter):
                         cur = int(e.get("step", 0))
                     else:
                         break
-        except (OSError, json.JSONDecodeError, ValueError):
+        except OSError, json.JSONDecodeError, ValueError:
             pass
         return cur
 

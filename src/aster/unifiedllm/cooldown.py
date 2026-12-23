@@ -97,7 +97,7 @@ def retry_after_delay(error: Exception) -> float | None:
     if _DELTA_SECONDS.fullmatch(value):
         try:
             delay = float(value)
-        except (OverflowError, ValueError):
+        except OverflowError, ValueError:
             return None
     else:
         if not _HTTP_DATE.fullmatch(value):
@@ -109,7 +109,7 @@ def retry_after_delay(error: Exception) -> float | None:
             if date.tzinfo is None:
                 date = date.replace(tzinfo=UTC)
             delay = date.timestamp() - time.time()
-        except (OverflowError, OSError, TypeError, ValueError):
+        except OverflowError, OSError, TypeError, ValueError:
             return None
 
     return delay if delay > 0 and math.isfinite(delay) else None

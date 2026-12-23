@@ -19,7 +19,7 @@ class TokenBudgetConfig(BaseModel):
     preserve_recent: int = 10
     target_chars: int = 1000
 
-    def merge_with(self, other: "TokenBudgetConfig") -> "TokenBudgetConfig":
+    def merge_with(self, other: TokenBudgetConfig) -> TokenBudgetConfig:
         if not other.model_fields_set:
             raise ValueError(
                 "merge_with() received a config with no model_fields_set. "
@@ -41,7 +41,7 @@ class MethodSummarizerConfig(BaseModel):
     exclude_root: bool = True
     target_chars: int = 1000
 
-    def merge_with(self, other: "MethodSummarizerConfig") -> "MethodSummarizerConfig":
+    def merge_with(self, other: MethodSummarizerConfig) -> MethodSummarizerConfig:
         if not other.model_fields_set:
             raise ValueError(
                 "merge_with() received a config with no model_fields_set. "

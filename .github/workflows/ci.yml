@@ -47,7 +47,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Sync
         run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       - name: Ruff lint
@@ -65,7 +65,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Sync
         run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
       # tests/tools/test_shell_tools_modern.py skipif-drops 145 tests when `rg`
@@ -101,7 +101,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       # Rust transport tests launch the real ACP backend with this environment.
       - name: Sync terminal and ACP dependencies
         run: uv sync --locked --extra tui --extra mcp --extra tracing --extra viewer
@@ -142,7 +142,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -201,7 +201,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.13"
+          python-version: "3.15"
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -279,7 +279,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.13"
+          python-version: "3.15"
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Install sandbox runtimes
@@ -315,45 +315,20 @@ jobs:
           name: windows-sandbox
           path: artifacts/
 
-  python-313-error-compat:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.13"
-      - name: Sync
-        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
-      # Traceback source markers differ between supported CPython releases.
-      # Keep the formatter, delivery strategies, and DTO boundary compatible
-      # without duplicating the entire Python 3.12 suite.
-      - name: Python 3.13 error-context compatibility
-        run: |
-          uv run pytest -q \
-            tests/test_error_formatting.py \
-            tests/test_error_line_numbers.py \
-            tests/edge_cases/test_builtin_shadowing.py \
-            tests/runtime/sandbox/test_error_serialization.py \
-            tests/strategies/test_codeact_pure_python_coverage.py \
-            tests/strategies/test_strategies_coverage.py \
-            tests/test_event_backend_roundtrip.py
-
   macos-native:
     name: macOS native Python ${{ matrix.python-version }}
     # Exercise retained macOS compatibility on every run.
-    runs-on: macos-15
+    # Run after macos-sandbox so only one macos-latest runner is requested at a time.
+    needs: [macos-sandbox]
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       # Cap concurrent macOS ARM64 jobs to avoid GitHub hosted-runner queue timeouts.
       max-parallel: 1
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.15"]
     permissions:
       contents: read
     env:
@@ -399,9 +374,9 @@ jobs:
     name: macOS MXC sandbox
     # MXC Seatbelt uses macOS's native OS sandbox (no nested virtualization needed),
     # so it runs on standard GitHub-hosted macOS runners on every CI run.
-    # Run after build-mxc so at most two macos-15 runners are requested at once.
+    # Run after build-mxc (and before macos-native) so only one macos-latest runner is requested at a time.
     needs: [build-mxc]
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -416,7 +391,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.13"
+          python-version: "3.15"
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -473,7 +448,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.13"
+          python-version: "3.15"
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Sync
@@ -517,7 +492,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       # Release publication consumes these exact files after candidate acceptance.
       - name: Build all packages
         run: |
@@ -541,7 +516,7 @@ jobs:
           - label: linux-x86_64
             os: ubuntu-latest
           - label: macos-arm64
-            os: macos-15
+            os: macos-latest
           - label: windows-x64
             os: windows-latest
     runs-on: ${{ matrix.os }}
@@ -556,7 +531,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Install Rust
         if: runner.os != 'Linux'
         uses: dtolnay/rust-toolchain@stable
@@ -576,7 +551,7 @@ jobs:
             bash -euo pipefail -c '
               git config --global --add safe.directory /io
               curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-              export PATH="$HOME/.cargo/bin:/opt/python/cp312-cp312/bin:$PATH"
+              export PATH="$HOME/.cargo/bin:/opt/python/cp315-cp315/bin:$PATH"
               dnf install -y openssl-devel pkgconf-pkg-config >/dev/null
               python3 -m pip install --no-cache-dir "maturin>=1.7,<2.0"
               python3 scripts/build_mxc_dist.py --out-dir dist-mxc --sdist --compatibility manylinux_2_28 --auditwheel repair
@@ -594,7 +569,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv venv "$RUNNER_TEMP/mxc-smoke" --python 3.12
+          uv venv "$RUNNER_TEMP/mxc-smoke" --python 3.15
           VIRTUAL_ENV="$RUNNER_TEMP/mxc-smoke" uv pip install dist-mxc/*.whl
           if [ -x "$RUNNER_TEMP/mxc-smoke/Scripts/python.exe" ]; then
             PY="$RUNNER_TEMP/mxc-smoke/Scripts/python.exe"
@@ -736,6 +711,14 @@ jobs:
           # reachable from the checked-out PR merge commit instead.
           ./gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="HEAD" .
 
+  tui-msrv:
+    name: Windows terminal on Rust 1.89
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - run: cargo check --locked --manifest-path packages/aster-tui/Cargo.toml
+
   # Verify installed wheels on native Windows, without a platform override or VM.
   windows-core-smoke:
     runs-on: windows-latest
@@ -756,7 +739,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Build wheels
         run: |
           rm -rf dist
@@ -950,7 +933,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Sync evidence checker dependencies
         run: uv sync --locked
       - uses: actions/download-artifact@v4
@@ -994,7 +977,7 @@ jobs:
 
   release-candidate:
     if: github.event_name == 'workflow_dispatch' && inputs.release_candidate
-    needs: [lint, test, linux-terminal, sandbox, macos-sandbox, windows-mxc-sandbox, python-313-error-compat, build, build-mxc, frontend-build, rust-dependency-audit, secret-scan, windows-core-smoke, release-upgrade]
+    needs: [lint, test, linux-terminal, sandbox, macos-sandbox, windows-mxc-sandbox, build, build-mxc, frontend-build, rust-dependency-audit, secret-scan, windows-core-smoke, release-upgrade]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1012,7 +995,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - uses: actions/download-artifact@v4
         with:
           name: dist
@@ -1034,7 +1017,7 @@ jobs:
         env:
           RELEASE_DIR: ${{ runner.temp }}/release-candidate
         run: |
-          uv venv "$RUNNER_TEMP/release-python" --python 3.12
+          uv venv "$RUNNER_TEMP/release-python" --python 3.15
           VIRTUAL_ENV="$RUNNER_TEMP/release-python" uv pip install "$RELEASE_DIR"/dist/*-py3-none-any.whl "$RELEASE_DIR"/dist/aster_mxc-*-manylinux*_x86_64.whl
           CANDIDATE_PYTHON="$RUNNER_TEMP/release-python/bin/python"
           cd "$RUNNER_TEMP"

@@ -21,7 +21,8 @@ function formatSize(bytes: number): string {
 function formatTimestamp(ts: string): string {
   try {
     const epoch = parseFloat(ts);
-    const date = !isNaN(epoch) && epoch > 1e9 ? new Date(epoch * 1000) : new Date(ts);
+    const date =
+      !isNaN(epoch) && epoch > 1e9 ? new Date(epoch * 1000) : new Date(ts);
     return date.toLocaleString();
   } catch {
     return ts;
@@ -83,13 +84,16 @@ export function TraceList() {
 
   const setSearch = useCallback(
     (val: string) => {
-      setSearchParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.set("page", "1");
-        if (val) next.set("q", val);
-        else next.delete("q");
-        return next;
-      }, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("page", "1");
+          if (val) next.set("q", val);
+          else next.delete("q");
+          return next;
+        },
+        { replace: true },
+      );
       setSelectedIndex(null);
     },
     [setSearchParams],
@@ -194,7 +198,10 @@ export function TraceList() {
       label: "Batch",
       className: "w-40 truncate",
       render: (t) => (
-        <span className="text-gray-400 font-mono text-xs" title={t.batch_id || ""}>
+        <span
+          className="text-gray-400 font-mono text-xs"
+          title={t.batch_id || ""}
+        >
           {t.batch_id || "\u2014"}
         </span>
       ),
@@ -213,18 +220,21 @@ export function TraceList() {
 
   const handleSort = useCallback(
     (key: string | null, dir: SortDir) => {
-      setSearchParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.set("page", "1");
-        if (key) {
-          next.set("sort", key);
-          next.set("dir", dir);
-        } else {
-          next.delete("sort");
-          next.delete("dir");
-        }
-        return next;
-      }, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("page", "1");
+          if (key) {
+            next.set("sort", key);
+            next.set("dir", dir);
+          } else {
+            next.delete("sort");
+            next.delete("dir");
+          }
+          return next;
+        },
+        { replace: true },
+      );
       setSelectedIndex(null);
     },
     [setSearchParams],

@@ -204,7 +204,7 @@ class CodingSlashCommandRegistry:
         for skill_name in loaded:
             try:
                 skill = skills[skill_name]
-            except (AttributeError, KeyError):
+            except AttributeError, KeyError:
                 continue
             if isinstance(skill, Skill):
                 result[skill_name] = skill

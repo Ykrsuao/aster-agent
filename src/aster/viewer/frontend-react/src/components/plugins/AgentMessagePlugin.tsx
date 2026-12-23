@@ -1,14 +1,22 @@
-import type { PluginProps } from './registry';
-import { CodeBox } from '@/components/shared/CodeBox';
+import type { PluginProps } from "./registry";
+import { CodeBox } from "@/components/shared/CodeBox";
 
-export function AgentMessagePlugin({ event, viewState, rawJsonOpen, viewControls }: PluginProps) {
+export function AgentMessagePlugin({
+  event,
+  viewState,
+  rawJsonOpen,
+  viewControls,
+}: PluginProps) {
   const attrs = event.attributes || {};
-  const message = event.body || (attrs.message as string) || '';
+  const message = event.body || (attrs.message as string) || "";
   const methodName = attrs.method_name as string | undefined;
-  const timestamp = event.timestamp ? new Date(event.timestamp).toLocaleTimeString() : '';
+  const timestamp = event.timestamp
+    ? new Date(event.timestamp).toLocaleTimeString()
+    : "";
 
-  if (viewState === 'collapsed') {
-    const preview = message.length > 80 ? message.substring(0, 80) + '...' : message;
+  if (viewState === "collapsed") {
+    const preview =
+      message.length > 80 ? message.substring(0, 80) + "..." : message;
     return (
       <div className="flex items-center justify-between text-sm">
         <div className="flex-1 min-w-0 text-gray-300 truncate">
@@ -16,7 +24,9 @@ export function AgentMessagePlugin({ event, viewState, rawJsonOpen, viewControls
             Agent
           </span>
           {preview}
-          {methodName && <span className="text-gray-500 ml-2">({methodName})</span>}
+          {methodName && (
+            <span className="text-gray-500 ml-2">({methodName})</span>
+          )}
         </div>
         <div className="flex items-center gap-3 flex-shrink-0 ml-4">
           <span className="text-[11px] opacity-60">{event.type}</span>
@@ -27,7 +37,7 @@ export function AgentMessagePlugin({ event, viewState, rawJsonOpen, viewControls
   }
 
   const headerLine = (
-    <div className="flex items-center gap-3 text-xs text-gray-400 mb-2">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400 mb-2">
       <span className="px-1.5 py-0.5 rounded bg-amber-900 text-amber-200 text-xs font-semibold">
         Agent Message
       </span>
@@ -46,11 +56,11 @@ export function AgentMessagePlugin({ event, viewState, rawJsonOpen, viewControls
           code={message}
           language="markdown"
           showLineNumbers={false}
-          maxHeight={viewState === 'expanded' ? 'none' : '300px'}
+          maxHeight={viewState === "expanded" ? "none" : "300px"}
         />
       </div>
 
-      {viewState === 'expanded' && (
+      {viewState === "expanded" && (
         <>
           {methodName && (
             <div className="p-3 bg-gray-900 rounded border-l-4 border-blue-500 mb-2">

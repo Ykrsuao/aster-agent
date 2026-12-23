@@ -86,7 +86,7 @@ def installation_context():
         commit = direct.get("vcs_info", {}).get("commit_id", "")
         if re.fullmatch(r"[0-9a-f]{40,64}", commit):
             revision = commit
-    except (metadata.PackageNotFoundError, ValueError, TypeError, AttributeError):
+    except metadata.PackageNotFoundError, ValueError, TypeError, AttributeError:
         pass
     if revision is None and re.fullmatch(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?", _version.__version__):
         revision = "v" + _version.__version__

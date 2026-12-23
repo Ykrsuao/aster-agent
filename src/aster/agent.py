@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Agent base class."""
 
+from __future__ import annotations
+
 import logging
 from typing import TYPE_CHECKING, Annotated, Any, cast
 from uuid import uuid4
@@ -99,20 +101,20 @@ class Agent(metaclass=AgentMeta):
     __nosnapshot__ = True
 
     # Framework attributes — hidden from LLM, excluded from snapshots
-    runtime: Annotated["ActorRuntime", hidden, nosnapshot]
-    _storage: Annotated["StorageManager", hidden, nosnapshot]
-    event_manager: Annotated["EventManager", hidden, nosnapshot]
-    context_manager: Annotated["ContextManager", hidden, nosnapshot]
-    event_query: Annotated["EventQuery | None", hidden, nosnapshot]
-    render_config: Annotated["RenderConfig", hidden, nosnapshot]
+    runtime: Annotated[ActorRuntime, hidden, nosnapshot]
+    _storage: Annotated[StorageManager, hidden, nosnapshot]
+    event_manager: Annotated[EventManager, hidden, nosnapshot]
+    context_manager: Annotated[ContextManager, hidden, nosnapshot]
+    event_query: Annotated[EventQuery | None, hidden, nosnapshot]
+    render_config: Annotated[RenderConfig, hidden, nosnapshot]
     _agent_id: Annotated[str, hidden, nosnapshot]
     # Cache affinity follows saved conversations; trace identity follows live instances.
     _prompt_cache_id: Annotated[str, hidden]
-    _llm: Annotated["UnifiedLLM | None", hidden, nosnapshot]
-    _decision_model: Annotated["UnifiedDecisionModel | None", hidden, nosnapshot]
-    _truncation: Annotated["TruncationConfig", hidden, nosnapshot]
-    context: Annotated["ContextApi", hidden, nosnapshot]
-    events: Annotated["EventsApi", hidden, nosnapshot]
+    _llm: Annotated[UnifiedLLM | None, hidden, nosnapshot]
+    _decision_model: Annotated[UnifiedDecisionModel | None, hidden, nosnapshot]
+    _truncation: Annotated[TruncationConfig, hidden, nosnapshot]
+    context: Annotated[ContextApi, hidden, nosnapshot]
+    events: Annotated[EventsApi, hidden, nosnapshot]
 
     # Class-level framework attrs — hidden from LLM (gl-78).
     # _abc_impl is injected by CPython's ABCMeta; the rest are set in
@@ -120,35 +122,35 @@ class Agent(metaclass=AgentMeta):
     # them via MRO so _iter_agent_attrs skips them.
     _abc_impl: Annotated[Any, hidden]
     _enable_tracing: Annotated[bool, hidden]
-    _execution_config: Annotated["ExecutionConfig", hidden]
-    _agent_llm: Annotated["UnifiedLLM | _InheritSentinel", hidden]
+    _execution_config: Annotated[ExecutionConfig, hidden]
+    _agent_llm: Annotated[UnifiedLLM | _InheritSentinel, hidden]
     _agent_decision_model: Annotated[
-        "UnifiedDecisionModel | str | None | _InheritSentinel", hidden
+        UnifiedDecisionModel | str | None | _InheritSentinel, hidden
     ] = INHERIT
     # Per-instance cache of clients resolved from @strategy(llm="alias") strings.
     # Populated lazily by aster.method_llm._resolve_alias, hidden so snapshots
     # and the LLM never see client objects through it.
-    _strategy_llm_alias_cache: Annotated["dict[str, UnifiedLLM]", hidden, nosnapshot]
+    _strategy_llm_alias_cache: Annotated[dict[str, UnifiedLLM], hidden, nosnapshot]
     _strategy_decision_model_alias_cache: Annotated[
-        "dict[str, UnifiedDecisionModel]", hidden, nosnapshot
+        dict[str, UnifiedDecisionModel], hidden, nosnapshot
     ]
     # Per-class cache of clients resolved from agent-level decision_model aliases.
-    _agent_decision_alias_cache: Annotated["dict[str, UnifiedDecisionModel]", hidden, nosnapshot]
-    _agent_truncation: Annotated["TruncationConfig", hidden]
-    _agent_context_blocks: Annotated["dict[str, str | DynamicContext | None]", hidden]
-    _agent_event_query: Annotated["EventQuery | None", hidden]
+    _agent_decision_alias_cache: Annotated[dict[str, UnifiedDecisionModel], hidden, nosnapshot]
+    _agent_truncation: Annotated[TruncationConfig, hidden]
+    _agent_context_blocks: Annotated[dict[str, str | DynamicContext | None], hidden]
+    _agent_event_query: Annotated[EventQuery | None, hidden]
 
     # Enable tracing for Agent classes (convention for metaclass)
     _enable_tracing = True  # type: ignore[assignment]
 
     def __init_subclass__(
         cls,
-        llm: "UnifiedLLM | _InheritSentinel" = INHERIT,
-        decision_model: "UnifiedDecisionModel | str | None | _InheritSentinel" = INHERIT,
-        truncation: "TruncationConfig | None" = None,
-        execution: "ExecutionConfig | None" = None,
-        context: "dict[str, str | DynamicContext | None] | None" = None,
-        event_query: "EventQuery | None" = None,
+        llm: UnifiedLLM | _InheritSentinel = INHERIT,
+        decision_model: UnifiedDecisionModel | str | None | _InheritSentinel = INHERIT,
+        truncation: TruncationConfig | None = None,
+        execution: ExecutionConfig | None = None,
+        context: dict[str, str | DynamicContext | None] | None = None,
+        event_query: EventQuery | None = None,
         **kwargs: Any,
     ):
         """Configure agent class with metaclass.
@@ -189,14 +191,14 @@ class Agent(metaclass=AgentMeta):
 
     def __init__(
         self,
-        llm: "UnifiedLLM | _InheritSentinel" = INHERIT,
+        llm: UnifiedLLM | _InheritSentinel = INHERIT,
         *,
-        decision_model: "UnifiedDecisionModel | str | None | _InheritSentinel" = INHERIT,
-        truncation: "TruncationConfig | None" = None,
-        render_config: "RenderConfig | None" = None,
-        context: "dict[str, str | DynamicContext | None] | None" = None,
-        event_query: "EventQuery | None" = None,
-        storage: "StorageManager | None" = None,
+        decision_model: UnifiedDecisionModel | str | None | _InheritSentinel = INHERIT,
+        truncation: TruncationConfig | None = None,
+        render_config: RenderConfig | None = None,
+        context: dict[str, str | DynamicContext | None] | None = None,
+        event_query: EventQuery | None = None,
+        storage: StorageManager | None = None,
     ):
         """Initialize agent with its own runtime.
 
@@ -299,6 +301,9 @@ class Agent(metaclass=AgentMeta):
         # Create runtime (manages execution, caching, signals)
         self.runtime = ActorRuntime(self)
 
+    # Subclasses with explicit shutdown ordering own these shell attributes.
+    _managed_shell_attrs: tuple[str, ...] = ()
+
     @no_trace
     @hidden
     async def aclose(self) -> None:
@@ -307,11 +312,30 @@ class Agent(metaclass=AgentMeta):
         The agent does not own its LLM client or storage; callers close those
         after this method returns. Components register with event_manager.on_close.
         """
-        await self.event_manager.aclose()
+        from aster.tools.shell_tools import ShellTools
+
+        try:
+            await self.event_manager.aclose()
+        finally:
+            # Close any ShellTools attached directly on the agent so persistent
+            # subprocesses/pipes don't leak across loop shutdown (notably on Windows).
+            attributes = vars(self).copy()
+            seen = {
+                id(attributes[name]) for name in self._managed_shell_attrs if name in attributes
+            }
+            for value in attributes.values():
+                if isinstance(value, ShellTools) and id(value) not in seen:
+                    seen.add(id(value))
+                    try:
+                        await value.close()
+                    except Exception:
+                        logger.debug(
+                            "Failed to close ShellTools during Agent.aclose()", exc_info=True
+                        )
 
     @no_trace
     @hidden
-    def _apply_context_dict(self, blocks: "dict[str, str | DynamicContext | None]") -> None:
+    def _apply_context_dict(self, blocks: dict[str, str | DynamicContext | None]) -> None:
         """Apply a dict of context block overrides.
 
         Used by __init__ to apply class-level and instance-level context.
@@ -330,8 +354,8 @@ class Agent(metaclass=AgentMeta):
     @no_trace
     @hidden
     def _resolve_llm(
-        self, instance_llm: "UnifiedLLM | None", *, allow_missing: bool = False
-    ) -> "UnifiedLLM | None":
+        self, instance_llm: UnifiedLLM | None, *, allow_missing: bool = False
+    ) -> UnifiedLLM | None:
         """Resolve which LLM to use via cascading resolution.
 
         Resolution order:
@@ -386,8 +410,8 @@ class Agent(metaclass=AgentMeta):
     @hidden
     def _resolve_decision_model(
         self,
-        instance_model: "UnifiedDecisionModel | str | None | _InheritSentinel",
-    ) -> "UnifiedDecisionModel | None":
+        instance_model: UnifiedDecisionModel | str | None | _InheritSentinel,
+    ) -> UnifiedDecisionModel | None:
         """Resolve the optional decision model from instance, class, or parent.
 
         An explicit ``None`` disables inheritance so callers can deliberately
@@ -425,9 +449,7 @@ class Agent(metaclass=AgentMeta):
 
     @no_trace
     @hidden
-    def _resolve_truncation(
-        self, instance_truncation: "TruncationConfig | None"
-    ) -> "TruncationConfig":
+    def _resolve_truncation(self, instance_truncation: TruncationConfig | None) -> TruncationConfig:
         """Resolve truncation config with merge semantics.
 
         Resolution order (earlier merged with later, later takes precedence):
@@ -460,9 +482,7 @@ class Agent(metaclass=AgentMeta):
 
     @no_trace
     @hidden
-    def _resolve_event_query(
-        self, instance_event_query: "EventQuery | None"
-    ) -> "EventQuery | None":
+    def _resolve_event_query(self, instance_event_query: EventQuery | None) -> EventQuery | None:
         """Resolve event query with override semantics.
 
         Resolution order (later overrides earlier):
@@ -495,13 +515,13 @@ class Agent(metaclass=AgentMeta):
 
     @property
     @hidden
-    def context_stats(self) -> "ContextWindowStats | None":
+    def context_stats(self) -> ContextWindowStats | None:
         """Most recent context window utilization stats, or None before first generation."""
         return self.runtime._last_context_stats
 
     @property
     @hidden
-    def llm(self) -> "UnifiedLLM":
+    def llm(self) -> UnifiedLLM:
         """The agent's resolved LLM client.
 
         Public accessor for the LLM resolved at construction time (see
@@ -520,7 +540,7 @@ class Agent(metaclass=AgentMeta):
 
     @no_trace
     @hidden
-    def set_llm(self, llm: "UnifiedLLM") -> None:
+    def set_llm(self, llm: UnifiedLLM) -> None:
         """Replace the agent's LLM client.
 
         Used by hosts that switch models at runtime (e.g. the TUI
@@ -532,7 +552,7 @@ class Agent(metaclass=AgentMeta):
 
     @property
     @hidden
-    def decision_model(self) -> "UnifiedDecisionModel | None":
+    def decision_model(self) -> UnifiedDecisionModel | None:
         """Return the decision model configured for this agent, if any."""
         return self._decision_model
 
@@ -607,7 +627,7 @@ Inspect in REPL: print(doc(self.events))
     # -------------------------------------------------------------------------
 
     @classmethod
-    def __type_info__(cls) -> "TypeInfo":
+    def __type_info__(cls) -> TypeInfo:
         """Return TypeInfo for this Agent class, filtering framework internals.
 
         This method implements the agentdoc protocol for custom type introspection.
@@ -734,7 +754,7 @@ Inspect in REPL: print(doc(self.events))
             # computed value appears in doc(instance). Skip on any exception.
             try:
                 value = getattr(self, name)
-            except (AttributeError, TypeError):
+            except AttributeError, TypeError:
                 continue
             except Exception:
                 logger.debug(

@@ -24,7 +24,6 @@ interface EventItemProps {
 
 const VIEW_STATES: ViewState[] = ["collapsed", "concise", "expanded"];
 
-
 export function EventItem({
   event,
   index,
@@ -69,7 +68,7 @@ export function EventItem({
 
   const hasAnnotations = annotations && annotations.length > 0;
   const viewControls = (
-    <div className="inline-flex items-center gap-1">
+    <div className="inline-flex items-center gap-1 shrink-0">
       <div className="inline-flex rounded border border-gray-700 overflow-hidden">
         {VIEW_STATES.map((state) => (
           <button
@@ -109,11 +108,14 @@ export function EventItem({
         hasAnnotations ? "border-l-2 border-l-blue-600/40" : ""
       } ${isSelected ? "bg-gray-800/80 ring-1 ring-gray-600" : "hover:bg-gray-800/30"}`}
     >
-      <div className="py-2 pr-3" style={{ paddingLeft: `${depth * 16 + 12}px` }}>
+      <div
+        className="py-2 pr-3"
+        style={{ paddingLeft: `${depth * 16 + 12}px` }}
+      >
         <div className="flex items-start gap-2 min-w-0">
           <div className="flex-1 min-w-0">
             {viewState === "collapsed" ? (
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                 <div className="flex-1 min-w-0">
                   <Plugin
                     event={event}

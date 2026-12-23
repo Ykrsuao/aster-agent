@@ -107,7 +107,7 @@ class TestProcessSampleEvalSpan:
                 "openinference_instrumentation_aster.flush_traces",
                 lambda: None,
             )
-        except (ImportError, AttributeError):
+        except ImportError, AttributeError:
             pass  # Tracing not installed, that's fine
 
         config = PipelineConfig(trace_dir=trace_dir, pass_threshold=0.5)

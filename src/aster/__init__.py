@@ -8,7 +8,6 @@ serialized execution, and complete transparency.
 """
 
 import logging as _logging
-import typing as _typing
 
 from aster._version import __version__
 
@@ -83,58 +82,32 @@ from aster.strategy_validation import (  # noqa: E402
 )
 from aster.token_counter import char_approximate_token_counter  # noqa: E402
 
-# Names loaded on first use. The strategies import CodeAct and the LLM
+# Names loaded on first use (PEP 810). The strategies import CodeAct and the LLM
 # client types; llm_config_chain touches the llm_config / paths machinery.
 # LiteLLM itself loads only for provider operations. ``import aster`` stays cheap, and
 # ``from aster import CodeActStrategy`` still works.
 # NOTE: ReflexionStrategy is experimental; it resolves to the
 # warning-emitting factory in aster.experimental (below).
-if _typing.TYPE_CHECKING:  # the same names, for type checkers and IDEs
-    from aster.llm_config import llm_config_chain
-    from aster.llm_types import LLMResponse
-    from aster.strategies import (
-        CodeActStrategy,
-        CodeActV2,
-        DecideStrategy,
-        GenerationStrategy,
-        InspectInputsPrefill,
-        PredictStrategy,
-        TextOnlyResponseAction,
-        TextOnlyResponseContext,
-        TextOnlyResponseHandler,
-        get_default_strategy,
-        retry_text_only_response,
-        return_text_as_result,
-        set_default_strategy,
-    )
-
-_LAZY = {
-    "CodeActStrategy": "aster.strategies",
-    "CodeActV2": "aster.strategies",
-    "DecideStrategy": "aster.strategies",
-    "GenerationStrategy": "aster.strategies",
-    "InspectInputsPrefill": "aster.strategies",
-    "PredictStrategy": "aster.strategies",
-    "TextOnlyResponseAction": "aster.strategies",
-    "TextOnlyResponseContext": "aster.strategies",
-    "TextOnlyResponseHandler": "aster.strategies",
-    "get_default_strategy": "aster.strategies",
-    "retry_text_only_response": "aster.strategies",
-    "return_text_as_result": "aster.strategies",
-    "set_default_strategy": "aster.strategies",
-    "LLMResponse": "aster.llm_types",  # the class aster.unifiedllm re-exports
-    "llm_config_chain": "aster.llm_config",
-}
+lazy from aster.llm_config import llm_config_chain  # noqa: E402
+lazy from aster.llm_types import LLMResponse  # noqa: E402
+lazy from aster.strategies import (  # noqa: E402
+    CodeActStrategy,
+    CodeActV2,
+    DecideStrategy,
+    GenerationStrategy,
+    InspectInputsPrefill,
+    PredictStrategy,
+    TextOnlyResponseAction,
+    TextOnlyResponseContext,
+    TextOnlyResponseHandler,
+    get_default_strategy,
+    retry_text_only_response,
+    return_text_as_result,
+    set_default_strategy,
+)
 
 
-def __getattr__(name):
-    module_name = _LAZY.get(name)
-    if module_name is not None:
-        import importlib
-
-        value = getattr(importlib.import_module(module_name), name)
-        globals()[name] = value
-        return value
+def __getattr__(name: str):
     # Experimental strategies: route through the warning factories so that
     # `from aster import ReflexionStrategy; ReflexionStrategy()`
     # emits the same FutureWarning as importing from aster.experimental.
@@ -147,7 +120,7 @@ def __getattr__(name):
 
 __all__ = [
     "__version__",
-    "llm_config_chain",  # Lazy (see _LAZY)
+    "llm_config_chain",  # Lazy (PEP 810)
     # Types
     "ContextWindowStats",  # Re-exported from context_blocks
     "Context",  # Re-exported from context_blocks

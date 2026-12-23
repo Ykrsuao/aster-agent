@@ -1,14 +1,22 @@
-import type { PluginProps } from './registry';
-import { CodeBox } from '@/components/shared/CodeBox';
+import type { PluginProps } from "./registry";
+import { CodeBox } from "@/components/shared/CodeBox";
 
-export function AgentReasoningPlugin({ event, viewState, rawJsonOpen, viewControls }: PluginProps) {
+export function AgentReasoningPlugin({
+  event,
+  viewState,
+  rawJsonOpen,
+  viewControls,
+}: PluginProps) {
   const attrs = event.attributes || {};
-  const reasoning = event.body || (attrs.reasoning as string) || '';
+  const reasoning = event.body || (attrs.reasoning as string) || "";
   const methodName = attrs.method_name as string | undefined;
-  const timestamp = event.timestamp ? new Date(event.timestamp).toLocaleTimeString() : '';
+  const timestamp = event.timestamp
+    ? new Date(event.timestamp).toLocaleTimeString()
+    : "";
 
-  if (viewState === 'collapsed') {
-    const preview = reasoning.length > 100 ? reasoning.substring(0, 100) + '...' : reasoning;
+  if (viewState === "collapsed") {
+    const preview =
+      reasoning.length > 100 ? reasoning.substring(0, 100) + "..." : reasoning;
     return (
       <div className="flex items-center justify-between text-sm">
         <div className="flex-1 min-w-0 text-gray-400 truncate italic">
@@ -26,7 +34,7 @@ export function AgentReasoningPlugin({ event, viewState, rawJsonOpen, viewContro
   }
 
   const headerLine = (
-    <div className="flex items-center gap-3 text-xs text-gray-400 mb-2">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400 mb-2">
       <span className="px-1.5 py-0.5 rounded bg-yellow-900 text-yellow-200 text-xs font-semibold">
         Agent Reasoning
       </span>
@@ -46,7 +54,7 @@ export function AgentReasoningPlugin({ event, viewState, rawJsonOpen, viewContro
         </pre>
       </div>
 
-      {viewState === 'expanded' && (
+      {viewState === "expanded" && (
         <>
           {methodName && (
             <div className="text-xs text-gray-500 px-3 py-2">

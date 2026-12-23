@@ -161,7 +161,7 @@ def _validate_cell(arguments, phase):
         code = json.loads(arguments)["code"]
         actual = ast.dump(ast.parse(code), include_attributes=False)
         expected = ast.dump(ast.parse(CODES[phase]), include_attributes=False)
-    except (ValueError, TypeError, KeyError, SyntaxError, IndexError):
+    except ValueError, TypeError, KeyError, SyntaxError, IndexError:
         raise AssertionError("invalid Python cell arguments") from None
     matches = actual == expected
     assert matches, "model cell deviated from the required safe arithmetic step"
@@ -434,7 +434,7 @@ def _without_live_suffix(case, body, phase):
         else:
             items.pop()
         return items
-    except (KeyError, IndexError, TypeError, AttributeError):
+    except KeyError, IndexError, TypeError, AttributeError:
         raise AssertionError("malformed wire history/live suffix") from None
 
 
@@ -481,7 +481,7 @@ class _WirePrefixObserver:
                     }
                 )
                 del body
-            except (ValueError, TypeError, KeyError, httpx.RequestNotRead):
+            except ValueError, TypeError, KeyError, httpx.RequestNotRead:
                 raise AssertionError("unreadable model POST") from None
             has_history = key in current
             assert has_history, "model POST is missing history"

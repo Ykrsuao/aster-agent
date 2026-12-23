@@ -223,7 +223,7 @@ def prompt(
             pre_run=start_menu if open_menu and not hide_input else None,
         )
         return effective(value)
-    except (EOFError, KeyboardInterrupt):
+    except EOFError, KeyboardInterrupt:
         raise click.Abort() from None
 
 
@@ -521,7 +521,7 @@ def choose_media_inputs(current=(), *, available=("image", "audio", "video", "pd
     )
     try:
         return app.run()
-    except (EOFError, KeyboardInterrupt):
+    except EOFError, KeyboardInterrupt:
         raise click.Abort() from None
 
 
@@ -659,7 +659,7 @@ def labelled_choice(message, options, *, default):
             value = chooser.prompt()
             if value is not None:
                 return value
-    except (EOFError, KeyboardInterrupt):
+    except EOFError, KeyboardInterrupt:
         raise click.Abort() from None
 
 

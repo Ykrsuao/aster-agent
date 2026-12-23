@@ -542,7 +542,7 @@ def main() -> int:
             continue
         try:
             signal.signal(signum, _sig_teardown)
-        except (ValueError, OSError):
+        except ValueError, OSError:
             pass
 
     # Wait for the harness to finish. The launcher's game_states tail producer picks

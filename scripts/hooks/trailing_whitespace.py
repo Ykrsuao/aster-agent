@@ -24,7 +24,7 @@ def _fix_file(filename: str, chars: bytes | None) -> bool:
     try:
         with open(filename, "rb") as f:
             lines = f.readlines()
-    except (PermissionError, IsADirectoryError):
+    except PermissionError, IsADirectoryError:
         return False
     newlines = [_process_line(line, chars) for line in lines]
     if newlines != lines:

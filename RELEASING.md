@@ -10,7 +10,7 @@ from PyPI without compiling Rust.
 
 ## Build and check locally
 
-Start in the repository root with Python 3.12–3.13, uv, Rust 1.88+, and the native
+Start in the repository root with Python 3.15, uv, Rust 1.89+, and the native
 compiler toolchain. Source installation uses the local workspace packages.
 
 ```powershell
@@ -58,8 +58,8 @@ The extracted `install.ps1` validates the bundle and installs the isolated
 Run a trusted bundle with
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`; this
 sets policy only for that process, avoiding a permanent policy change.
-It requires uv and defaults to Python 3.12 on the first install. Updates reuse
-the installed tool's supported Python 3.12 or 3.13 and preserve installed sandbox
+It requires uv and defaults to Python 3.15 on the first install. Updates reuse
+the installed tool's supported Python 3.15 and preserve installed sandbox
 dependencies using the new release's dependency requirements. `-Python`
 overrides the interpreter selection. Python and third-party packages can be
 downloaded from the configured index/cache; they are not inside the ZIP.

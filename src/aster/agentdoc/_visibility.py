@@ -16,6 +16,7 @@ Blocked modules are still stripped by the runtime after filtering.
 
 from __future__ import annotations
 
+import annotationlib
 import functools
 import inspect
 import sys
@@ -26,6 +27,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Annotated, Any, cast
+
+from aster._forward_refs import _ForwardRefNS, _UnresolvedRef
 
 
 class _TypeHintCache:
@@ -207,12 +210,12 @@ def is_hidden_field(cls: Any, name: str) -> bool:
             return False
 
     for klass in cls.__mro__:
-        if name not in inspect.get_annotations(klass):
+        if name not in annotationlib.get_annotations(klass, format=annotationlib.Format.FORWARDREF):
             continue
         # get_type_hints resolves string annotations and forward refs
         try:
             resolved = _resolve_type_hints(klass)
-        except (NameError, AttributeError, TypeError):
+        except NameError, AttributeError, TypeError:
             resolved = None
 
         hint = (
@@ -242,16 +245,17 @@ def _resolve_single_annotation(klass: type, name: str) -> Any:
     annotations as strings and ``get_type_hints(klass)`` fails because OTHER
     annotations in the MRO reference types not available in the current module.
     """
-    raw = inspect.get_annotations(klass).get(name)
+    raw = annotationlib.get_annotations(klass, format=annotationlib.Format.FORWARDREF).get(name)
     if raw is None or not isinstance(raw, str):
         return raw
 
     mod = sys.modules.get(klass.__module__)
-    ns = vars(mod) if mod else {}
+    ns = _ForwardRefNS(vars(mod) if mod else {})
     try:
-        return eval(raw, ns)  # noqa: S307
-    except (NameError, AttributeError, TypeError, SyntaxError, ValueError):
+        value = eval(raw, ns)  # noqa: S307
+    except NameError, AttributeError, TypeError, SyntaxError, ValueError:
         return None
+    return None if isinstance(value, _UnresolvedRef) else value
 
 
 def is_hidden_module_variable(module: types.ModuleType, name: str) -> bool:
@@ -260,14 +264,14 @@ def is_hidden_module_variable(module: types.ModuleType, name: str) -> bool:
     Uses the module's annotations (via inspect.get_annotations) and resolves
     string annotations (e.g. from ``from __future__ import annotations``) via the module's namespace.
     """
-    ann = inspect.get_annotations(module).get(name)
+    ann = annotationlib.get_annotations(module, format=annotationlib.Format.FORWARDREF).get(name)
     if ann is None:
         return False
     if isinstance(ann, str):
-        ns = vars(module).copy()
+        ns = _ForwardRefNS(vars(module))
         try:
             ann = eval(ann, ns)  # noqa: S307
-        except (NameError, AttributeError, TypeError, SyntaxError, ValueError):
+        except NameError, AttributeError, TypeError, SyntaxError, ValueError:
             return False
     origin = typing.get_origin(ann)
     if origin is not Annotated:

@@ -65,7 +65,7 @@ def _validate_parent(response):
     try:
         code = json.loads(tool.arguments)["code"]
         valid = ast.dump(ast.parse(code)) == ast.dump(ast.parse("return_result(3)"))
-    except (ValueError, TypeError, KeyError, SyntaxError):
+    except ValueError, TypeError, KeyError, SyntaxError:
         valid = False
     assert valid, "unsafe parent cell rejected before execution"
 

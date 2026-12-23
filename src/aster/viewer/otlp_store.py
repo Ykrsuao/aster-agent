@@ -211,7 +211,7 @@ def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
         for col in old_eval_cols:
             try:
                 val = row[col]
-            except (IndexError, KeyError):
+            except IndexError, KeyError:
                 continue
             if val is None:
                 continue
@@ -219,7 +219,7 @@ def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
             if col in json_parse_cols and isinstance(val, str):
                 try:
                     val = json.loads(val)
-                except (json.JSONDecodeError, TypeError):
+                except json.JSONDecodeError, TypeError:
                     pass
             meta[key] = val
 
@@ -228,7 +228,7 @@ def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
             raw = row["eval_passed"]
             if raw is not None:
                 eval_passed = int(raw)
-        except (IndexError, KeyError):
+        except IndexError, KeyError:
             pass
 
         eval_metadata = json.dumps(meta, separators=(",", ":")) if meta else None
@@ -292,6 +292,63 @@ def _check_writable(path: Path) -> None:
         ) from e
     finally:
         probe.close()
+
+
+def _ensure_journal_schema(db: sqlite3.Connection) -> None:
+    """Keep call IDs unique within a session, including imported copies."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row["name"]: row["pk"] for row in db.execute("PRAGMA table_info(llm_calls)")}
+        migrate = bool(columns) and not columns.get("session_id")
+        if migrate:
+            db.execute("ALTER TABLE llm_calls RENAME TO llm_calls_previous")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS llm_calls (
+                call_id          TEXT NOT NULL,
+                session_id       TEXT NOT NULL,
+                span_id          TEXT,
+                model            TEXT,
+                ts_start         REAL,
+                ts_end           REAL,
+                input_skeleton   TEXT NOT NULL,
+                output_messages  TEXT NOT NULL,
+                tokens           TEXT,
+                extra            TEXT,
+                PRIMARY KEY (session_id, call_id)
+            )
+        """)
+        if migrate:
+            # Preserve row order and copy only columns present in older databases.
+            names = [
+                row["name"]
+                for row in db.execute("PRAGMA table_info(llm_calls)")
+                if row["name"] in columns
+            ]
+            expressions = names.copy()
+            if "input_hashes" in columns:
+                # v2 stored ordered arrays of references to whole JSON messages.
+                # Inline these in the v3 fields. Missing references stay null.
+                for source, target in (
+                    ("input_hashes", "input_skeleton"),
+                    ("output_hashes", "output_messages"),
+                ):
+                    names.append(target)
+                    expressions.append(f"""(
+                        SELECT json_group_array(json(m.msg))
+                        FROM json_each(llm_calls_previous.{source}) AS h
+                        LEFT JOIN msg_content AS m ON m.hash = h.value
+                    )""")
+            db.execute(
+                f"INSERT INTO llm_calls ({', '.join(names)}) "
+                f"SELECT {', '.join(expressions)} FROM llm_calls_previous ORDER BY rowid"
+            )
+            if "input_hashes" in columns:
+                db.execute("DROP TABLE msg_content")
+            db.execute("DROP TABLE llm_calls_previous")
+        for name in ("span_id", "extra"):
+            if not _has_column(db, "llm_calls", name):
+                db.execute(f"ALTER TABLE llm_calls ADD COLUMN {name} TEXT")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_llm_calls_span ON llm_calls(span_id)")
 
 
 def init_db() -> int:
@@ -386,20 +443,6 @@ def init_db() -> int:
         CREATE INDEX IF NOT EXISTS idx_annotations_session ON annotations(session_id);
         CREATE INDEX IF NOT EXISTS idx_annotations_span ON annotations(session_id, span_id);
 
-        CREATE TABLE IF NOT EXISTS llm_calls (
-            call_id          TEXT PRIMARY KEY,
-            session_id       TEXT NOT NULL,
-            span_id          TEXT,
-            model            TEXT,
-            ts_start         REAL,
-            ts_end           REAL,
-            input_skeleton   TEXT NOT NULL,
-            output_messages  TEXT NOT NULL,
-            tokens           TEXT
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id);
-
         -- Content-addressed message blocks. The journal wire protocol POSTs
         -- block contents separately from call records; the call's
         -- input_skeleton/output_messages reference block hashes, and we
@@ -416,38 +459,7 @@ def init_db() -> int:
     if _has_column(_db, "sessions", "eval_model"):
         _migrate_v1_to_v2(_db)
 
-    # Journal v3 renamed input_hashes/output_hashes → input_skeleton/output_messages
-    # and dropped the msg_content table. Older DBs still have the v2 shape, and
-    # CREATE TABLE IF NOT EXISTS above won't replace them — so INSERTs into
-    # input_skeleton raise OperationalError. Journal data is regenerable trace
-    # display state; drop-recreate when the new column is missing.
-    if not _has_column(_db, "llm_calls", "input_skeleton"):
-        log.info("Migrating llm_calls to v3 schema (skeleton + blocks)")
-        _db.execute("DROP TABLE IF EXISTS llm_calls")
-        _db.execute("DROP TABLE IF EXISTS msg_content")
-        _db.execute("""
-            CREATE TABLE llm_calls (
-                call_id          TEXT PRIMARY KEY,
-                session_id       TEXT NOT NULL,
-                span_id          TEXT,
-                model            TEXT,
-                ts_start         REAL,
-                ts_end           REAL,
-                input_skeleton   TEXT NOT NULL,
-                output_messages  TEXT NOT NULL,
-                tokens           TEXT
-            )
-        """)
-        _db.execute("CREATE INDEX idx_llm_calls_session ON llm_calls(session_id)")
-
-    # Add span_id to llm_calls if missing (added in journal v2)
-    if not _has_column(_db, "llm_calls", "span_id"):
-        _db.execute("ALTER TABLE llm_calls ADD COLUMN span_id TEXT")
-    # Always ensure the span index exists (safe to re-create)
-    _db.execute("CREATE INDEX IF NOT EXISTS idx_llm_calls_span ON llm_calls(span_id)")
-    # Free-form JSON a client attaches to its call record (journal_llm_call(extra=...)).
-    if not _has_column(_db, "llm_calls", "extra"):
-        _db.execute("ALTER TABLE llm_calls ADD COLUMN extra TEXT")
+    _ensure_journal_schema(_db)
 
     # FTS5 index for fast text search across span content
     _db.execute("""
@@ -532,27 +544,22 @@ def _extract_session_and_experiment(body: dict) -> tuple[str, str]:
     """
     experiment = "default"
 
-    # Primary: resource attributes — also collect experiment for the fallback path
+    sessions: set[str] = set()
     for rs in body.get("resourceSpans", []):
-        resource = rs.get("resource", {})
-        attrs = otlp_attrs_to_dict(resource.get("attributes", []))
-        exp = attrs.get("experiment")
-        if exp:
-            experiment = exp
-        session_id = attrs.get("session.id", "")
-        if session_id:
-            return session_id, experiment
-
-    # Fallback: span attributes (SessionSpanProcessor always stamps session.id there)
-    for rs in body.get("resourceSpans", []):
-        for ss in rs.get("scopeSpans", []):
-            for span in ss.get("spans", []):
-                span_attrs = otlp_attrs_to_dict(span.get("attributes", []))
-                session_id = span_attrs.get("session.id", "")
-                if session_id:
-                    return session_id, experiment
-
-    return "", experiment
+        attrs = otlp_attrs_to_dict(rs.get("resource", {}).get("attributes", []))
+        experiment = attrs.get("experiment") or experiment
+        if session_id := attrs.get("session.id"):
+            # Imports intentionally override the session at resource level.
+            sessions.add(session_id)
+            continue
+        for scope in rs.get("scopeSpans", []):
+            for span in scope.get("spans", []):
+                attrs = otlp_attrs_to_dict(span.get("attributes", []))
+                if session_id := attrs.get("session.id"):
+                    sessions.add(session_id)
+    if len(sessions) > 1:
+        raise ValueError("Submit one session per OTLP request")
+    return next(iter(sessions), ""), experiment
 
 
 def _extract_eval_fields(body: dict) -> tuple[int | None, dict[str, Any]]:
@@ -591,7 +598,7 @@ def _extract_eval_fields(body: dict) -> tuple[int | None, dict[str, Any]]:
                             if isinstance(val, str) and short not in ("trace_file", "error"):
                                 try:
                                     val = json.loads(val)
-                                except (json.JSONDecodeError, TypeError):
+                                except json.JSONDecodeError, TypeError:
                                     pass
                             meta[short] = val
 
@@ -675,7 +682,7 @@ def _ingest_one(body: dict, db: sqlite3.Connection) -> dict[str, Any]:
         if existing["eval_metadata"]:
             try:
                 merged_meta = json.loads(existing["eval_metadata"])
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 pass
         merged_meta.update(eval_meta)
 
@@ -697,14 +704,14 @@ def _ingest_one(body: dict, db: sqlite3.Connection) -> dict[str, Any]:
                 new_resource_attrs = otlp_attrs_to_dict(
                     json.loads(resource_json).get("attributes", [])
                 )
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 new_resource_attrs = {}
             if new_resource_attrs:
                 existing_resource_attrs = {}
                 if existing["resource_attrs"]:
                     try:
                         existing_resource_attrs = json.loads(existing["resource_attrs"])
-                    except (json.JSONDecodeError, TypeError):
+                    except json.JSONDecodeError, TypeError:
                         pass
                 existing_resource_attrs.update(new_resource_attrs)
                 updates["resource_attrs"] = json.dumps(
@@ -795,7 +802,7 @@ def _ingest_one(body: dict, db: sqlite3.Connection) -> dict[str, Any]:
                     sv = val.get("stringValue")
                     if sv:
                         content_parts.append(sv)
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 content_parts.append(attrs_json or "")
             fts_rows.append((row[0], row[2], span_name, " ".join(content_parts)))
 
@@ -821,9 +828,8 @@ def ingest(body: dict) -> dict[str, Any]:
     Use ingest_batch_write() from the writer executor thread instead.
     """
     db = _get_db()
-    result = _ingest_one(body, db)
-    db.commit()
-    return result
+    with db:
+        return _ingest_one(body, db)
 
 
 def _log_oversized_payload(body: dict, raw_bytes: int) -> None:
@@ -860,22 +866,8 @@ def ingest_batch_write_bytes(payloads: list[bytes]) -> list[dict[str, Any]]:
     import time as _time
 
     t0 = _time.monotonic()
-    db = _get_write_db()
-    results: list[dict[str, Any]] = []
     total_bytes = sum(len(r) for r in payloads)
-    for raw in payloads:
-        try:
-            body = json.loads(raw)
-            # Log oversized payloads with the biggest span names/attributes.
-            # We deliberately do NOT dump the raw payload to disk: it contains
-            # full trace contents and previously landed in a fixed, world-readable
-            # /tmp path. _log_oversized_payload() provides the diagnostics needed.
-            if len(raw) > 1 * 1024 * 1024:  # 1 MB
-                _log_oversized_payload(body, len(raw))
-            results.append(_ingest_one(body, db))
-        except Exception:
-            log.exception("[ingest_batch_write_bytes] Failed to process one payload, skipping")
-    db.commit()
+    results = _write_payloads(payloads)
     elapsed_ms = (_time.monotonic() - t0) * 1000
     if elapsed_ms > 500 or total_bytes > 50 * 1024 * 1024:
         sessions = {r.get("session_id", "?") for r in results}
@@ -903,14 +895,31 @@ def ingest_batch_write(bodies: list[dict]) -> list[dict[str, Any]]:
     Per-payload exceptions are caught and logged so one malformed payload
     cannot prevent the rest of the batch from being committed.
     """
+    return _write_payloads(bodies)
+
+
+def _write_payloads(payloads: list[bytes] | list[dict]) -> list[dict[str, Any]]:
     db = _get_write_db()
-    results: list[dict[str, Any]] = []
-    for body in bodies:
-        try:
-            results.append(_ingest_one(body, db))
-        except Exception:
-            log.exception("[ingest_batch_write] Failed to process one payload, skipping")
-    db.commit()
+    results = []
+    with db:
+        # An outer transaction keeps RELEASE from committing one payload at a time.
+        db.execute("BEGIN IMMEDIATE")
+        for payload in payloads:
+            db.execute("SAVEPOINT payload")
+            try:
+                if isinstance(payload, bytes):
+                    body = json.loads(payload)
+                    if len(payload) > 1024 * 1024:
+                        _log_oversized_payload(body, len(payload))
+                else:
+                    body = payload
+                result = _ingest_one(body, db)
+            except Exception:
+                db.execute("ROLLBACK TO payload")
+                log.exception("Failed to ingest OTLP payload, rolled back")
+            else:
+                results.append(result)
+            db.execute("RELEASE payload")
     return results
 
 
@@ -925,7 +934,7 @@ def _parse_eval_metadata(raw: str | None) -> dict[str, Any]:
         return {}
     try:
         return json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
+    except json.JSONDecodeError, TypeError:
         return {}
 
 
@@ -939,7 +948,7 @@ def _row_to_session_dict(row: sqlite3.Row) -> dict[str, Any]:
         raw_attrs = row["resource_attrs"]
         if raw_attrs:
             resource_attrs = json.loads(raw_attrs)
-    except (json.JSONDecodeError, TypeError):
+    except json.JSONDecodeError, TypeError:
         pass
 
     d: dict[str, Any] = {
@@ -1104,6 +1113,50 @@ def list_experiments() -> list[str]:
     return [r[0] for r in rows]
 
 
+def list_experiment_summaries(search: str | None = None) -> list[dict[str, Any]]:
+    """Aggregate summary stats for all eval experiments in a single SQL query."""
+    db = _get_db()
+    clauses = ["eval_metadata IS NOT NULL"]
+    params: list[Any] = []
+    if search:
+        escaped = search.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.append("LOWER(experiment) LIKE ? ESCAPE '\\'")
+        params.append(f"%{escaped}%")
+    where = " WHERE " + " AND ".join(clauses)
+    rows = db.execute(
+        f"""SELECT
+                experiment,
+                COUNT(*) AS test_count,
+                SUM(CASE WHEN eval_passed != 0 THEN 1 ELSE 0 END) AS passed_count,
+                MAX(modified) AS max_modified,
+                json_group_array(
+                    DISTINCT CASE
+                        WHEN json_valid(eval_metadata)
+                        THEN json_extract(eval_metadata, '$.model')
+                        ELSE NULL
+                    END
+                ) AS models_json
+            FROM sessions{where}
+            GROUP BY experiment
+            ORDER BY max_modified DESC""",
+        params,
+    ).fetchall()
+    summaries: list[dict[str, Any]] = []
+    for r in rows:
+        raw_models = json.loads(r["models_json"]) if r["models_json"] else []
+        models = sorted({m for m in raw_models if isinstance(m, str) and m})
+        summaries.append(
+            {
+                "id": r["experiment"],
+                "modified": float(r["max_modified"] or 0.0),
+                "models": models,
+                "test_count": int(r["test_count"]),
+                "passed_count": int(r["passed_count"] or 0),
+            }
+        )
+    return summaries
+
+
 def get_experiment_summary(experiment: str) -> dict[str, Any]:
     """Compute aggregated eval metrics for an experiment."""
     db = _get_db()
@@ -1132,7 +1185,7 @@ def get_experiment_summary(experiment: str) -> dict[str, Any]:
             try:
                 score = float(score)
                 scores.append(score)
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 score = None
 
         for label, bucket in (
@@ -1249,7 +1302,7 @@ def _resolve_image(s: str) -> Any:
         return s
     try:
         decoded = json.loads(s)
-    except (json.JSONDecodeError, ValueError):
+    except json.JSONDecodeError, ValueError:
         return s
     if isinstance(decoded, (dict, list)):
         return decoded
@@ -1475,6 +1528,43 @@ def _reconstruct_span_rows(session_id: str, rows: list[sqlite3.Row]) -> list[dic
     return spans
 
 
+def get_session_span_count(session_id: str) -> int:
+    """Return the stored span_count for a single session, or raise FileNotFoundError."""
+    db = _get_db()
+    row = db.execute(
+        "SELECT span_count FROM sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"Session not found: {session_id}")
+    return int(row["span_count"])
+
+
+def get_session_spans_page(
+    session_id: str,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Return a page of reconstructed OTLP spans and total span count for a session."""
+    db = _get_db()
+    exists = db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if not exists:
+        raise FileNotFoundError(f"Session not found: {session_id}")
+
+    total_row = db.execute(
+        "SELECT COUNT(*) AS cnt FROM spans WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    total_count = int(total_row["cnt"]) if total_row is not None else 0
+
+    rows = db.execute(
+        "SELECT * FROM spans WHERE session_id = ? ORDER BY start_time_ns, id LIMIT ? OFFSET ?",
+        (session_id, limit if limit is not None else -1, offset),
+    ).fetchall()
+    return _reconstruct_span_rows(session_id, rows), total_count
+
+
 def session_exists(session_id: str) -> bool:
     """Return True if the session is present in the sessions table."""
     db = _get_db()
@@ -1636,7 +1726,7 @@ def get_session_resource(session_id: str) -> dict[str, Any]:
     if row["resource_attrs"]:
         try:
             return json.loads(row["resource_attrs"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             pass
 
     return {}
@@ -1728,14 +1818,14 @@ def _row_to_annotation(row: sqlite3.Row) -> dict[str, Any]:
     if d.get("tags"):
         try:
             d["tags"] = json.loads(d["tags"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             d["tags"] = []
     else:
         d["tags"] = []
     if d.get("metadata"):
         try:
             d["metadata"] = json.loads(d["metadata"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             d["metadata"] = None
     return d
 
@@ -1856,7 +1946,7 @@ def list_tags() -> list[dict[str, Any]]:
     for r in rows:
         try:
             tag_list = json.loads(r["tags"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             continue
         if isinstance(tag_list, list):
             for tag in tag_list:
@@ -1908,11 +1998,11 @@ def ingest_journal_blocks(session_id: str, items: list[dict[str, Any]]) -> dict[
         rows.append((session_id, h, c))
     if not rows:
         return {"stored": 0}
-    db.executemany(
-        "INSERT OR IGNORE INTO msg_blocks (session_id, hash, content) VALUES (?, ?, ?)",
-        rows,
-    )
-    db.commit()
+    with db:
+        db.executemany(
+            "INSERT OR IGNORE INTO msg_blocks (session_id, hash, content) VALUES (?, ?, ?)",
+            rows,
+        )
     return {"stored": len(rows)}
 
 
@@ -1994,12 +2084,12 @@ def ingest_journal_call(call: dict[str, Any]) -> dict[str, Any]:
         values.append(extra_json)
 
     t0 = _time.monotonic()
-    db.execute(
-        f"INSERT OR REPLACE INTO llm_calls ({', '.join(columns)}) "
-        f"VALUES ({', '.join('?' * len(columns))})",
-        values,
-    )
-    db.commit()
+    with db:
+        db.execute(
+            f"INSERT OR REPLACE INTO llm_calls ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' * len(columns))})",
+            values,
+        )
     elapsed_ms = (_time.monotonic() - t0) * 1000
     if elapsed_ms > 200:
         log.warning(
@@ -2149,35 +2239,37 @@ def get_error_spans(session_id: str) -> list[dict[str, Any]]:
 def get_descendant_spans(session_id: str, root_span_id: str) -> list[dict[str, Any]]:
     """Return a span and all its descendants within a session.
 
-    Walks the parent_span_id tree starting from root_span_id,
-    loading only the relevant subtree rather than all session spans.
+    Walks the parent_span_id tree starting from root_span_id using a cycle-safe
+    recursive CTE (UNION deduplicates visited span_ids), loading only the
+    relevant subtree in a single query.
     Returns OTLP-format spans with resources and journal-reconstructed messages.
 
     Returns empty list if root_span_id is not found in the session.
     """
     db = _get_db()
 
-    # Verify the root span exists in this session
-    root_row = db.execute(
-        "SELECT * FROM spans WHERE session_id = ? AND span_id = ?",
-        (session_id, root_span_id),
-    ).fetchone()
-    if not root_row:
+    collected_rows = db.execute(
+        """
+        WITH RECURSIVE subtree(span_id) AS (
+            SELECT span_id
+            FROM spans
+            WHERE session_id = ? AND span_id = ?
+            UNION
+            SELECT s.span_id
+            FROM spans s
+            JOIN subtree t ON s.parent_span_id = t.span_id
+            WHERE s.session_id = ?
+        )
+        SELECT s.*
+        FROM spans s
+        JOIN subtree t ON s.span_id = t.span_id
+        WHERE s.session_id = ?
+        ORDER BY s.start_time_ns
+        """,
+        (session_id, root_span_id, session_id, session_id),
+    ).fetchall()
+    if not collected_rows:
         return []
-
-    # BFS to collect all descendant span_ids
-    collected_rows = [root_row]
-    queue = [root_span_id]
-
-    while queue:
-        parent_id = queue.pop(0)
-        child_rows = db.execute(
-            "SELECT * FROM spans WHERE session_id = ? AND parent_span_id = ?",
-            (session_id, parent_id),
-        ).fetchall()
-        for row in child_rows:
-            collected_rows.append(row)
-            queue.append(row["span_id"])
 
     return _reconstruct_span_rows(session_id, collected_rows)
 
@@ -2260,7 +2352,7 @@ def backfill_fts(session_id: str | None = None) -> int:
                     sv = val.get("stringValue")
                     if sv:
                         content_parts.append(sv)
-            except (json.JSONDecodeError, TypeError):
+            except json.JSONDecodeError, TypeError:
                 if attrs_json:
                     content_parts.append(attrs_json)
             fts_rows.append(

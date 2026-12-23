@@ -271,7 +271,7 @@ def _scrub_value(value: Any) -> tuple[Any, int]:
             return scrub_string(value)
         try:
             decoded = json.loads(value)
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             return scrub_string(value)
         decoded, json_count = _scrub_value(decoded)
         if json_count:

@@ -9,7 +9,7 @@ Pydantic models provide validation and JSON serialization out of the box.
 import logging
 from typing import Any, Final, Literal
 
-from pydantic import BaseModel, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, field_serializer, field_validator
 
 from aster.context_blocks import DynamicContext
 from aster.errors.storage import DeserializationError, SerializationError
@@ -49,6 +49,9 @@ class AgentSnapshot(BaseModel):
     Uses Pydantic for validation and JSON serialization.
     """
 
+    # Match json.dumps and preserve non-finite values when restoring untyped state.
+    model_config = ConfigDict(ser_json_inf_nan="constants")
+
     version: int = SNAPSHOT_VERSION
     context: list[StaticContextBlock | DynamicContextBlock] = []
     disabled_context: list[str] = []
@@ -68,7 +71,7 @@ class AgentSnapshot(BaseModel):
         return v
 
     @staticmethod
-    def from_agent(agent: Any, *, strict: bool = False) -> "AgentSnapshot":
+    def from_agent(agent: Any, *, strict: bool = False) -> AgentSnapshot:
         """Extract serializable state from an agent.
 
         Args:

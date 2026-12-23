@@ -59,8 +59,6 @@ RESERVED = frozenset(name.removesuffix("()") for name in CodeActV2()._always_ava
         "[[(return_result := value) for value in values] for _ in values]",
         "def helper(value=(return_result := 42)):\n    pass",
         "async def helper(*, value=(return_result := 42)):\n    pass",
-        "def helper(value: (return_result := int)):\n    pass",
-        "def helper() -> (return_result := int):\n    pass",
         "@((return_result := decorator))\ndef helper():\n    pass",
         "class Helper((return_result := Base)):\n    pass",
         "class Helper(metaclass=(return_result := Meta)):\n    pass",
@@ -148,6 +146,8 @@ def test_syntax_errors_keep_the_existing_execution_diagnostic():
         "return_result = 1\nnonlocal return_result",
         "await helper()\nreturn_result = 1\nglobal return_result",
         "return_result = 1\nreturn 42\nglobal return_result",
+        "def helper(value: (return_result := int)):\n    pass",
+        "def helper() -> (return_result := int):\n    pass",
     ],
 )
 def test_semantic_syntax_errors_preserve_python_diagnostics(code, name):

@@ -25,6 +25,7 @@ Envelope format for non-primitive types::
 
 from __future__ import annotations
 
+import annotationlib
 import dataclasses
 import enum
 import importlib
@@ -32,7 +33,7 @@ import inspect
 import logging
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from aster.errors.storage import DeserializationError, SerializationError
 from aster.storage.markers import is_nosnapshot_value, is_snapshotable_class
@@ -68,7 +69,9 @@ _PYDANTIC = "pydantic"
 _DATACLASS = "dataclass"
 _DICT_CLASS = "dict_class"
 _TUPLE = "tuple"
+_ESCAPED_DICT = "dict"
 _ENVELOPE_TYPES = frozenset({_PYDANTIC, _DATACLASS, _DICT_CLASS, _TUPLE})
+_ALL_ENVELOPE_TAGS = _ENVELOPE_TYPES | {_ESCAPED_DICT}
 # Read historical snapshots without installing the retired distributions or
 # changing the original allowlist contract. New snapshots use current FQNs.
 _LEGACY_CLASS_PREFIXES = {
@@ -328,6 +331,8 @@ def _serialize(value: Any, state: _SerializeState, depth: int) -> Any:
                     elif (serialized := _serialize(v, state, depth)) is not SKIP:
                         result[k] = serialized
                 else:
+                    if result.get("__type__") in _ALL_ENVELOPE_TAGS and "data" in result:
+                        return {"__type__": _ESCAPED_DICT, "data": result}
                     return result
             except _PathError as exc:
                 exc.segments.append(f"[{k!r}]")
@@ -390,7 +395,11 @@ def _serialize(value: Any, state: _SerializeState, depth: int) -> Any:
             allowlist.add(fqn)
             fields = vars(value)
             lenient = getattr(type(value), "__snapshot_lenient_dict__", None)
-            if not state.strict and isinstance(fields.get(lenient), dict):
+            if (
+                not state.strict
+                and isinstance(lenient, str)
+                and isinstance(fields.get(lenient), dict)
+            ):
                 fields = dict(fields)
                 lenient_dict = fields.pop(lenient)
                 data = _serialize_fields(fields.items(), state, depth, {})
@@ -582,6 +591,18 @@ def _deserialize(blob: Any, allowlist: set[str], depth: int) -> Any:
         if depth >= MAX_SNAPSHOT_DEPTH:
             raise _PathError()
         envelope_type = blob.get("__type__")
+        if envelope_type == _ESCAPED_DICT and isinstance(blob.get("data"), dict):
+            result = {}
+            k = None
+            try:
+                for k, v in blob["data"].items():
+                    result[k] = (
+                        v if type(v) in _PRIMITIVE_TYPES else _deserialize(v, allowlist, depth + 1)
+                    )
+            except _PathError as exc:
+                exc.segments.append(f"[{k!r}]")
+                raise
+            return result
         if envelope_type == _TUPLE and "data" in blob:
             return tuple(_deserialize_items(blob["data"], allowlist, depth + 1))
         if envelope_type in _ENVELOPE_TYPES and "__class__" in blob and "data" in blob:
@@ -627,16 +648,31 @@ def _deserialize_envelope(blob: dict[str, Any], allowlist: set[str], depth: int)
         return _validate_model_snapshot(cls, _deserialize_fields(data, allowlist, depth))
 
     if envelope_type == _DATACLASS:
-        # Lenient: filter to accepted kwargs, let defaults fill gaps
+        # Lenient: filter to accepted kwargs, let defaults fill gaps, then restore init=False fields
         deserialized_data = _deserialize_fields(data, allowlist, depth)
-        accepted = {p.name for p in inspect.signature(cls).parameters.values()}
+        accepted = {
+            p.name
+            for p in inspect.signature(
+                cls, annotation_format=annotationlib.Format.FORWARDREF
+            ).parameters.values()
+        }
         filtered = {k: v for k, v in deserialized_data.items() if k in accepted}
-        return cls(**filtered)
+        obj = cls(**filtered)
+        init_false_fields = {f.name for f in dataclasses.fields(cls) if not f.init}
+        for k, v in deserialized_data.items():
+            if k in init_false_fields:
+                object.__setattr__(obj, k, v)
+        return obj
 
     if envelope_type == _DICT_CLASS:
         # @snapshotable: deserialize data, filter extra keys to __init__ params
         deserialized_data = _deserialize_fields(data, allowlist, depth)
-        accepted = {p.name for p in inspect.signature(cls.__init__).parameters.values()} - {"self"}
+        accepted = {
+            p.name
+            for p in inspect.signature(
+                cls.__init__, annotation_format=annotationlib.Format.FORWARDREF
+            ).parameters.values()
+        } - {"self"}
         filtered = {k: v for k, v in deserialized_data.items() if k in accepted}
         obj = cls(**filtered)
         # Set any remaining attrs that aren't __init__ params but were in vars()
@@ -656,6 +692,8 @@ def _validate_model_snapshot(cls: type[BaseModel], data: dict[str, Any]) -> Base
         # An application-supplied validation entry point retains its existing
         # input contract, just like an explicit __restore_snapshot__ hook.
         return cls.model_validate(data)
+    if issubclass(cls, RootModel):
+        return cls.model_validate(data["root"], by_name=True, by_alias=False)
     return cls.model_validate(data, by_name=True, by_alias=False)
 
 
@@ -695,6 +733,6 @@ def _import_class(fqn: str) -> type:
             for attr in parts[i:]:
                 obj = getattr(obj, attr)
             return obj  # type: ignore[return-value]
-        except (ImportError, AttributeError):
+        except ImportError, AttributeError:
             continue
     raise DeserializationError(f"Cannot import class {fqn!r}: module or attribute not found")

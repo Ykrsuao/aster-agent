@@ -12,6 +12,7 @@ import secrets
 import sys
 import sysconfig
 import time
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Any, cast
 
@@ -241,6 +242,8 @@ class SandboxedExecutor:
             ):
                 return False
             location = getattr(module, "__file__", None)
+            if location and location.endswith(tuple(EXTENSION_SUFFIXES)):
+                return False
             # Installed libraries are available in the worker environment and
             # retain their normal class construction. Only user source needs
             # by-value reconstruction.

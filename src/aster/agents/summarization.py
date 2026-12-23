@@ -21,6 +21,8 @@ Example:
     TokenBudgetSummarizer.install(agent, config=TokenBudgetConfig(max_tokens=80_000))
 """
 
+from __future__ import annotations
+
 import asyncio
 import contextvars
 import json
@@ -94,11 +96,11 @@ class SummarizationAgent(Agent):
     """
 
     # Event manager whose events will be summarized. Wired automatically by the parent Agent.
-    target_event_manager: Annotated["EventManager | None", hidden] = None
+    target_event_manager: Annotated[EventManager | None, hidden] = None
 
     # Parent agent. Used to read runtime-computed context stats for accurate
     # token counting. Hidden from the LLM.
-    _target_agent: Annotated["Agent | None", hidden] = None
+    _target_agent: Annotated[Agent | None, hidden] = None
 
     # Config must be set by subclasses (TokenBudgetSummarizer, MethodSummarizer set self.config
     # in __init__). The base class provides this sentinel to prevent AttributeError if a
@@ -115,7 +117,7 @@ class SummarizationAgent(Agent):
     _unsub_close: Annotated[Callable[[], None] | None, hidden] = None
 
     @classmethod
-    def install(cls, agent: Agent, **kwargs: Any) -> "SummarizationAgent":
+    def install(cls, agent: Agent, **kwargs: Any) -> SummarizationAgent:
         """Install this summarizer on an agent.
 
         The summarizer is stored on the agent, so you don't need to keep
@@ -190,14 +192,14 @@ class SummarizationAgent(Agent):
 
     @hidden
     @no_trace
-    def set_llm(self, llm: "UnifiedLLM") -> None:
+    def set_llm(self, llm: UnifiedLLM) -> None:
         """Select a fixed summary client, opting out of parent model switches."""
         super().set_llm(llm)
         self._inherits_parent_llm = False
 
     @hidden
     @no_trace
-    def _summary_llm(self) -> "UnifiedLLM":
+    def _summary_llm(self) -> UnifiedLLM:
         """Resolve the client for standalone summaries and their input budget."""
         override = self._summary_llm_override.get()
         if override is not None:
@@ -255,13 +257,13 @@ class SummarizationAgent(Agent):
 
     @hidden
     @no_trace
-    def _handle_before_turn(self, event: "EventBase") -> None:
+    def _handle_before_turn(self, event: EventBase) -> None:
         """Apply any pending summary before the next turn."""
         self._apply_pending_summary()
 
     @hidden
     @no_trace
-    def _handle_after_turn(self, event: "EventBase") -> None:
+    def _handle_after_turn(self, event: EventBase) -> None:
         """Check whether to schedule a summarization.
 
         Never applies pending summaries — that's ``_handle_before_turn``'s
@@ -299,7 +301,7 @@ class SummarizationAgent(Agent):
 
     @hidden
     @no_trace
-    def _should_summarize(self, event: "AfterTurn") -> bool:
+    def _should_summarize(self, event: AfterTurn) -> bool:
         """Decide if summarization is needed.
 
         Override in subclasses to implement policy logic.
@@ -314,7 +316,7 @@ class SummarizationAgent(Agent):
 
     @hidden
     @no_trace
-    def _compute_range(self, event: "AfterTurn") -> tuple[str, str] | None:
+    def _compute_range(self, event: AfterTurn) -> tuple[str, str] | None:
         """Compute the range of events to summarize.
 
         Override in subclasses to implement policy logic.
@@ -455,7 +457,7 @@ class SummarizationAgent(Agent):
 
     @hidden
     @no_trace
-    def _get_events_in_range(self, start_tag: str, end_tag: str) -> list[tuple[str, "EventBase"]]:
+    def _get_events_in_range(self, start_tag: str, end_tag: str) -> list[tuple[str, EventBase]]:
         """Get events between start_tag and end_tag (inclusive).
 
         Internal ``@hidden`` helper for the agent's own Python methods to
@@ -574,7 +576,7 @@ class SummarizationAgent(Agent):
 
     @hidden
     @no_trace
-    def _input_token_counter(self) -> "Callable[[str], int]":
+    def _input_token_counter(self) -> Callable[[str], int]:
         """Token counter for sizing the summarizer's own input.
 
         Prefer the summarizer LLM's ``count_tokens``; fall back to the shared
@@ -868,7 +870,7 @@ class TokenBudgetSummarizer(SummarizationAgent):
 
     @classmethod
     def install(
-        cls, agent: Agent, *, config: "TokenBudgetConfig | None" = None, **kwargs: Any
+        cls, agent: Agent, *, config: TokenBudgetConfig | None = None, **kwargs: Any
     ) -> SummarizationAgent:
         """Install with a TokenBudgetConfig.
 
@@ -913,7 +915,7 @@ class MethodSummarizer(SummarizationAgent):
 
     @classmethod
     def install(
-        cls, agent: Agent, *, config: "MethodSummarizerConfig | None" = None, **kwargs: Any
+        cls, agent: Agent, *, config: MethodSummarizerConfig | None = None, **kwargs: Any
     ) -> SummarizationAgent:
         """Install with a MethodSummarizerConfig.
 
@@ -939,7 +941,7 @@ class MethodSummarizer(SummarizationAgent):
 
     @hidden
     @no_trace
-    def _should_summarize(self, event: "AfterTurn") -> bool:
+    def _should_summarize(self, event: AfterTurn) -> bool:
         """Trigger on method completion."""
         if not event.is_final:
             return False
@@ -952,7 +954,7 @@ class MethodSummarizer(SummarizationAgent):
 
     @hidden
     @no_trace
-    def _compute_range(self, event: "AfterTurn") -> tuple[str, str] | None:
+    def _compute_range(self, event: AfterTurn) -> tuple[str, str] | None:
         """Summarize all events from this method invocation (including children).
 
         Uses call_id from event metadata to find the range. Child method calls
@@ -987,7 +989,7 @@ class MethodSummarizer(SummarizationAgent):
 
     @hidden
     @no_trace
-    def _is_root_call(self, event: "AfterTurn") -> bool:
+    def _is_root_call(self, event: AfterTurn) -> bool:
         """Check if this is a root (top-level) method call."""
         # Root calls typically don't have a parent generation context
         # This is a heuristic - could be refined based on actual context

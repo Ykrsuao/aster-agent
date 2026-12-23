@@ -5,6 +5,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $uvVersion = '0.11.4' # Keep in sync with .github/workflows/publish.yml.
+$uvInstallerSha256 = 'fc668ceac843c956747a21b22fb48eed3f30f49190d4d3cebde3ed1e43ede76b'
 $repository = 'Ykrsuao/aster-agent'
 
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or
@@ -140,12 +141,13 @@ try {
     if (-not $uv) {
         Write-Host "Installing uv $uvVersion..."
         $uvInstallerUrl = "https://astral.sh/uv/$uvVersion/install.ps1"
-        $uvResponse = Invoke-WebRequest -Uri $uvInstallerUrl -UseBasicParsing -TimeoutSec 120
-        $uvInstaller = if ($uvResponse.Content -is [byte[]]) {
-            [Text.Encoding]::UTF8.GetString($uvResponse.Content)
-        } else {
-            [string]$uvResponse.Content
+        $uvInstallerFile = Join-Path $tempDirectory 'uv-install.ps1'
+        Invoke-WebRequest -Uri $uvInstallerUrl -OutFile $uvInstallerFile -UseBasicParsing -TimeoutSec 120
+        $actualUvHash = (Get-FileHash -LiteralPath $uvInstallerFile -Algorithm SHA256).Hash
+        if (-not [string]::Equals($uvInstallerSha256, $actualUvHash, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "The uv $uvVersion installer SHA-256 checksum does not match."
         }
+        $uvInstaller = [IO.File]::ReadAllText($uvInstallerFile, [Text.Encoding]::UTF8)
         $env:UV_INSTALL_DIR = $uvDirectory
         $env:UV_NO_MODIFY_PATH = '1'
         Invoke-Expression $uvInstaller

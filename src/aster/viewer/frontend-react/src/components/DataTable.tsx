@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from "react";
 
 export interface DataColumn<T> {
   key: string;
@@ -10,7 +10,7 @@ export interface DataColumn<T> {
   sortable?: boolean;
 }
 
-export type SortDir = 'asc' | 'desc';
+export type SortDir = "asc" | "desc";
 
 interface DataTableProps<T> {
   data: T[];
@@ -34,7 +34,9 @@ interface DataTableProps<T> {
 
 function sortIndicator(dir: SortDir | null, active: boolean) {
   if (!active) return <span className="text-gray-700 ml-1">⇅</span>;
-  return <span className="text-gray-300 ml-1">{dir === 'asc' ? '▲' : '▼'}</span>;
+  return (
+    <span className="text-gray-300 ml-1">{dir === "asc" ? "▲" : "▼"}</span>
+  );
 }
 
 function cycleSort(
@@ -42,9 +44,9 @@ function cycleSort(
   currentDir: SortDir,
   clickedKey: string,
 ): [string | null, SortDir] {
-  if (currentKey !== clickedKey) return [clickedKey, 'asc'];
-  if (currentDir === 'asc') return [clickedKey, 'desc'];
-  return [null, 'asc'];
+  if (currentKey !== clickedKey) return [clickedKey, "asc"];
+  if (currentDir === "asc") return [clickedKey, "desc"];
+  return [null, "asc"];
 }
 
 export function DataTable<T>({
@@ -58,7 +60,7 @@ export function DataTable<T>({
   onPageChange,
   selectedIndex,
   loading = false,
-  emptyMessage = 'No data found',
+  emptyMessage = "No data found",
   sortKey: controlledSortKey,
   sortDir: controlledSortDir,
   onSort,
@@ -66,14 +68,17 @@ export function DataTable<T>({
   onCheckChange,
   onCheckAll,
 }: DataTableProps<T>) {
-  const hasCheckboxes = checkedKeys !== undefined && onCheckChange !== undefined;
+  const hasCheckboxes =
+    checkedKeys !== undefined && onCheckChange !== undefined;
   const controlled = onSort !== undefined;
 
   const [localSortKey, setLocalSortKey] = useState<string | null>(null);
-  const [localSortDir, setLocalSortDir] = useState<SortDir>('asc');
+  const [localSortDir, setLocalSortDir] = useState<SortDir>("asc");
 
   const activeSortKey = controlled ? (controlledSortKey ?? null) : localSortKey;
-  const activeSortDir = controlled ? (controlledSortDir ?? 'asc') : localSortDir;
+  const activeSortDir = controlled
+    ? (controlledSortDir ?? "asc")
+    : localSortDir;
 
   const handleSort = useCallback(
     (key: string) => {
@@ -91,17 +96,18 @@ export function DataTable<T>({
   const sortedData = useMemo(() => {
     if (controlled || !activeSortKey) return data;
     const copy = [...data];
-    const dir = activeSortDir === 'asc' ? 1 : -1;
+    const dir = activeSortDir === "asc" ? 1 : -1;
     copy.sort((a, b) => {
-      const av = String((a as Record<string, unknown>)[activeSortKey] ?? '');
-      const bv = String((b as Record<string, unknown>)[activeSortKey] ?? '');
+      const av = String((a as Record<string, unknown>)[activeSortKey] ?? "");
+      const bv = String((b as Record<string, unknown>)[activeSortKey] ?? "");
       return av.localeCompare(bv) * dir;
     });
     return copy;
   }, [data, activeSortKey, activeSortDir, controlled]);
 
   const showPagination = total != null && total > pageSize && onPageChange;
-  const totalPages = total != null ? Math.max(1, Math.ceil(total / pageSize)) : 1;
+  const totalPages =
+    total != null ? Math.max(1, Math.ceil(total / pageSize)) : 1;
 
   const handlePrev = useCallback(() => {
     if (page > 1) onPageChange?.(page - 1);
@@ -121,7 +127,10 @@ export function DataTable<T>({
                 <th className="w-8 px-2 py-2">
                   <input
                     type="checkbox"
-                    checked={data.length > 0 && data.every((row, i) => checkedKeys!.has(getKey(row, i)))}
+                    checked={
+                      data.length > 0 &&
+                      data.every((row, i) => checkedKeys!.has(getKey(row, i)))
+                    }
                     onChange={(e) => onCheckAll?.(e.target.checked)}
                     className="rounded border-gray-700 bg-gray-800 text-gray-500 focus:ring-0 focus:ring-offset-0 w-3.5 h-3.5 cursor-pointer accent-gray-500"
                   />
@@ -133,7 +142,7 @@ export function DataTable<T>({
                 return (
                   <th
                     key={col.key}
-                    className={`px-3 py-2 font-medium ${col.className ?? ''} ${isSortable ? 'cursor-pointer select-none' : ''}`}
+                    className={`px-3 py-2 font-medium ${col.className ?? ""} ${isSortable ? "cursor-pointer select-none" : ""}`}
                     onClick={isSortable ? () => handleSort(col.key) : undefined}
                   >
                     <span className="inline-flex items-center gap-1">
@@ -144,7 +153,11 @@ export function DataTable<T>({
                       ) : (
                         col.label
                       )}
-                      {isSortable && sortIndicator(isActive ? activeSortDir : null, isActive)}
+                      {isSortable &&
+                        sortIndicator(
+                          isActive ? activeSortDir : null,
+                          isActive,
+                        )}
                     </span>
                   </th>
                 );
@@ -154,13 +167,19 @@ export function DataTable<T>({
           <tbody>
             {loading && data.length === 0 ? (
               <tr>
-                <td colSpan={columns.length + (hasCheckboxes ? 1 : 0)} className="text-center py-12 text-gray-500">
+                <td
+                  colSpan={columns.length + (hasCheckboxes ? 1 : 0)}
+                  className="text-center py-12 text-gray-500"
+                >
                   Loading...
                 </td>
               </tr>
             ) : data.length === 0 ? (
               <tr>
-                <td colSpan={columns.length + (hasCheckboxes ? 1 : 0)} className="text-center py-12 text-gray-500">
+                <td
+                  colSpan={columns.length + (hasCheckboxes ? 1 : 0)}
+                  className="text-center py-12 text-gray-500"
+                >
                   {emptyMessage}
                 </td>
               </tr>
@@ -173,8 +192,8 @@ export function DataTable<T>({
                     data-list-index={idx}
                     onClick={onRowClick ? () => onRowClick(row) : undefined}
                     className={`border-b border-gray-800/50 transition-colors ${
-                      onRowClick ? 'cursor-pointer hover:bg-gray-800/50' : ''
-                    } ${selectedIndex === idx ? 'bg-gray-800/80 ring-1 ring-gray-600' : ''}`}
+                      onRowClick ? "cursor-pointer hover:bg-gray-800/50" : ""
+                    } ${selectedIndex === idx ? "bg-gray-800/80 ring-1 ring-gray-600" : ""}`}
                   >
                     {hasCheckboxes && (
                       <td className="w-8 px-2 py-2">
@@ -191,8 +210,11 @@ export function DataTable<T>({
                       </td>
                     )}
                     {columns.map((col) => (
-                      <td key={col.key} className={`px-3 py-2 ${col.className ?? ''}`}>
-                        {col.render ? col.render(row) : ''}
+                      <td
+                        key={col.key}
+                        className={`px-3 py-2 ${col.className ?? ""}`}
+                      >
+                        {col.render ? col.render(row) : ""}
                       </td>
                     ))}
                   </tr>
@@ -206,7 +228,8 @@ export function DataTable<T>({
       {showPagination && (
         <div className="flex items-center justify-between px-4 py-3 border-t border-gray-800">
           <span className="text-sm text-gray-400">
-            {total} item{total !== 1 ? 's' : ''} &middot; Page {page} of {totalPages}
+            {total} item{total !== 1 ? "s" : ""} &middot; Page {page} of{" "}
+            {totalPages}
           </span>
           <div className="flex gap-2">
             <button

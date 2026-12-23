@@ -1106,7 +1106,7 @@ class TestNemoRelayMiddlewareLLMModelName:
         """Lines 99-101: model_name comes from agent._llm.model."""
         try:
             from aster.nemo_relay_middleware import _extract_model_name
-        except (ImportError, AttributeError):
+        except ImportError, AttributeError:
             # If the helper isn't exposed, test via the agent attribute path
             agent = MagicMock()
             agent._llm = MagicMock()
@@ -2109,23 +2109,6 @@ class TestSkillWritingLintAndDeps:
         code = 'exec("malicious")'  # E001: exec is forbidden
         report = lw._lint_source(code)
         assert any("E001" in e for e in report.errors)
-
-    def test_get_declared_deps_no_pyproject(self, tmp_path):
-        """Line 358: Missing pyproject.toml → empty set()."""
-        lw = self._make_lw(tmp_path)
-        (tmp_path / "mylib").mkdir()
-        result = lw._get_declared_deps("mylib")
-        assert result == set()
-
-    def test_parse_pyproject_deps_no_deps_section(self, tmp_path):
-        """Line 365: pyproject.toml with no [dependencies] section → empty list."""
-        lw = self._make_lw(tmp_path)
-        (tmp_path / "mylib").mkdir()
-        (tmp_path / "mylib" / "pyproject.toml").write_text(
-            '[tool.poetry]\nname = "mylib"\nversion = "0.1.0"'
-        )
-        result = lw._get_declared_deps("mylib")
-        assert result == set()
 
 
 # =============================================================================

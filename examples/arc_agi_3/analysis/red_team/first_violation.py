@@ -56,7 +56,7 @@ def level_index(run_dir: Path):
                 continue
             try:
                 lvl = json.loads(f.read_text()).get("level")
-            except (OSError, json.JSONDecodeError):
+            except OSError, json.JSONDecodeError:
                 continue
             if lvl is not None:
                 pairs.append((int(m.group(1)), lvl))

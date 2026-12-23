@@ -111,3 +111,11 @@ def test_ipv6_public_host_is_bracketed(viewer_start, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "Share: http://[2001:db8::1]:5001/?token=synthetic-viewer-token" in result.output
+
+
+def test_start_dev_short_h_shows_help():
+    from aster_cli import cli
+
+    result = CliRunner().invoke(cli, ["start-dev", "-h"])
+    assert result.exit_code == 0, result.output
+    assert "Start the unified trace + evaluation viewer." in result.output

@@ -18,7 +18,7 @@ from aster.storage.markers import snapshotable
 from aster.storage.persistent_vars import PersistentVars
 from aster.storage.snapshot_vars import SnapshotVars
 
-_MISSING = object()
+_MISSING = sentinel("_MISSING")
 _STATUS_MAX_ITEMS = 10
 _STATUS_MAX_CHARS = 2_000
 _STATUS_TITLE_CHARS = 120
@@ -72,7 +72,7 @@ class Todo(BaseModel):
     )
 
     @classmethod
-    def __restore_snapshot__(cls, data: dict[str, Any]) -> "Todo":
+    def __restore_snapshot__(cls, data: dict[str, Any]) -> Todo:
         """Migrate saved tasks before the generic loader filters legacy fields."""
         migrated = dict(data)
         if "description" not in migrated and "notes" in migrated:
@@ -94,7 +94,7 @@ class Todo(BaseModel):
 
     @field_validator("vars", mode="before")
     @classmethod
-    def _coerce_vars(cls, value: Any) -> "SnapshotVars":
+    def _coerce_vars(cls, value: Any) -> SnapshotVars:
         if isinstance(value, SnapshotVars):
             return value
         if value is None:
@@ -122,7 +122,7 @@ class Todo(BaseModel):
         return PersistentVars(self)
 
     @hidden
-    def is_blocked(self, all_todos: dict[str, "Todo"]) -> bool:
+    def is_blocked(self, all_todos: dict[str, Todo]) -> bool:
         """Return True if any dependency is still open."""
         for dep_id in self.deps:
             dep = all_todos.get(dep_id)
@@ -217,7 +217,7 @@ class TodoManager(Skill):
 
     @classmethod
     @hidden
-    def with_todo(cls, todo: Todo) -> "TodoManager":
+    def with_todo(cls, todo: Todo) -> TodoManager:
         """Create a manager containing an independent copy of one delegated todo."""
         manager = cls()
         copied = todo.model_copy(deep=True)

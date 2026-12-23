@@ -28,6 +28,7 @@ Example:
 import os
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,7 +36,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from .eval_types import Tier
+from ._utils import model_key, validate_run_options
+from .eval_types import ModelSpec, Tier
 from .experiment_writer import ExperimentWriter, NullExperimentWriter
 from .models import Task
 from .pipeline import PipelineConfig, Sample, run_evaluation
@@ -144,11 +146,11 @@ class Evaluator:
         self._default_model_ids: list[str] = []
         # Client factories for per-sample client creation (set by config_adapter)
         # If set, creates a fresh client per sample for better parallelism
-        self._model_factories: dict[str, callable] = {}
+        self._model_factories: dict[str, Callable[[], Any]] = {}
         self._langfuse_host: str | None = None
 
     @classmethod
-    def from_config(cls, config_path: str | Path) -> "Evaluator":
+    def from_config(cls, config_path: str | Path) -> Evaluator:
         """Create an Evaluator from a YAML config file.
 
         This is a convenience method that delegates to config.
@@ -274,7 +276,7 @@ class Evaluator:
         timeout: float | None = None,
         quiet: bool = False,
         engine_type: str = "asyncio",
-        batch_size: int = 1,
+        batch_size: int | None = None,
         on_progress_hook: Callable[[], None] | None = None,
         agent_label: str | None = None,
         agent_variants: list[tuple[str, list]] | None = None,
@@ -296,7 +298,7 @@ class Evaluator:
             timeout: Timeout per sample in seconds (None = no timeout)
             quiet: Minimal output
             engine_type: Execution engine - "asyncio" (default, I/O-bound) or "subprocess" (CPU-bound)
-            batch_size: Tasks per subprocess when using subprocess engine (default: 1)
+            batch_size: Maximum tasks per subprocess (default: reuse workers without a limit)
             on_progress_hook: Optional callback called on each sample completion (e.g., for watchdog ping)
             agent_label: Optional label for a single-agent run. Stored in the
                          ``variant`` field as ``"{agent_label}_run{run_id}"``.
@@ -318,6 +320,7 @@ class Evaluator:
         Returns:
             EvalResults with all results
         """
+        validate_run_options(parallel=parallel, runs=runs, batch_size=batch_size, limit=limit)
         # Determine which tests to run
         if tests:
             tests_to_run = [self.tests[t] for t in tests if t in self.tests]
@@ -350,7 +353,9 @@ class Evaluator:
             suffix += f"_p{parallel}"
         run_experiment_name = f"{self.name}_{ts}{suffix}"
         _tmpdir = tempfile.TemporaryDirectory() if no_files else None
-        experiment_dir = Path(_tmpdir.name) if no_files else self.output_dir / run_experiment_name
+        experiment_dir = (
+            Path(_tmpdir.name) if _tmpdir is not None else self.output_dir / run_experiment_name
+        )
         if not no_files:
             experiment_dir.mkdir(parents=True, exist_ok=True)
         traces_dir = experiment_dir / "traces"
@@ -370,7 +375,12 @@ class Evaluator:
             # YAML/from_config fills _model_metadata with ModelSpec dicts. The
             # documented Python API does not, so fall back to the model id
             # string — EvalMetadata.models accepts either.
-            models=[self._model_metadata.get(m, m) for m in model_ids],
+            models=[
+                ModelSpec.model_validate(self._model_metadata[m])
+                if m in self._model_metadata
+                else m
+                for m in model_ids
+            ],
             tests=[t.name for t in tests_to_run],
             runs=runs,
         )
@@ -403,7 +413,7 @@ class Evaluator:
         for label, variant_tests in labeled_tests:
             for run_id in range(1, runs + 1):
                 for test in variant_tests:
-                    tasks = test.data[:limit] if limit else test.data
+                    tasks = test.data[:limit] if limit is not None else test.data
                     if _task_id_set is not None:
                         tasks = [t for t in tasks if t.id in _task_id_set]
                     for i, task in enumerate(tasks):
@@ -528,29 +538,17 @@ class Evaluator:
             run_id=run_id,
         )
 
-        # Factory returns AgentWrapper that adapts agent to run() interface
-        if client_factory:
-            # Create fresh client per sample for better parallelism
-            def make_factory(cf=client_factory, cls=test.agent_class, method=test.method):
-                def factory():
-                    fresh_client = cf()
-                    agent_instance = cls(llm=fresh_client)
-                    return AgentWrapper(agent_instance, method)
+        agent_class = test.agent_class
+        method = test.method
 
-                return factory
-        else:
-            # Use shared client (original behavior)
-            def make_factory(c=client, cls=test.agent_class, method=test.method):
-                def factory():
-                    agent_instance = cls(llm=c)
-                    return AgentWrapper(agent_instance, method)
-
-                return factory
+        def agent_factory() -> AgentWrapper:
+            sample_client = client_factory() if client_factory is not None else client
+            return AgentWrapper(agent_class(llm=sample_client), method)
 
         # Generate unique sample_id using run_id, test name, task index, and model
         # Include model to ensure uniqueness when model loop runs within same second
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        model_short = model_id.split("/")[-1]
+        model_short = model_key(model_id)
         sample_id = f"{test.name}_{timestamp}_{run_id:02d}_{task_index:06d}_{model_short}"
 
         # Build serializable config for subprocess execution
@@ -592,7 +590,7 @@ class Evaluator:
             method=test.method,
             agent_class=test.agent_class.__name__,
             scorers=test.scorers,
-            agent_factory=make_factory(),
+            agent_factory=agent_factory,
             model=model_id,
             test_name=test.name,
             display_name=f"{test.name}/{task_copy.id}/{model_id}/run{run_id}",

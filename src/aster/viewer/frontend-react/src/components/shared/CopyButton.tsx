@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect } from "react";
 
 interface CopyButtonProps {
   text: string;
@@ -7,7 +7,12 @@ interface CopyButtonProps {
   title?: string;
 }
 
-export function CopyButton({ text, className = '', label = 'Copy', title }: CopyButtonProps) {
+export function CopyButton({
+  text,
+  className = "",
+  label = "Copy",
+  title,
+}: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -21,13 +26,13 @@ export function CopyButton({ text, className = '', label = 'Copy', title }: Copy
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      const textarea = document.createElement('textarea');
+      const textarea = document.createElement("textarea");
       textarea.value = text;
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
       document.body.appendChild(textarea);
       textarea.select();
-      document.execCommand('copy');
+      document.execCommand("copy");
       document.body.removeChild(textarea);
     }
     setCopied(true);
@@ -40,10 +45,12 @@ export function CopyButton({ text, className = '', label = 'Copy', title }: Copy
       onClick={handleCopy}
       title={title}
       className={`text-xs px-2 py-1 rounded transition-colors ${
-        copied ? 'bg-green-700 text-green-200' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+        copied
+          ? "bg-green-700 text-green-200"
+          : "bg-gray-700 text-gray-300 hover:bg-gray-600"
       } ${className}`}
     >
-      {copied ? 'Copied' : label}
+      {copied ? "Copied" : label}
     </button>
   );
 }

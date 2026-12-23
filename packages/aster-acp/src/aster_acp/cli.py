@@ -76,7 +76,7 @@ def command(
 
     nvidia_api_key = os.getenv("NVIDIA_API_KEY")
 
-    def model_factory(selected_model: str) -> "UnifiedLLM":
+    def model_factory(selected_model: str) -> UnifiedLLM:
         overrides = (
             {"api_key": nvidia_api_key}
             if nvidia_api_key and selected_model.startswith("nvidia_nim/")
@@ -84,7 +84,7 @@ def command(
         )
         return get_llm_client(selected_model, client_type=client_type, **overrides)
 
-    def llm_factory() -> "UnifiedLLM":
+    def llm_factory() -> UnifiedLLM:
         if model is None:
             raise ValueError("Choose a model in Aster before starting a conversation.")
         return model_factory(model)
