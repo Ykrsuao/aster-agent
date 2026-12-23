@@ -244,7 +244,7 @@ def _compute_retry_delay(
     delay = _calculate_delay(attempt, config, is_rate_limit)
     retry_after = retry_after_delay(error)
     if retry_after is not None:
-        capped = min(retry_after, config.max_delay) if config.max_delay > 0 else retry_after
+        capped = min(retry_after, config.max_delay)
         delay = max(delay, capped)
     return delay
 
@@ -280,6 +280,15 @@ async def with_retry(
 
     while attempt < max_total_attempts:
         try:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timeout_err = TimeoutError(
+                        f"Retry total_timeout ({config.total_timeout}s) exceeded"
+                    )
+                    _mark_retries_exhausted(timeout_err)
+                    raise timeout_err
+                return await asyncio.wait_for(func(*args, **kwargs), timeout=remaining)
             return await func(*args, **kwargs)
 
         except asyncio.CancelledError:

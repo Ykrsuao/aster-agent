@@ -631,11 +631,11 @@ class MemoryManager:
                     return ReflectionReport()  # a pass is already running — don't stack
                 self._reflecting = True
                 self._reflect_idle.clear()
-
-            self._emit(ReflectionStarted(trigger=trigger))
+                self._reflect_thread_id = threading.get_ident()
 
             def _run() -> None:
-                self._reflect_thread_id = threading.get_ident()
+                with self._reflect_lock:
+                    self._reflect_thread_id = threading.get_ident()
                 try:
                     report = self.reflection_engine.consolidate_interruptible(
                         should_stop=self._stop_reflect.is_set,
@@ -654,8 +654,24 @@ class MemoryManager:
                         self._reflect_idle.set()
 
             thread = threading.Thread(target=_run, name="memory-reflect", daemon=True)
-            self._manual_reflect_thread = thread
-            thread.start()
+            try:
+                self._emit(ReflectionStarted(trigger=trigger))
+                if self._stop_reflect.is_set():
+                    with self._reflect_lock:
+                        self._reflecting = False
+                        self._reflect_thread_id = None
+                        self._reflect_idle.set()
+                    return ReflectionReport()
+                self._manual_reflect_thread = thread
+                thread.start()
+            except BaseException:
+                with self._reflect_lock:
+                    self._reflecting = False
+                    self._reflect_thread_id = None
+                    if self._manual_reflect_thread is thread:
+                        self._manual_reflect_thread = None
+                    self._reflect_idle.set()
+                raise
             return ReflectionReport()
 
         self._emit(ReflectionStarted(trigger=trigger))

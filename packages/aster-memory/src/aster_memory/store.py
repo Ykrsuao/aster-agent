@@ -312,10 +312,16 @@ class MemoryStore:
             except OSError:
                 import shutil
 
-                with staged.open("rb") as src, destination.open("xb") as dst:
-                    shutil.copyfileobj(src, dst)
-                    dst.flush()
-                    os.fsync(dst.fileno())
+                try:
+                    with staged.open("rb") as src, destination.open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+                except FileExistsError:
+                    raise
+                except BaseException:
+                    destination.unlink(missing_ok=True)
+                    raise
         return destination
 
     def _check_embedding_contract(self) -> int | None:

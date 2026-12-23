@@ -50,34 +50,30 @@ _LOADED_SECRET_ENV_VARS: set[str] = set()
 _SENSITIVE_ENV_EXACT = frozenset(
     {
         "API_KEY",
-        "AUTH_TOKEN",
-        "ACCESS_TOKEN",
-        "REFRESH_TOKEN",
-        "SESSION_TOKEN",
-        "ID_TOKEN",
-        "CLIENT_SECRET",
-        "SECRET_KEY",
+        "TOKEN",
+        "SECRET",
         "PRIVATE_KEY",
         "PASSWORD",
         "PASSWD",
-        "ASTER_VIEWER_AUTH_TOKEN",
-        "AWS_SESSION_TOKEN",
+        "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "DATABASE_URL",
+        "GOOGLE_APPLICATION_CREDENTIALS",
     }
 )
 _SENSITIVE_ENV_SUFFIXES = (
     "_API_KEY",
-    "_AUTH_TOKEN",
-    "_ACCESS_TOKEN",
-    "_REFRESH_TOKEN",
-    "_SESSION_TOKEN",
-    "_ID_TOKEN",
-    "_CLIENT_SECRET",
+    "_TOKEN",
+    "_SECRET",
     "_SECRET_KEY",
     "_SECRET_ACCESS_KEY",
+    "_ACCESS_KEY_ID",
     "_PRIVATE_KEY",
     "_PASSWORD",
     "_PASSWD",
+    "_CREDENTIAL",
+    "_CREDENTIALS",
 )
 
 

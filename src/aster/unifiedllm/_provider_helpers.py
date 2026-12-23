@@ -289,9 +289,12 @@ async def _collect_async(
         finally:
             close = getattr(stream, "aclose", None) or getattr(raw, "aclose", None)
             if callable(close):
-                result = close()
-                if inspect.isawaitable(result):
-                    await result
+                try:
+                    close_res = close()
+                    if inspect.isawaitable(close_res):
+                        await asyncio.wait_for(asyncio.shield(close_res), timeout=2.0)
+                except BaseException:
+                    logger.debug("Failed to close provider stream in _collect_async", exc_info=True)
         result = litellm.stream_chunk_builder(
             chunks, messages=messages, logging_obj=getattr(raw, "logging_obj", None)
         )

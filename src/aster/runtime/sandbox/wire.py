@@ -17,7 +17,6 @@ import dataclasses
 import datetime
 import decimal
 import enum
-import math
 import pathlib
 import sys
 import typing
@@ -62,6 +61,7 @@ def type_key(cls: type) -> str:
 
 _MAX_DECODE_DEPTH = 64
 _MAX_NDARRAY_NDIM = 32
+_MAX_NDARRAY_ELEMENTS = 100_000_000
 
 
 class Codec:
@@ -70,26 +70,32 @@ class Codec:
     def __init__(self, types: Mapping[str, type] | None = None, *, path_transform=None) -> None:
         self.types = dict(types or {})
         self.path_transform = path_transform
-        self._decode_depth = 0
 
     def dumps(self, value: Any) -> bytes:
         return msgpack.packb(value, default=self._encode, strict_types=True)
 
     def loads(self, data: bytes, *, unmapped_fields: tuple[str, ...] = ()) -> Any:
-        if self._decode_depth >= _MAX_DECODE_DEPTH:
+        return self._loads_with_depth(data, unmapped_fields=unmapped_fields, depth=0)
+
+    def _loads_with_depth(
+        self, data: bytes, *, unmapped_fields: tuple[str, ...] = (), depth: int = 0
+    ) -> Any:
+        if depth >= _MAX_DECODE_DEPTH:
             raise CellSerializationError(
                 f"sandbox message nesting depth exceeded ({_MAX_DECODE_DEPTH})"
             )
-        self._decode_depth += 1
+        next_depth = depth + 1
         try:
-            value = msgpack.unpackb(data, ext_hook=self._decode, strict_map_key=False)
+            value = msgpack.unpackb(
+                data,
+                ext_hook=lambda code, raw: self._decode(code, raw, depth=next_depth),
+                strict_map_key=False,
+            )
             return self._map_paths(value, unmapped_fields) if self.path_transform else value
         except CellSerializationError:
             raise
         except Exception as exc:  # noqa: BLE001 - corrupt or forged stream
             raise CellSerializationError(f"malformed sandbox message ({exc})") from exc
-        finally:
-            self._decode_depth -= 1
 
     def _map_paths(self, value, unmapped_fields: tuple[str, ...] = ()):
         if isinstance(value, str):
@@ -153,8 +159,8 @@ class Codec:
             return self._ext(_NDARRAY, [descr, list(obj.shape), body])
         raise TypeError(f"cannot serialize {type(obj).__name__!r}")
 
-    def _decode(self, code: int, data: bytes) -> Any:
-        p = self.loads(data)
+    def _decode(self, code: int, data: bytes, *, depth: int = 0) -> Any:
+        p = self._loads_with_depth(data, depth=depth)
         if code == _TUPLE:
             return tuple(p)
         if code == _SET:
@@ -200,14 +206,20 @@ def _ndarray(descr: Any, shape: list[int], body: Any) -> Any:
 
     if not isinstance(shape, list) or len(shape) > _MAX_NDARRAY_NDIM:
         raise CellSerializationError("invalid ndarray shape")
-    if any(not isinstance(dim, int) or isinstance(dim, bool) or dim < 0 for dim in shape):
-        raise CellSerializationError("ndarray shape dimensions must be non-negative integers")
-    expected_elements = math.prod(shape)
+    expected_elements = 1
+    for dim in shape:
+        if not isinstance(dim, int) or isinstance(dim, bool) or dim < 0:
+            raise CellSerializationError("ndarray shape dimensions must be non-negative integers")
+        expected_elements *= dim
+        if expected_elements > _MAX_NDARRAY_ELEMENTS:
+            raise CellSerializationError("ndarray element count exceeds maximum allowed")
     dtype = np.dtype(descr)
     if dtype.hasobject:
         if not isinstance(body, (list, tuple)) or len(body) != expected_elements:
             raise CellSerializationError("ndarray object payload size does not match shape")
         return np.fromiter(body, dtype=object, count=len(body)).reshape(shape)
+    if dtype.itemsize <= 0:
+        raise CellSerializationError("ndarray dtype must have positive itemsize")
     if not isinstance(body, (bytes, bytearray, memoryview)):
         raise CellSerializationError("ndarray buffer payload must be bytes")
     if len(body) != expected_elements * dtype.itemsize:

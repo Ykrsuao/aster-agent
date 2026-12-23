@@ -114,9 +114,9 @@ _WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on WAL file growth
 
 
 def _apply_connection_pragmas(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute(f"PRAGMA journal_size_limit={_WAL_JOURNAL_SIZE_LIMIT}")
     conn.row_factory = sqlite3.Row
 
@@ -1782,7 +1782,8 @@ def delete_session(session_id: str) -> bool:
         db.execute("DELETE FROM llm_calls WHERE session_id = ?", (session_id,))
         db.execute("DELETE FROM msg_blocks WHERE session_id = ?", (session_id,))
         db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-        db.commit()
+        if started:
+            db.commit()
         return True
     except BaseException:
         if started and db.in_transaction:
@@ -1802,12 +1803,14 @@ def delete_all_sessions() -> dict[str, int]:
         db.execute("DELETE FROM llm_calls")
         db.execute("DELETE FROM msg_blocks")
         db.execute("DELETE FROM sessions")
-        db.commit()
+        if started:
+            db.commit()
     except BaseException:
         if started and db.in_transaction:
             db.rollback()
         raise
-    _checkpoint_wal_truncate(db)
+    if started:
+        _checkpoint_wal_truncate(db)
     return stats
 
 
@@ -1832,7 +1835,8 @@ def delete_sessions_by_batch(batch_id: str) -> int:
         db.execute(f"DELETE FROM llm_calls WHERE session_id IN ({placeholders})", session_ids)
         db.execute(f"DELETE FROM msg_blocks WHERE session_id IN ({placeholders})", session_ids)
         db.execute(f"DELETE FROM sessions WHERE session_id IN ({placeholders})", session_ids)
-        db.commit()
+        if started:
+            db.commit()
         return len(session_ids)
     except BaseException:
         if started and db.in_transaction:

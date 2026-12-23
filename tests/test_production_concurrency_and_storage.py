@@ -301,3 +301,111 @@ class TestSandboxWireHardening:
         )
         with pytest.raises(CellSerializationError, match="buffer size"):
             codec.loads(bad_size)
+
+        bad_zero_itemsize = msgpack.packb(
+            msgpack.ExtType(_NDARRAY, msgpack.packb(["|V0", [10, 10], b""]))
+        )
+        with pytest.raises(CellSerializationError, match="positive itemsize"):
+            codec.loads(bad_zero_itemsize)
+
+        bad_huge_shape = msgpack.packb(
+            msgpack.ExtType(_NDARRAY, msgpack.packb(["<i4", [10**6, 10**6], b""]))
+        )
+        with pytest.raises(CellSerializationError, match="maximum allowed"):
+            codec.loads(bad_huge_shape)
+        assert not hasattr(codec, "_decode_depth")
+
+    def test_delete_session_respects_outer_transaction(self, tmp_path):
+        db_file = tmp_path / "outer_tx.db"
+        orig_path = otlp_store.DB_PATH
+        otlp_store.DB_PATH = db_file
+        try:
+            otlp_store.init_db()
+            otlp_store.ingest(
+                {
+                    "resourceSpans": [
+                        {
+                            "resource": {
+                                "attributes": [
+                                    {"key": "session.id", "value": {"stringValue": "outer-s1"}}
+                                ]
+                            },
+                            "scopeSpans": [
+                                {
+                                    "spans": [
+                                        {
+                                            "traceId": "aa" * 16,
+                                            "spanId": "bb" * 8,
+                                            "name": "root",
+                                            "startTimeUnixNano": "1000",
+                                            "endTimeUnixNano": "2000",
+                                        }
+                                    ]
+                                }
+                            ],
+                        }
+                    ]
+                }
+            )
+            conn = otlp_store._get_db()
+            conn.execute("BEGIN IMMEDIATE")
+            assert otlp_store.delete_session("outer-s1") is True
+            # Outer transaction still owns commit/rollback.
+            assert conn.in_transaction
+            conn.rollback()
+            assert otlp_store.get_session_spans("outer-s1")
+        finally:
+            otlp_store.close_db(db_file)
+            otlp_store.DB_PATH = orig_path
+
+    def test_memory_reflect_rolls_back_on_thread_start_error_and_rebuild_unlinks_partial(
+        self, tmp_path
+    ):
+        import shutil
+
+        class _MemAgent(Agent, llm=FakeLLMClient()):
+            pass
+
+        cfg = MemoryConfig(
+            enabled=True,
+            db_path=tmp_path / "mem_err.sqlite",
+            reflection=ReflectionPolicy(enabled=True, background=True, trigger="manual"),
+        )
+        mgr = MemoryManager(_MemAgent(), cfg, embedder=HashingEmbedder(dim=16))
+        try:
+            with patch("threading.Thread.start", side_effect=RuntimeError("thread limit")):
+                with pytest.raises(RuntimeError, match="thread limit"):
+                    mgr.reflect(trigger="manual")
+            assert mgr._reflecting is False
+            assert mgr._reflect_idle.is_set()
+        finally:
+            mgr.uninstall()
+
+        src = tmp_path / "src_fail.sqlite"
+        dst = tmp_path / "dst_fail.sqlite"
+        emb1 = HashingEmbedder(dim=16)
+        emb2 = HashingEmbedder(dim=32)
+        store = MemoryStore(src, embedding_identity=emb1.identity, embedding_dim=emb1.dim)
+        try:
+            store.add(
+                Memory(content="hello", type=MemoryType.INFO),
+                embedding=emb1.embed("hello"),
+            )
+            with (
+                patch("os.link", side_effect=OSError(errno.EPERM, "no link")),
+                patch.object(shutil, "copyfileobj", side_effect=OSError(errno.ENOSPC, "disk full")),
+            ):
+                with pytest.raises(OSError, match="disk full"):
+                    store.rebuild_embeddings(emb2, destination=dst)
+            assert not dst.exists()
+        finally:
+            store.close()
+
+    def test_journal_post_rolls_back_pending_when_worker_start_fails(self, monkeypatch):
+        journal_mod.flush_pending(timeout=5)
+        monkeypatch.setattr(journal_mod, "_POST_WORKER", None)
+        with patch("threading.Thread.start", side_effect=RuntimeError("cannot start thread")):
+            with pytest.raises(RuntimeError, match="cannot start thread"):
+                journal_mod._post_json("http://127.0.0.1:9/fail", {"x": 1}, timeout=1.0)
+        assert not journal_mod._PENDING_THREADS
+        assert not journal_mod._POST_QUEUE

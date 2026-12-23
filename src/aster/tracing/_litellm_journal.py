@@ -311,10 +311,16 @@ def _post_json(
         _PENDING_THREADS.add(_send_impl)
         _POST_QUEUE.append(_send_impl)
         if _POST_WORKER is None or not _POST_WORKER.is_alive():
-            _POST_WORKER = threading.Thread(
+            worker = threading.Thread(
                 target=_post_worker_loop, name="aster-journal-post", daemon=True
             )
-            _POST_WORKER.start()
+            try:
+                worker.start()
+            except BaseException:
+                _PENDING_THREADS.discard(_send_impl)
+                _POST_QUEUE.pop()
+                raise
+            _POST_WORKER = worker
         _PENDING_COND.notify_all()
 
 

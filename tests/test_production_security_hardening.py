@@ -223,6 +223,62 @@ class TestViewerProductionHardening:
         )
         assert resp_timeout.status_code == 504
 
+    def test_custom_model_cannot_bypass_server_allowlist_and_inf_timeout_ignored(
+        self, viewer_client, monkeypatch
+    ):
+        monkeypatch.setenv("ASTER_VIEWER_AUTH_TOKEN", "prod-secret-token")
+        monkeypatch.delenv("ASTER_VIEWER_PLAYGROUND_ALLOW_UNCONFIGURED_MODELS", raising=False)
+        monkeypatch.setattr(trace_routes, "load_models_config", lambda: {"models": {}})
+        monkeypatch.setattr(
+            trace_routes,
+            "get_model_config",
+            lambda _m: {"endpoint": None, "api_key_env": None},
+        )
+        resp = viewer_client.post(
+            "/api/playground/inference",
+            headers={"Authorization": "Bearer prod-secret-token"},
+            json={
+                "model": "custom/unapproved",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        assert resp.status_code == 400
+
+        monkeypatch.setenv("ASTER_VIEWER_INFERENCE_TIMEOUT", "inf")
+        assert (
+            trace_routes._playground_inference_timeout()
+            == trace_routes._DEFAULT_PLAYGROUND_INFERENCE_TIMEOUT
+        )
+
+    def test_sanitize_env_strips_common_tokens_and_safe_session_rejects_windows_reserved(
+        self, tmp_path, monkeypatch
+    ):
+        from aster.tracing import _otlp_file_exporter as otlp_mod
+
+        sanitized = sanitize_subprocess_env(
+            {
+                "PATH": "/usr/bin",
+                "GITHUB_TOKEN": "ghp_123",
+                "HF_TOKEN": "hf_123",
+                "AWS_ACCESS_KEY_ID": "AKIA123",
+                "DATABASE_URL": "postgres://secret",
+            }
+        )
+        assert set(sanitized) == {"PATH"}
+
+        for bad in ("NUL", "CON", "AUX", "COM1", "sess:ads", "trail."):
+            with pytest.raises(ValueError):
+                safe_session_file(tmp_path, bad, ".jsonl")
+
+        exporter = OtlpJsonFileExporter(tmp_path)
+        bad_span = MagicMock()
+        bad_span.attributes = {"session.id": "../escape"}
+        good_span = MagicMock()
+        good_span.attributes = {"session.id": "good_session"}
+        monkeypatch.setattr(otlp_mod, "build_resource_spans", lambda _spans: [{"scopeSpans": []}])
+        assert exporter.export([bad_span, good_span]) == SpanExportResult.FAILURE
+        assert (tmp_path / "good_session.jsonl").exists()
+
 
 class TestMicrosandboxUvChecksumVerification:
     def test_install_uv_script_compiles_and_rejects_tampered_tarball(self, tmp_path):

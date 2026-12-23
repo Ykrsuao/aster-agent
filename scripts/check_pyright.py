@@ -37,10 +37,19 @@ def _run_pyright() -> dict[str, int]:
         encoding="utf-8",
         check=False,
     )
+    if proc.returncode not in (0, 1):
+        sys.stderr.write(
+            proc.stderr or proc.stdout or f"pyright failed with exit code {proc.returncode}\n"
+        )
+        raise SystemExit(proc.returncode or 2)
     if not proc.stdout.strip():
         sys.stderr.write(proc.stderr or "pyright produced no JSON output\n")
         raise SystemExit(proc.returncode or 2)
-    payload = json.loads(proc.stdout)
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"pyright produced invalid JSON ({exc}): {proc.stderr or proc.stdout}\n")
+        raise SystemExit(2) from exc
     counts: dict[str, int] = {}
     for diag in payload.get("generalDiagnostics", ()):
         if diag.get("severity") != "error":

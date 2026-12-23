@@ -8,8 +8,10 @@ Uses otlp_store for trace storage/retrieval (OTLP JSON in SQLite).
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -103,7 +105,7 @@ def _playground_inference_timeout() -> float:
     if raw:
         try:
             value = float(raw)
-            if value > 0:
+            if math.isfinite(value) and value > 0:
                 return value
         except ValueError:
             pass
@@ -700,6 +702,18 @@ def normalize_messages_for_api(messages: list[dict[str, Any]]) -> list[dict[str,
     return normalized
 
 
+async def _close_stream_best_effort(stream: Any) -> None:
+    close = getattr(stream, "aclose", None)
+    if not callable(close):
+        return
+    try:
+        res = close()
+        if inspect.isawaitable(res):
+            await asyncio.wait_for(asyncio.shield(res), timeout=2.0)
+    except BaseException:
+        log.debug("Failed to close playground response stream", exc_info=True)
+
+
 async def _collect(
     response: litellm.ModelResponse | litellm.CustomStreamWrapper,
 ) -> litellm.ModelResponse:
@@ -707,7 +721,10 @@ async def _collect(
     import litellm
 
     if isinstance(response, litellm.CustomStreamWrapper):
-        chunks = [chunk async for chunk in response]  # type: ignore
+        try:
+            chunks = [chunk async for chunk in response]  # type: ignore
+        finally:
+            await _close_stream_best_effort(response)
         result = litellm.stream_chunk_builder(chunks)
         if result is None:
             raise ValueError("stream_chunk_builder returned None for empty stream")
@@ -731,15 +748,20 @@ async def run_inference(request: InferenceRequest):
         allow_unconfigured = os.environ.get(
             "ASTER_VIEWER_PLAYGROUND_ALLOW_UNCONFIGURED_MODELS", ""
         ).strip().lower() in {"1", "true", "yes"}
-        if auth_enabled and model_config is None and not allow_unconfigured:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Model {request.model!r} is not configured on this viewer. "
-                    "Add it to the server-side models config or set "
-                    "ASTER_VIEWER_PLAYGROUND_ALLOW_UNCONFIGURED_MODELS=1."
-                ),
+        if auth_enabled and not allow_unconfigured:
+            server_models = load_models_config().get("models", {})
+            is_server_configured = (
+                isinstance(server_models, Mapping) and request.model in server_models
             )
+            if not is_server_configured:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Model {request.model!r} is not configured on this viewer. "
+                        "Add it to the server-side models config or set "
+                        "ASTER_VIEWER_PLAYGROUND_ALLOW_UNCONFIGURED_MODELS=1."
+                    ),
+                )
         normalized_messages = normalize_messages_for_api(request.messages)
         timeout = _playground_inference_timeout()
 
@@ -782,8 +804,13 @@ async def run_inference(request: InferenceRequest):
                 kwargs["api_key"] = api_key
 
         hard_timeout = timeout + min(5.0, timeout)
+        deadline = time.monotonic() + hard_timeout
         response = await asyncio.wait_for(litellm.acompletion(**kwargs), timeout=hard_timeout)
-        raw_response = await asyncio.wait_for(_collect(response), timeout=hard_timeout)  # type: ignore[arg-type]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            await _close_stream_best_effort(response)
+            raise TimeoutError("Playground inference exceeded hard timeout")
+        raw_response = await asyncio.wait_for(_collect(response), timeout=remaining)  # type: ignore[arg-type]
 
         choice = raw_response.choices[0]
         if not isinstance(choice, litellm.Choices):

@@ -447,6 +447,11 @@ class CompositeInstrumentationHooks:
                 managers.append(manager)
             except (Exception, asyncio.CancelledError) as exc:
                 if _is_active_task_cancellation(exc):
+                    for entered in reversed(managers):
+                        try:
+                            entered.__exit__(type(exc), exc, exc.__traceback__)
+                        except Exception, asyncio.CancelledError:
+                            logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
                     raise
                 logger.warning("Hook activate_agent_call failed", exc_info=True)
 
@@ -454,22 +459,32 @@ class CompositeInstrumentationHooks:
             yield
         except BaseException:
             exception_info = sys.exc_info()
+            deferred_cancel: BaseException | None = None
             for manager in reversed(managers):
                 try:
                     manager.__exit__(*exception_info)
                 except (Exception, asyncio.CancelledError) as exc:
                     if _is_active_task_cancellation(exc):
-                        raise
-                    logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
+                        if deferred_cancel is None:
+                            deferred_cancel = exc
+                    else:
+                        logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
+            if deferred_cancel is not None:
+                raise deferred_cancel from None
             raise
         else:
+            deferred_cancel = None
             for manager in reversed(managers):
                 try:
                     manager.__exit__(None, None, None)
                 except (Exception, asyncio.CancelledError) as exc:
                     if _is_active_task_cancellation(exc):
-                        raise
-                    logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
+                        if deferred_cancel is None:
+                            deferred_cancel = exc
+                    else:
+                        logger.warning("Hook activate_agent_call cleanup failed", exc_info=True)
+            if deferred_cancel is not None:
+                raise deferred_cancel
 
     def before_agent_call(
         self,

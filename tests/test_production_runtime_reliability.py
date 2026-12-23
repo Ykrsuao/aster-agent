@@ -400,3 +400,84 @@ class TestBudgetAndStrategyFixes:
         ):
             result = await agent.do_nothing()
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_retry_caps_retry_after_at_zero_max_delay_and_bounds_hung_call(self):
+        from aster.unifiedllm.retry import _compute_retry_delay
+
+        class _RateLimitErr(Exception):
+            status_code = 429
+            response = SimpleNamespace(headers={"Retry-After": "3600"})
+
+        zero_cfg = RetryConfig(max_delay=0.0, base_delay=0.0, jitter_factor=0.0)
+        assert _compute_retry_delay(_RateLimitErr(), 0, zero_cfg, is_rate_limit=True) == 0.0
+
+        async def _hang():
+            await asyncio.sleep(5)
+
+        with pytest.raises(TimeoutError):
+            await with_retry(_hang, config=RetryConfig(max_retries=2, total_timeout=0.05))
+
+    @pytest.mark.asyncio
+    async def test_collect_async_preserves_original_error_when_aclose_fails(self):
+        import litellm
+
+        from aster.unifiedllm._provider_helpers import _collect_async
+
+        class _FailingCloseStream(litellm.CustomStreamWrapper):
+            def __init__(self):
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise RuntimeError("upstream boom")
+
+            async def aclose(self):
+                raise OSError("broken close")
+
+        with pytest.raises(RuntimeError, match="upstream boom"):
+            await _collect_async(_FailingCloseStream())
+
+    @pytest.mark.asyncio
+    async def test_composite_hook_activate_exits_entered_managers_on_active_cancel(self):
+        from contextlib import contextmanager
+
+        from aster.runtime.hooks import CompositeInstrumentationHooks
+
+        exited: list[str] = []
+
+        class _FirstHook:
+            def before_agent_call(self, **kwargs):
+                return "ctx1"
+
+            @contextmanager
+            def activate_agent_call(self, context):
+                try:
+                    yield
+                finally:
+                    exited.append("first")
+
+        class _CancellingHook:
+            def before_agent_call(self, **kwargs):
+                return "ctx2"
+
+            def activate_agent_call(self, context):
+                task = asyncio.current_task()
+                assert task is not None
+                task.cancel()
+                raise asyncio.CancelledError()
+
+        comp = CompositeInstrumentationHooks(_FirstHook(), _CancellingHook())
+        ctx = comp.before_agent_call(
+            agent=None, method_name="m", args=(), kwargs={}, call_id="c1", parent_call_id=None
+        )
+
+        async def _run():
+            with comp.activate_agent_call(ctx):
+                pass
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(_run())
+        assert exited == ["first"]

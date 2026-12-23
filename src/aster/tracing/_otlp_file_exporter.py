@@ -30,6 +30,18 @@ from aster.tracing._otlp_serialize import build_resource_spans
 log = logging.getLogger(__name__)
 
 
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
 def safe_session_file(base_dir: Path, session_id: Any, suffix: str) -> Path:
     """Return ``base_dir / f"{session_id}{suffix}"`` after rejecting path traversal."""
     raw = str(session_id)
@@ -37,10 +49,13 @@ def safe_session_file(base_dir: Path, session_id: Any, suffix: str) -> Path:
         not raw
         or raw in {".", ".."}
         or "\x00" in raw
+        or ":" in raw
         or "/" in raw
         or "\\" in raw
         or (os.sep and os.sep in raw)
         or (os.altsep and os.altsep in raw)
+        or raw.endswith((" ", "."))
+        or raw.split(".", 1)[0].upper() in _WINDOWS_RESERVED_STEMS
     ):
         raise ValueError(f"Unsafe session_id for file export: {raw!r}")
     filename = f"{raw}{suffix}"
@@ -88,8 +103,14 @@ class OtlpJsonFileExporter(SpanExporter):
         """Export spans, routing each to the file matching its ``session.id``."""
         try:
             by_file: dict[Path, list[ReadableSpan]] = {}
+            had_invalid = False
             for span in spans:
-                target = self._target_file(span)
+                try:
+                    target = self._target_file(span)
+                except ValueError as e:
+                    had_invalid = True
+                    log.warning("Skipping span with unsafe session.id: %s", e)
+                    continue
                 by_file.setdefault(target, []).append(span)
 
             for target_file, file_spans in by_file.items():
@@ -102,7 +123,7 @@ class OtlpJsonFileExporter(SpanExporter):
         except Exception as e:
             log.warning("Error exporting spans: %s", e, exc_info=True)
             return SpanExportResult.FAILURE
-        return SpanExportResult.SUCCESS
+        return SpanExportResult.FAILURE if had_invalid else SpanExportResult.SUCCESS
 
     def _target_file(self, span: ReadableSpan) -> Path:
         """Determine the output file based on the span's ``session.id``."""
