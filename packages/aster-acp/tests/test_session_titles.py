@@ -3,6 +3,7 @@
 """Saved conversation pickers retain a meaningful title across ACP sessions."""
 
 import json
+from typing import Any, cast
 
 import pytest
 from acp import text_block
@@ -10,7 +11,7 @@ from acp.schema import RequestPermissionResponse, SessionInfoUpdate
 from aster_acp.server import CodingACPAdapter
 from aster_cli.sessions import SessionStore
 
-from aster.llm_types import LLMResponse, ToolCall
+from aster.llm_types import AssistantText, LLMResponse, ToolCall
 from aster.unifiedllm import FakeLLMClient
 
 
@@ -35,18 +36,17 @@ async def test_first_prompt_titles_saved_session_without_overwriting_a_title(
             scripted_responses=[
                 LLMResponse(
                     raw_response=None,
-                    content="",
-                    tool_calls=[
+                    parts=(
+                        AssistantText(text=""),
                         ToolCall(
                             id=f"call_{index}",
                             name="execute_python",
                             arguments=json.dumps(
                                 {"code": "return_result(Done(explanation='done'))"}
                             ),
-                        )
-                    ],
+                        ),
+                    ),
                     finish_reason="tool_calls",
-                    reasoning=None,
                 )
                 for index in range(2)
             ],
@@ -54,7 +54,7 @@ async def test_first_prompt_titles_saved_session_without_overwriting_a_title(
         )
 
     adapter = CodingACPAdapter(factory)
-    adapter.on_connect(Client())
+    adapter.on_connect(cast(Any, Client()))
     try:
         created = await adapter.new_session(str(tmp_path))
         if existing_title:

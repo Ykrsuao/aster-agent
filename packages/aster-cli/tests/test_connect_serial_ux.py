@@ -278,6 +278,7 @@ def test_native_enabled_false_has_no_manual_ui():
         endpoint="https://api.test/v1",
         source="https://api.test/v1/models",
     )
+    assert levels is not None
     assert set(levels) == {"high", "off"}
 
 

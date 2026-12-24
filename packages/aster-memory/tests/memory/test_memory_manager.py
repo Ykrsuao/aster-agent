@@ -112,7 +112,9 @@ def test_disabled_manager_explicit_use_initializes_resources_once(agent, tmp_pat
         assert path.exists()
         store = mgr.store
         assert mgr.store is store
-        assert store.get(mid).content == "explicit manager operation"
+        stored = store.get(mid)
+        assert stored is not None
+        assert stored.content == "explicit manager operation"
         assert mgr._unsubs == []
     finally:
         mgr.uninstall()
@@ -204,7 +206,9 @@ def test_remember_dedups_on_write(agent):
     id2 = agent.remember("identical fact about shipping releases", type="info")
     assert id1 == id2  # NOOP: reinforced the existing memory
     assert mgr.store.count() == 1
-    assert mgr.store.get(id1).reinforcement_count >= 1
+    stored = mgr.store.get(id1)
+    assert stored is not None
+    assert stored.reinforcement_count >= 1
 
 
 def test_remember_rechecks_owner_before_reinforcing(agent, monkeypatch):
@@ -216,12 +220,14 @@ def test_remember_rechecks_owner_before_reinforcing(agent, monkeypatch):
         def knn_with_new_owner(*args, **kwargs):
             matches = knn(*args, **kwargs)
             with mgr.store.edit(mid) as current:
+                assert current is not None
                 current.owner = "AnotherAgent@instance"
             return matches
 
         monkeypatch.setattr(mgr.store, "knn", knn_with_new_owner)
         assert mgr.remember("Identical fact about shipping releases.") != mid
         current = mgr.store.get(mid)
+        assert current is not None
         assert current.owner == "AnotherAgent@instance"
         assert current.reinforcement_count == 0
     finally:
@@ -249,11 +255,15 @@ def test_memory_write_keeps_ownership_check_and_mutation_together(
         monkeypatch.setattr(mgr, "_assert_writable", check_while_owner_changes)
         if operation == "forget":
             assert mgr.forget(mid)
-            assert other.get(mid).archived
+            archived = other.get(mid)
+            assert archived is not None
+            assert archived.archived
         else:
             mgr.associate(mid, "destination")
             assert other.neighbors(mid)[0].target_id == "destination"
-        assert other.get(mid).owner == mgr.owner
+        stored = other.get(mid)
+        assert stored is not None
+        assert stored.owner == mgr.owner
     finally:
         other.close()
         mgr.uninstall()
@@ -266,8 +276,10 @@ def test_update_refreshes_content_metadata(agent, content):
     try:
         mid = mgr.remember("Original content to be revised.", tags=["original"])
         before = mgr.store.get(mid)
+        assert before is not None
         assert mgr.update(mid, content=content)
         after = mgr.store.get(mid)
+        assert after is not None
         expected = Memory(content=content)
         assert after.content == content
         for field in ("size_chars", "token_len", "sentence_count"):
@@ -287,11 +299,15 @@ def test_update_reembeds_changed_tags_only_when_needed(agent, tags):
     try:
         mid = mgr.remember("A stored fact.", tags=["original"])
         original = mgr.store.get_embedding(mid)
+        assert original is not None
         assert mgr.update(mid, tags=tags)
         current = mgr.store.get(mid)
+        assert current is not None
         expected = mgr.embedder.embed(current.embedding_text())
         assert not np.allclose(original, expected)
-        np.testing.assert_allclose(mgr.store.get_embedding(mid), expected)
+        updated_emb = mgr.store.get_embedding(mid)
+        assert updated_emb is not None
+        np.testing.assert_allclose(updated_emb, expected)
         with patch.object(mgr.embedder, "embed", wraps=mgr.embedder.embed) as embed:
             assert mgr.update(mid, tags=tags, importance=9)
             embed.assert_not_called()
@@ -316,6 +332,7 @@ def test_update_preserves_changes_committed_during_embedding(
             calls.append(text)
             if len(calls) == 1:
                 with other.edit(mid) as current:
+                    assert current is not None
                     if field == "content":
                         current.tags = ["concurrently added"]
                     else:
@@ -326,13 +343,16 @@ def test_update_preserves_changes_committed_during_embedding(
         monkeypatch.setattr(mgr.embedder, "embed", embed_with_concurrent_edit)
         assert mgr.update(mid, **{field: value})
         current = other.get(mid)
+        assert current is not None
         assert getattr(current, field) == value
         assert current.tags == (value if field == "tags" else ["concurrently added"])
         assert current.content == (value if field == "content" else "Concurrently revised content.")
         assert current.recalled_count == 1
         assert current.reinforced_count == 1
         assert len(calls) == 2
-        np.testing.assert_allclose(other.get_embedding(mid), embed(current.embedding_text()))
+        updated_emb = other.get_embedding(mid)
+        assert updated_emb is not None
+        np.testing.assert_allclose(updated_emb, embed(current.embedding_text()))
     finally:
         other.close()
         mgr.uninstall()
@@ -355,6 +375,7 @@ def test_update_rechecks_record_after_embedding(agent, tmp_path, monkeypatch, ch
                 other.delete(mid)
             else:
                 with other.edit(mid) as current:
+                    assert current is not None
                     current.owner = "AnotherAgent@instance"
             return embed(text)
 
@@ -362,13 +383,17 @@ def test_update_rechecks_record_after_embedding(agent, tmp_path, monkeypatch, ch
         if change == "owner":
             with pytest.raises(PermissionError, match="cross-owner writes"):
                 mgr.update(mid, content="Updated fact.")
-            assert other.get(mid).content == "Original fact."
+            stored = other.get(mid)
+            assert stored is not None
+            assert stored.content == "Original fact."
         elif change == "delete":
             assert not mgr.update(mid, content="Updated fact.")
             assert other.get(mid) is None
         else:
             assert mgr.update(mid, content="Updated fact.")
-            assert other.get(mid).archived
+            stored = other.get(mid)
+            assert stored is not None
+            assert stored.archived
     finally:
         other.close()
         mgr.uninstall()

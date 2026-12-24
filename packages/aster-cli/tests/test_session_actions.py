@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from typing import Annotated
 
 import pytest
 from aster_cli.sessions import SessionCheckpointUnavailableError, SessionStore
@@ -19,7 +20,7 @@ from aster_cli.sessions.events import (
     SessionActionsSaved,
 )
 
-from aster import Agent
+from aster import Agent, hidden
 from aster.context_blocks.roles import Role
 from aster.interactive import AgentMessage
 from aster.runtime.event_manager import EventManager
@@ -27,7 +28,7 @@ from aster.unifiedllm import FakeLLMClient
 
 
 class ActionAgent(Agent, llm=FakeLLMClient()):
-    pass
+    completed_operations: Annotated[list[str], hidden]
 
 
 def _agent(handle):

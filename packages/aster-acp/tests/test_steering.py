@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from typing import Any, cast
 
 import pytest
 from acp import RequestError, text_block
@@ -23,7 +24,7 @@ from aster.interactive import AgentMessage, Done, NeedInput, Waiting
 from aster.runtime.actor import ActorRuntime
 from aster.skill_registry import SkillRegistry
 from aster.strategies.codeact import _ReturnResultSignal
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 from aster.unifiedllm.streaming import emit_stream
 
 
@@ -58,10 +59,8 @@ class Client:
 def response(*calls):
     return LLMResponse(
         raw_response=None,
-        content="",
-        tool_calls=list(calls),
+        parts=(AssistantText(text=""), *calls),
         finish_reason="tool_calls",
-        reasoning=None,
         usage=None,
     )
 
@@ -80,10 +79,10 @@ def done(call_id, message="Complete"):
 
 @asynccontextmanager
 async def harness(tmp_path, *responses, streaming=False):
-    llm = FakeLLMClient(responses, strict_exhaustion=True)
+    llm = FakeLLMClient(list(responses), strict_exhaustion=True)
     adapter = CodingACPAdapter(lambda: llm)
     client = Client()
-    adapter.on_connect(client)
+    adapter.on_connect(cast(Any, client))
     await adapter.initialize(1, aster={"messageStreaming": streaming})
     session_id = (await adapter.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
     session = (await adapter._sessions.get(session_id)).value
@@ -352,6 +351,7 @@ async def test_completion_is_sealed_before_async_worker_teardown(
     async with harness(tmp_path, response(final)) as (adapter, session, client, llm):
         entered, release = asyncio.Event(), asyncio.Event()
         strategy = session.dispatcher._strategy
+        assert isinstance(strategy, CodingReplyStrategy)
         original = strategy._close_sandbox
 
         async def close(worker_session):
@@ -504,21 +504,25 @@ async def test_superseded_stream_preview_is_interrupted_before_revised_commit(
             for update in client.updates
             if isinstance(update, AgentMessageChunk) and update.content.text == "Old preview"
         )
+        assert old_preview.field_meta is not None
         message_id = old_preview.field_meta["aster"]["messageId"]
         await steer(adapter, session)
         release.set()
         await turn
         messages = [update for update in client.updates if isinstance(update, AgentMessageChunk)]
+        assert all(update.field_meta is not None for update in messages)
         old_states = [
             update.field_meta["aster"]["messageState"]
             for update in messages
-            if update.field_meta["aster"]["messageId"] == message_id
+            if update.field_meta is not None
+            and update.field_meta["aster"]["messageId"] == message_id
         ]
         assert old_states == ["delta", "interrupted"]
         commits = [
             update.content.text
             for update in messages
-            if update.field_meta["aster"]["messageState"] == "complete"
+            if update.field_meta is not None
+            and update.field_meta["aster"]["messageState"] == "complete"
         ]
         assert commits == ["Revised answer"]
 

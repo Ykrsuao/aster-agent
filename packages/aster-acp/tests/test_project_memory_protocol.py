@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import yaml
 from acp import PROTOCOL_VERSION, spawn_agent_process, text_block
@@ -67,7 +68,9 @@ async def test_project_memory_survives_acp_restart_deletes_and_stays_off(tmp_pat
     client = _Client()
     async with (
         asyncio.timeout(90),
-        spawn_agent_process(client, sys.executable, str(fixture), "write", cwd=tmp_path) as (
+        spawn_agent_process(
+            cast(Any, client), sys.executable, str(fixture), "write", cwd=tmp_path
+        ) as (
             connection,
             _process,
         ),
@@ -94,7 +97,9 @@ async def test_project_memory_survives_acp_restart_deletes_and_stays_off(tmp_pat
     client = _Client()
     async with (
         asyncio.timeout(90),
-        spawn_agent_process(client, sys.executable, str(fixture), "read", cwd=tmp_path) as (
+        spawn_agent_process(
+            cast(Any, client), sys.executable, str(fixture), "read", cwd=tmp_path
+        ) as (
             connection,
             _process,
         ),
@@ -137,7 +142,9 @@ async def test_project_memory_survives_acp_restart_deletes_and_stays_off(tmp_pat
     client = _Client()
     async with (
         asyncio.timeout(90),
-        spawn_agent_process(client, sys.executable, str(fixture), "off", cwd=tmp_path) as (
+        spawn_agent_process(
+            cast(Any, client), sys.executable, str(fixture), "off", cwd=tmp_path
+        ) as (
             connection,
             _process,
         ),

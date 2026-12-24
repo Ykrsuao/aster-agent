@@ -47,6 +47,8 @@ finally:
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux PTY contract")
 @pytest.mark.parametrize("cancel", [None, "context", "input"])
 def test_real_guided_blank_catalogue_order_and_early_cancel(tmp_path, cancel):
+    if sys.platform != "linux":
+        pytest.skip("Linux PTY contract")
     import fcntl
     import pty
     import struct
@@ -135,6 +137,9 @@ def test_real_guided_blank_catalogue_order_and_early_cancel(tmp_path, cancel):
             process.wait(timeout=60)
         os.close(master)
     transcript = output.decode(errors="replace")
+    compact = "".join(
+        re.sub(r"[│┌┐└┘─┬┴├┤┼]", "", re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", transcript)).split()
+    )
     assert process.returncode == (1 if cancel else 0), transcript
     assert "SOCKET_ATTEMPTS=0" in transcript
     assert target.exists() is (cancel is None)

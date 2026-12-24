@@ -7,6 +7,7 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import litellm
@@ -116,6 +117,7 @@ async def test_turns_model_switch_and_restore_keep_original_task_allowance(tmp_p
             agent = agent_for(tmp_path, client, storage=store)
             try:
                 owner = agent._task_budget
+                assert owner is not None
                 task_id = owner.task_id
                 assert isinstance(await agent.handle({"user_messages": ["first"]}), Done)
                 agent.set_llm(other)
@@ -131,6 +133,7 @@ async def test_turns_model_switch_and_restore_keep_original_task_allowance(tmp_p
             try:
                 assert store.restore_current_snapshot(resumed)
                 resumed.refresh_host_context()
+                assert resumed._task_budget is not None
                 assert resumed._task_budget.task_id == task_id
                 assert resumed._task_budget.limits.calls == 2
                 with pytest.raises(TaskBudgetExceeded, match="calls"):
@@ -140,6 +143,7 @@ async def test_turns_model_switch_and_restore_keep_original_task_allowance(tmp_p
                 status = await registry.invoke("task-budget", "")
                 assert not status.output_to_agent and "Calls: 2 / 2" in str(status)
                 await registry.invoke("task-budget", "new")
+                assert resumed._task_budget is not None
                 assert resumed._task_budget.task_id != task_id
                 assert resumed._task_budget.limits.calls == 100
                 assert isinstance(await resumed.handle({"user_messages": ["new task"]}), Done)
@@ -159,8 +163,10 @@ async def test_new_task_does_not_clear_other_host_stop_and_is_not_an_agent_tool(
     try:
         other_stop = object()
         agent._execution_control = other_stop
+        assert agent._task_budget is not None
         old_id = agent._task_budget.task_id
         task_budget_command(agent, "new")
+        assert agent._task_budget is not None
         assert agent._task_budget.task_id != old_id
         assert agent._execution_control is other_stop
         assert "task_budget_command" not in doc(agent)
@@ -184,11 +190,13 @@ async def test_python_skill_commands_share_the_budget_and_cannot_replace_its_hos
     registry = CodingSlashCommandRegistry(agent)
     try:
         assert (await registry.invoke("probe", "")).text == "probed"
+        assert agent._task_budget is not None
         assert agent._task_budget.snapshot()["calls"] == 1
         with pytest.raises(TaskBudgetExceeded, match="calls"):
             await registry.invoke("probe", "")
         assert stub.call_count == 1
-        assert "Calls: 1 / 1" in (await registry.invoke("task-budget", "")).text
+        status_text = (await registry.invoke("task-budget", "")).text
+        assert status_text is not None and "Calls: 1 / 1" in status_text
         await registry.invoke("task-budget", "new")
         assert (await registry.invoke("probe", "")).text == "probed"
         assert stub.call_count == 2
@@ -209,6 +217,7 @@ async def test_stopped_budget_allows_persistent_host_recovery_without_refunding(
         session_id = first.id
         agent = agent_for(tmp_path, FakeLLMClient([]), storage=first.storage)
         try:
+            assert agent._task_budget is not None
             task_id = agent._task_budget.task_id
             with pytest.raises(TaskBudgetExceeded, match=reason):
                 agent._task_budget.check()
@@ -223,6 +232,7 @@ async def test_stopped_budget_allows_persistent_host_recovery_without_refunding(
         agent.skills.register("test.user_recovery", _UserRecoverySkill())
         registry = CodingSlashCommandRegistry(agent)
         try:
+            assert agent._task_budget is not None
             before = agent._task_budget.snapshot()
             status = await registry.invoke("recovery", "")
             assert action in str(status)
@@ -232,6 +242,7 @@ async def test_stopped_budget_allows_persistent_host_recovery_without_refunding(
             )
             assert "Recorded your review" in str(reviewed)
             assert not restored.actions.pending()
+            assert agent._task_budget is not None
             assert agent._task_budget.snapshot() == before
             assert before["task_id"] == task_id and before["stopped"] == reason
             with pytest.raises(TaskBudgetExceeded, match=reason):
@@ -270,7 +281,9 @@ async def test_budget_stop_during_partial_python_action_requires_review_after_sa
         "await self.llm.acall([{'role': 'user', 'content': 'child request'}])\n"
     )
     scripted = reply()
-    tool = scripted.choices[0].message.tool_calls[0].function
+    tool_calls = scripted.choices[0].message.tool_calls
+    assert tool_calls is not None
+    tool = cast(Any, tool_calls[0]).function
     tool.name = "execute_python"
     tool.arguments = json.dumps({"code": code})
     provider = AsyncMock(return_value=scripted)

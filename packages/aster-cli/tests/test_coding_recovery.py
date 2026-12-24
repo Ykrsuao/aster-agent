@@ -6,7 +6,9 @@ import asyncio
 import json
 import shlex
 import sys
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -29,7 +31,7 @@ from aster.runtime.sandbox.errors import CellTimeoutError
 from aster.strategies.codeact import CodeActStrategy
 from aster.tools._results import StreamDone, StreamEvent
 from aster.tools.shell_tools import ShellResult, ShellTools
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 def _command():
@@ -186,7 +188,7 @@ async def test_cancelled_or_timed_out_shell_effect_stays_pending_after_snapshot(
     store = SessionStore(tmp_path / "sessions")
     with store.create(session_id="partial-shell") as handle:
         backend = _PartialShell(tmp_path, timed_out=timed_out)
-        shell = ActivityShellTools(backend, EventManager(), handle.actions)
+        shell = ActivityShellTools(cast(ShellTools, backend), EventManager(), handle.actions)
 
         async def run():
             if operation == "run":
@@ -197,7 +199,9 @@ async def test_cancelled_or_timed_out_shell_effect_stays_pending_after_snapshot(
         await backend.started.wait()
         if timed_out:
             result = await task
-            assert (result[-1] if isinstance(result, list) else result).timed_out
+            last = result[-1] if isinstance(result, list) else result
+            assert isinstance(last, (ShellResult, StreamDone))
+            assert last.timed_out
         else:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -211,7 +215,9 @@ async def test_cancelled_or_timed_out_shell_effect_stays_pending_after_snapshot(
 
     with store.open("partial-shell") as resumed:
         assert resumed.actions.pending() == pending
-        resumed.actions.review(pending[0]["action_id"], "Checked exactly one appended line")
+        action_id = pending[0]["action_id"]
+        assert action_id is not None
+        resumed.actions.review(action_id, "Checked exactly one appended line")
         assert not resumed.actions.pending()
     assert (tmp_path / "append.txt").read_text(encoding="utf-8") == "once\n"
 
@@ -219,9 +225,14 @@ async def test_cancelled_or_timed_out_shell_effect_stays_pending_after_snapshot(
 async def test_closing_a_partial_shell_stream_requires_review(tmp_path):
     store = SessionStore(tmp_path / "sessions")
     with store.create(session_id="closed-stream") as handle:
-        shell = ActivityShellTools(_PartialShell(tmp_path), EventManager(), handle.actions)
+        shell = ActivityShellTools(
+            cast(ShellTools, _PartialShell(tmp_path)), EventManager(), handle.actions
+        )
         stream = shell.run_stream("append and wait")
-        assert (await anext(stream)).text == "partial"
+        first = await anext(stream)
+        assert isinstance(first, StreamEvent)
+        assert first.text == "partial"
+        assert isinstance(stream, AsyncGenerator)
         await stream.aclose()
         handle.save_current_snapshot(_RecoveryAgent(storage=handle.storage))
         assert len(handle.actions.pending()) == 1
@@ -287,7 +298,9 @@ async def test_python_result_only_keeps_interrupted_execution_pending(
         runtime = SimpleNamespace(
             agent=SimpleNamespace(cwd=tmp_path, _action_journal=handle.actions)
         )
-        returned = await CodingReplyStrategy()._execute_code(runtime, "pass", {}, None, "handle")
+        returned = await CodingReplyStrategy()._execute_code(
+            cast(Any, runtime), "pass", {}, cast(Any, None), "handle"
+        )
         assert returned is result
         handle.save_current_snapshot(_RecoveryAgent(storage=handle.storage))
         assert bool(handle.actions.pending()) is requires_review
@@ -305,7 +318,9 @@ async def test_python_cancellation_keeps_the_original_exception_and_pending_acti
             agent=SimpleNamespace(cwd=tmp_path, _action_journal=handle.actions)
         )
         with pytest.raises(asyncio.CancelledError) as raised:
-            await CodingReplyStrategy()._execute_code(runtime, "pass", {}, None, "handle")
+            await CodingReplyStrategy()._execute_code(
+                cast(Any, runtime), "pass", {}, cast(Any, None), "handle"
+            )
         assert raised.value is cancelled
         handle.save_current_snapshot(_RecoveryAgent(storage=handle.storage))
         assert len(handle.actions.pending()) == 1
@@ -325,9 +340,11 @@ async def test_native_cell_timeout_after_append_survives_normal_snapshot(tmp_pat
     llm = FakeLLMClient(
         [
             LLMResponse(
-                content="",
                 finish_reason="tool_calls",
-                tool_calls=[ToolCall(id=f"timeout-{index}", name=name, arguments=json.dumps(args))],
+                parts=(
+                    AssistantText(text=""),
+                    ToolCall(id=f"timeout-{index}", name=name, arguments=json.dumps(args)),
+                ),
             )
             for index, (name, args) in enumerate(calls)
         ],

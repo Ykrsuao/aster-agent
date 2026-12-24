@@ -7,6 +7,7 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import yaml
 from acp import PROTOCOL_VERSION, spawn_agent_process, text_block
@@ -72,7 +73,9 @@ async def test_pending_verification_survives_plain_answer_and_acp_process_restar
     client = _Client()
     async with (
         asyncio.timeout(90),
-        spawn_agent_process(client, sys.executable, str(fixture), "edit", cwd=tmp_path) as (
+        spawn_agent_process(
+            cast(Any, client), sys.executable, str(fixture), "edit", cwd=tmp_path
+        ) as (
             connection,
             _process,
         ),
@@ -95,7 +98,7 @@ async def test_pending_verification_survives_plain_answer_and_acp_process_restar
     async with (
         asyncio.timeout(90),
         spawn_agent_process(
-            restored_client, sys.executable, str(fixture), "resume", cwd=tmp_path
+            cast(Any, restored_client), sys.executable, str(fixture), "resume", cwd=tmp_path
         ) as (connection, _process),
     ):
         await connection.initialize(PROTOCOL_VERSION, aster={"runtimeControls": True})

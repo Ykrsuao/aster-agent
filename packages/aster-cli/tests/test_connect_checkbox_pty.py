@@ -46,7 +46,9 @@ def clean(text):
 
 def run_terminal(
     tmp_path, *, keys, current=(), available=KINDS, columns=40, no_color=True, help=False
-):
+) -> tuple[list[str] | None, str]:
+    if sys.platform != "linux":
+        pytest.skip("Linux PTY contract")
     import fcntl
     import pty
     import struct

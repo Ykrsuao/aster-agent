@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from aster.context_blocks.events import ToolCallEvent
 from aster.events import PythonOutput
 from aster.interactive import AgentMessage, Done, NeedInput, Waiting
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 def _completed_llm(message: str = "Finished **successfully**.") -> FakeLLMClient:
@@ -21,10 +21,10 @@ def _completed_llm(message: str = "Finished **successfully**.") -> FakeLLMClient
         [
             LLMResponse(
                 raw_response=None,
-                content="",
-                tool_calls=[
-                    ToolCall(id=f"completed-{index}", name=name, arguments=json.dumps(arguments))
-                ],
+                parts=(
+                    AssistantText(text=""),
+                    ToolCall(id=f"completed-{index}", name=name, arguments=json.dumps(arguments)),
+                ),
                 finish_reason="tool_calls",
             )
             for index, (name, arguments) in enumerate(

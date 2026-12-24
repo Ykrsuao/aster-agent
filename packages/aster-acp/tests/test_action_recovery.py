@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepared file edits must journal intent before even creating an empty file."""
 
+from typing import Any, cast
+
 import pytest
 from aster_acp._file_edits import file_edit_executor
 from aster_acp.runtime_controls import RuntimeControls
@@ -45,10 +47,11 @@ async def test_recovery_allows_bounded_reads_and_refuses_execution_in_every_mode
     with store.open(session_id) as restored:
         agent = CodingAgent(llm=FakeLLMClient([]), cwd=tmp_path, storage=restored.storage)
         agent.bind_action_journal(restored.actions)
-        controls = RuntimeControls(agent, object(), restored.id, publish=lambda _: None)
+        controls = RuntimeControls(agent, cast(Any, object()), restored.id, publish=lambda _: None)
         controls.set_permission_mode(mode)
         try:
             refusal = await controls.authorize("open('target.txt', 'a').write('again')")
+            assert refusal is not None
             assert "human review" in refusal
             code = "await self.files.read('target.txt')"
             executor = controls.file_edit_executor(code)

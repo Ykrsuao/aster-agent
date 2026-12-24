@@ -4,6 +4,7 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from acp.schema import AgentPlanUpdate
@@ -40,6 +41,7 @@ async def test_plan_snapshot_tracks_active_completed_and_blocked_steps(tmp_path)
         agent.todo.activate(second)
         update = tracker.update("Waiting for model")
         assert [entry.status for entry in update.entries] == ["completed", "in_progress"]
+        assert update.field_meta is not None
         assert update.field_meta["aster"]["tasks"]["waitReason"] == "Waiting for model"
     finally:
         await agent.close()
@@ -319,7 +321,7 @@ async def test_bridge_emits_structured_plan_and_waiting_reason_without_duplicate
 
     agent = CodingAgent(llm=FakeLLMClient(), cwd=tmp_path)
     client = Client()
-    bridge = ACPEventBridge(agent, client, "s1", structured_progress=True)
+    bridge = ACPEventBridge(agent, cast(Any, client), "s1", structured_progress=True)
     try:
         first = agent.todo.add("Check import path")
         agent.todo.activate(first)
@@ -329,6 +331,7 @@ async def test_bridge_emits_structured_plan_and_waiting_reason_without_duplicate
         plans = [update for update in client.updates if isinstance(update, AgentPlanUpdate)]
         assert len(plans) == 1
         assert plans[0].entries[0].status == "in_progress"
+        assert plans[0].field_meta is not None
         assert "Tests are running" in plans[0].field_meta["aster"]["tasks"]["waitReason"]
         assert "checks" in bridge.task_snapshot()["waitReason"]
     finally:
@@ -346,7 +349,7 @@ async def test_purpose_comment_labels_python_card_without_losing_code(tmp_path):
 
     agent = CodingAgent(llm=FakeLLMClient(), cwd=tmp_path)
     client = Client()
-    bridge = ACPEventBridge(agent, client, "s1")
+    bridge = ACPEventBridge(agent, cast(Any, client), "s1")
     code = "# Inspect parser tests\nprint('test_parser.py')"
     try:
         agent.event_manager.add(

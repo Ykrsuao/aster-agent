@@ -15,14 +15,16 @@ from aster.interactive import Done
 from aster.llm_types import LLMUsage
 from aster.skill import Skill, TextSkill
 from aster.storage.snapshot import AgentSnapshot, DynamicContextBlock
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 def _response(name, arguments, identifier="reply"):
     return LLMResponse(
-        content="",
         finish_reason="tool_calls",
-        tool_calls=[ToolCall(id=identifier, name=name, arguments=json.dumps(arguments))],
+        parts=(
+            AssistantText(text=""),
+            ToolCall(id=identifier, name=name, arguments=json.dumps(arguments)),
+        ),
     )
 
 

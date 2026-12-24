@@ -47,6 +47,7 @@ def press_after_render(monkeypatch, keys, *, output=None):
                 nonlocal sent
                 if not sent and not app.is_done:
                     sent = True
+                    assert app.loop is not None
                     app.loop.call_soon(pipe.send_text, keys)
                     app.loop.call_later(5, fail_unhandled_input)
 
@@ -99,6 +100,7 @@ def test_selecting_trust_still_requires_enter(monkeypatch, tmp_path, key):
                 if app.is_done:
                     return
                 pending_frames.append(app.renderer.last_rendered_screen)
+                assert app.loop is not None
                 if len(pending_frames) == 1:
                     app.loop.call_soon(pipe.send_text, key)
                 elif len(pending_frames) == 2:
@@ -174,6 +176,7 @@ def test_render_preserves_the_full_trust_target_and_escapes_controls(
                     }
                 )
                 color_depths.append(app.color_depth)
+                assert app.loop is not None
                 if len(screens) == 1:
                     app.loop.call_soon(pipe.send_text, "\x1b[B")
                 elif len(screens) == 2:

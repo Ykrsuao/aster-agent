@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any, cast
 
 import pytest
 from acp import RequestError, text_block
@@ -14,7 +15,7 @@ from aster_acp.server import CodingACPAdapter
 from aster_cli.sessions import SessionTurnFinished
 
 from aster.skill_registry import SkillRegistry
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 _TIMEOUT = 15
 
@@ -35,15 +36,15 @@ class _Client:
 def _response(*, source=None):
     value = {"message": "The synthetic check is complete.", "explanation": "synthetic result"}
     return LLMResponse(
-        content="",
         finish_reason="tool_calls",
-        tool_calls=[
+        parts=(
+            AssistantText(text=""),
             ToolCall(
                 id="provider-recovery-result",
                 name="execute_python" if source is not None else "return_result",
                 arguments=json.dumps({"code": source} if source is not None else {"result": value}),
-            )
-        ],
+            ),
+        ),
     )
 
 
@@ -62,7 +63,7 @@ async def adapters(tmp_path, monkeypatch):
         llm = FakeLLMClient(list(responses), strict_exhaustion=True)
         client = _Client()
         adapter = CodingACPAdapter(lambda: llm)
-        adapter.on_connect(client)
+        adapter.on_connect(cast(Any, client))
         created.append(adapter)
         return adapter, llm, client
 
@@ -77,7 +78,7 @@ async def adapters(tmp_path, monkeypatch):
 async def test_provider_failure_preserves_work_for_continuation(
     tmp_path, adapters, monkeypatch, provider_failure, restart
 ):
-    import litellm
+    from litellm.exceptions import ServiceUnavailableError, Timeout
 
     from aster.errors import GenerationError
 
@@ -101,9 +102,7 @@ async def test_provider_failure_preserves_work_for_continuation(
     original_call = llm.acall
     unavailable = True
     failures = 0
-    error_type = (
-        litellm.Timeout if provider_failure == "timeout" else litellm.ServiceUnavailableError
-    )
+    error_type = Timeout if provider_failure == "timeout" else ServiceUnavailableError
 
     async def call(*args, **kwargs):
         nonlocal failures

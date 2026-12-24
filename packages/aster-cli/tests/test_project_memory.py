@@ -199,6 +199,7 @@ async def test_memory_controls_remain_available_after_budget_stops(tmp_path, mak
                 assert not memory.inspect(memory_id)
             else:
                 assert memory.state == "ready"
+                assert result.text is not None
                 if action in {"list", "view"}:
                     assert memory_id in result.text
                 else:

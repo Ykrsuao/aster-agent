@@ -3,6 +3,8 @@
 """Interruptible consolidation: per-item stop checks, idempotent resume,
 reasoner gating, and the manager's idle-reflection bookkeeping."""
 
+from typing import cast
+
 import pytest
 from aster_memory import (
     Memory,
@@ -14,6 +16,7 @@ from aster_memory import (
 from aster_memory.config import ForgetPolicy, ReflectionPolicy
 from aster_memory.embeddings import HashingEmbedder
 from aster_memory.forgetting import ForgettingEngine
+from aster_memory.monitoring import ReflectionCompleted, ReflectionStarted
 from aster_memory.reflection import ReflectionEngine
 from aster_memory.schema import _now
 from aster_memory.store import MemoryStore
@@ -191,9 +194,18 @@ def test_manager_reflect_interruptible_events_and_maintenance(request):
     agent.remember("another fact entirely", type="info")
 
     seen = []
-    agent.event_manager.on("ReflectionStarted", lambda e: seen.append(("started", e.trigger)))
     agent.event_manager.on(
-        "ReflectionCompleted", lambda e: seen.append(("done", e.trigger, e.interrupted))
+        "ReflectionStarted", lambda e: seen.append(("started", cast(ReflectionStarted, e).trigger))
+    )
+    agent.event_manager.on(
+        "ReflectionCompleted",
+        lambda e: seen.append(
+            (
+                "done",
+                cast(ReflectionCompleted, e).trigger,
+                cast(ReflectionCompleted, e).interrupted,
+            )
+        ),
     )
 
     report = mgr.reflect_interruptible(lambda: False, trigger="idle")
@@ -225,7 +237,9 @@ def test_plain_reflect_emits_started_with_manual_trigger(request):
     mgr = MemoryManager.install(agent, config=MemoryConfig(enabled=True, path=":memory:"))
     request.addfinalizer(mgr.uninstall)
     seen = []
-    agent.event_manager.on("ReflectionStarted", lambda e: seen.append(e.trigger))
+    agent.event_manager.on(
+        "ReflectionStarted", lambda e: seen.append(cast(ReflectionStarted, e).trigger)
+    )
     mgr.reflect()
     assert seen == ["manual"]
     assert mgr.store.maintenance_history(1)[0]["report"]["trigger"] == "manual"

@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from aster.config.strategy_config import PredictConfig
 from aster.context_blocks import ResultStatus, ToolCallEvent
 from aster.events import LLMResponse
+from aster.llm_types import AssistantText
 from aster.runtime.event_manager import EventManager
 from aster.strategies.base import RuntimeServices
 from aster.strategies.predict import PredictStrategy
@@ -23,7 +24,7 @@ def test_tool_call_mode_retains_llm_response_and_appends_predict_return_result()
     """The provider turn remains canonical when a synthetic result is appended."""
     strategy = PredictStrategy(PredictConfig(output_serialization="tool_call"))
     event_manager = EventManager()
-    output = LLMResponse(content='{"value":"hello"}')
+    output = LLMResponse(parts=(AssistantText(text='{"value":"hello"}'),))
     event_manager.add(output)
 
     strategy._append_tool_call(

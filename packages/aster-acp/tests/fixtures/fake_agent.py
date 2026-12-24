@@ -8,7 +8,7 @@ import sys
 
 from aster_acp.server import serve
 
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 def pause_first_prefill() -> None:
@@ -66,10 +66,10 @@ def llm_factory() -> FakeLLMClient:
         [
             LLMResponse(
                 raw_response=None,
-                content="",
-                tool_calls=[
-                    ToolCall(id=f"smoke-{index}", name=name, arguments=json.dumps(arguments))
-                ],
+                parts=(
+                    AssistantText(text=""),
+                    ToolCall(id=f"smoke-{index}", name=name, arguments=json.dumps(arguments)),
+                ),
                 finish_reason="tool_calls",
             )
             for index, (name, arguments) in enumerate(

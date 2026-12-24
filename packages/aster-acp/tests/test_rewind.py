@@ -4,12 +4,13 @@
 
 import json
 from contextlib import suppress
+from typing import Any, cast
 
 import pytest
 from acp import RequestError, text_block
 from aster_acp.server import CodingACPAdapter
 
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 class RecordingClient:
@@ -25,16 +26,16 @@ def completed_llm():
         [
             LLMResponse(
                 raw_response=None,
-                content="",
-                tool_calls=[
+                parts=(
+                    AssistantText(text=""),
                     ToolCall(
                         id=f"done-{index}",
                         name="return_result",
                         arguments=json.dumps(
                             {"result": {"message": "Completed.", "explanation": "done"}}
                         ),
-                    )
-                ],
+                    ),
+                ),
                 finish_reason="tool_calls",
             )
             for index in range(8)
@@ -55,7 +56,7 @@ async def adapter_factory(tmp_path, monkeypatch):
 
     def make(factory=completed_llm):
         adapter = CodingACPAdapter(factory)
-        adapter.on_connect(RecordingClient())
+        adapter.on_connect(cast(Any, RecordingClient()))
         built.append(adapter)
         return adapter
 

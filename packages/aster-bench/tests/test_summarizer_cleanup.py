@@ -12,7 +12,7 @@ from aster_bench.rlm_bench_agent import RLMBenchAgent
 from aster.events import Message
 from aster.interactive import SummarizationConfig
 from aster.runtime.middleware import LLMCallContext
-from aster.unifiedllm import FakeLLMClient, LLMResponse, LLMUsage
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, LLMUsage
 
 
 @pytest.mark.asyncio
@@ -36,7 +36,7 @@ async def test_close_drains_pending_summary_before_shell_and_shared_client(
     original_shell_close = agent.shell.close
     closed = []
 
-    async def summary_call(*args, **kwargs):
+    async def summary_call(*args, **kwargs) -> LLMResponse:
         entered.set()
         try:
             await asyncio.Event().wait()
@@ -45,6 +45,7 @@ async def test_close_drains_pending_summary_before_shell_and_shared_client(
             cleaning.set()
             await release.wait()
             cancelled.set()
+        return LLMResponse()
 
     async def close_shell():
         assert cancelled.is_set(), "shell closed before summary task drained"
@@ -69,7 +70,9 @@ async def test_close_drains_pending_summary_before_shell_and_shared_client(
     )
 
     async def complete(request):
-        request.response = LLMResponse(content="parent", usage=LLMUsage(input_tokens=1000))
+        request.response = LLMResponse(
+            parts=(AssistantText(text="parent"),), usage=LLMUsage(input_tokens=1000)
+        )
         return request
 
     parent_call = asyncio.create_task(agent.event_manager.run_middleware("llm_call", ctx, complete))

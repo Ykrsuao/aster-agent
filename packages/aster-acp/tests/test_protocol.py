@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from acp import PROTOCOL_VERSION, spawn_agent_process, text_block
@@ -48,26 +49,27 @@ async def test_provider_diagnostics_do_not_corrupt_protocol_stdout(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
-    diagnostics = asyncio.create_task(process.stderr.read())
+    stdin, stdout, err = process.stdin, process.stdout, process.stderr
+    assert stdin is not None and stdout is not None and err is not None
+    diagnostics = asyncio.create_task(err.read())
 
     async def request(request_id, method, params):
-        process.stdin.write(
+        stdin.write(
             (
                 json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
                 + "\n"
             ).encode()
         )
-        await process.stdin.drain()
+        await stdin.drain()
         while True:
-            line = await asyncio.wait_for(process.stdout.readline(), timeout=_HANG_TIMEOUT)
+            line = await asyncio.wait_for(stdout.readline(), timeout=_HANG_TIMEOUT)
             assert line, (await diagnostics).decode("utf-8", errors="replace")
             message = json.loads(line)
             if message.get("method") == "session/request_permission":
                 answer = {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
                 reply = {"jsonrpc": "2.0", "id": message["id"], "result": answer}
-                process.stdin.write((json.dumps(reply) + "\n").encode())
-                await process.stdin.drain()
+                stdin.write((json.dumps(reply) + "\n").encode())
+                await stdin.drain()
                 continue
             if message.get("id") == request_id:
                 assert "error" not in message, message
@@ -101,10 +103,10 @@ async def test_provider_diagnostics_do_not_corrupt_protocol_stdout(
         )
         assert history["_meta"]["aster"]["inputHistory"] == ["run smoke test"]
         assert [item["sessionId"] for item in history["sessions"]] == [session["sessionId"]]
-        process.stdin.close()
+        stdin.close()
         await asyncio.wait_for(process.wait(), timeout=_HANG_TIMEOUT)
         # Every remaining notification must also be a complete JSON-RPC line.
-        for line in (await process.stdout.read()).splitlines():
+        for line in (await stdout.read()).splitlines():
             json.loads(line)
         stderr = (await diagnostics).decode("utf-8", errors="replace")
         assert "PROVIDER_INITIALIZATION_DIAGNOSTIC" in stderr
@@ -151,7 +153,7 @@ def test_protocol_subprocess_imports_this_checkout(tmp_path):
 
 class _RecordingClient:
     def __init__(self) -> None:
-        self.updates: list[tuple[str, object]] = []
+        self.updates: list[tuple[str, Any]] = []
         self.update_received = asyncio.Event()
         self.tool_started = asyncio.Event()
         self.commands_updated = asyncio.Event()
@@ -295,9 +297,10 @@ async def test_acp_subprocess_mcp_stdio_reload_resume_and_cleanup(tmp_path, monk
     backend_cwd = tmp_path / "backend"
     backend_cwd.mkdir()
     async with spawn_agent_process(
-        client, sys.executable, str(fixture), "--mcp", cwd=backend_cwd
+        cast(Any, client), sys.executable, str(fixture), "--mcp", cwd=backend_cwd
     ) as (connection, _process):
         initialized = await connection.initialize(PROTOCOL_VERSION)
+        assert initialized.field_meta is not None
         assert initialized.field_meta["aster"]["mcp"] is True
         session = await connection.new_session(str(tmp_path))
         status = await _wait_for_mcp_status(connection, session.session_id)
@@ -371,7 +374,7 @@ async def test_acp_subprocess_mcp_trust_and_client_precedence(tmp_path, monkeypa
     )
     fixture = Path(__file__).parent / "fixtures" / "fake_agent.py"
     async with spawn_agent_process(
-        _RecordingClient(), sys.executable, str(fixture), "--enforce-trust", cwd=tmp_path
+        cast(Any, _RecordingClient()), sys.executable, str(fixture), "--enforce-trust", cwd=tmp_path
     ) as (connection, _process):
         await connection.initialize(PROTOCOL_VERSION)
         session = await connection.new_session(str(tmp_path))
@@ -419,7 +422,7 @@ async def test_acp_subprocess_mcp_close_cancels_inflight_work(tmp_path, monkeypa
     )
     fixture = Path(__file__).parent / "fixtures" / "fake_agent.py"
     async with spawn_agent_process(
-        _RecordingClient(), sys.executable, str(fixture), "--mcp", cwd=tmp_path
+        cast(Any, _RecordingClient()), sys.executable, str(fixture), "--mcp", cwd=tmp_path
     ) as (connection, _process):
         await connection.initialize(PROTOCOL_VERSION)
         session = await connection.new_session(str(tmp_path))
@@ -451,6 +454,7 @@ async def test_acp_subprocess_mcp_close_cancels_inflight_work(tmp_path, monkeypa
                 ):
                     await asyncio.sleep(0.02)
             if operation == "call":
+                assert not isinstance(result, BaseException)
                 assert result.stop_reason == "cancelled"
             else:
                 assert isinstance(result, Exception)
@@ -523,7 +527,7 @@ async def test_acp_subprocess_mcp_http_credentials_errors_and_recovery(tmp_path,
             client = _RecordingClient()
             fixture = Path(__file__).parent / "fixtures" / "fake_agent.py"
             async with spawn_agent_process(
-                client, sys.executable, str(fixture), "--mcp", cwd=tmp_path
+                cast(Any, client), sys.executable, str(fixture), "--mcp", cwd=tmp_path
             ) as (connection, _process):
                 await connection.initialize(PROTOCOL_VERSION)
                 session = await connection.new_session(str(tmp_path))
@@ -611,7 +615,7 @@ async def test_acp_subprocess_transcript(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "isolated-home"))
     monkeypatch.delenv("ASTER_SETTINGS", raising=False)
     _write_protocol_skill(tmp_path)
-    incoming: list[dict[str, object]] = []
+    incoming: list[dict[str, Any]] = []
 
     async with spawn_agent_process(
         client,  # type: ignore[arg-type]
@@ -806,6 +810,7 @@ async def test_acp_subprocess_closes_a_session_over_the_wire(tmp_path):
                 timeout=_HANG_TIMEOUT,
             )
 
+    assert initialized.agent_capabilities is not None
     capabilities = initialized.agent_capabilities.session_capabilities
     assert capabilities is not None and capabilities.close is not None
 
@@ -874,7 +879,7 @@ async def test_acp_sandbox_subprocess_runs_python_in_linux_guest(tmp_path):
     client = _RecordingClient()
     fixture = Path(__file__).parent / "fixtures" / "fake_agent.py"
     async with spawn_agent_process(
-        client, sys.executable, str(fixture), "--sandbox", cwd=tmp_path
+        cast(Any, client), sys.executable, str(fixture), "--sandbox", cwd=tmp_path
     ) as (connection, process):
         await connection.initialize(PROTOCOL_VERSION)
         session = await connection.new_session(str(tmp_path))
@@ -901,7 +906,7 @@ async def test_acp_sandbox_subprocess_cancels_running_guest(tmp_path):
     client = _RecordingClient()
     fixture = Path(__file__).parent / "fixtures" / "fake_agent.py"
     async with spawn_agent_process(
-        client, sys.executable, str(fixture), "--sandbox", "--blocking", cwd=tmp_path
+        cast(Any, client), sys.executable, str(fixture), "--sandbox", "--blocking", cwd=tmp_path
     ) as (connection, process):
         await connection.initialize(PROTOCOL_VERSION)
         session = await connection.new_session(str(tmp_path))
@@ -921,7 +926,7 @@ async def test_acp_sandbox_cancels_before_setup_then_reuses_session(tmp_path):
     client = _RecordingClient()
     fixture = Path(__file__).parent / "fixtures" / "fake_agent.py"
     async with spawn_agent_process(
-        client,
+        cast(Any, client),
         sys.executable,
         str(fixture),
         "--sandbox",

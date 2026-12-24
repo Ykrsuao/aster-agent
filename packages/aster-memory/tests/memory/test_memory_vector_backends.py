@@ -10,6 +10,7 @@ import shutil
 import sys
 from contextlib import closing
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import Mock
 
 import numpy as np
@@ -25,12 +26,15 @@ from aster_memory import (
 from aster_memory.embeddings import HashingEmbedder
 from aster_memory.schema import Memory, MemoryType
 from aster_memory.store import MemoryStore
+from aster_memory.vector_backends import ChromaVectorIndex, SqliteVecVectorIndex
 
 from aster import Agent
 from aster.unifiedllm import FakeLLMClient
 
+type Backend = Literal["numpy", "sqlite_vec", "chroma_embedded", "chroma_http"]
+
 DIM = 64
-ALL_BACKENDS = ["numpy", "sqlite_vec", "chroma_embedded", "chroma_http"]
+ALL_BACKENDS: list[Backend] = ["numpy", "sqlite_vec", "chroma_embedded", "chroma_http"]
 
 
 def _require(backend: str) -> None:
@@ -42,7 +46,7 @@ def _require(backend: str) -> None:
         pytest.skip("chroma_http needs a running server")
 
 
-def _store(backend: str) -> MemoryStore:
+def _store(backend: Backend) -> MemoryStore:
     _require(backend)
     return MemoryStore(":memory:", vector_config=VectorConfig(backend=backend), embedding_dim=DIM)
 
@@ -252,6 +256,9 @@ def test_chroma_namespace_isolates_stores_and_reuses_the_same_store(fake_chroma,
         config, dim=2, path=str(tmp_path / "memory.sqlite"), namespace="a" * 32
     )
     second = make_vector_index(config, dim=3, path=str(tmp_path / "memory.db"), namespace="b" * 32)
+    assert isinstance(first, ChromaVectorIndex)
+    assert isinstance(reopened, ChromaVectorIndex)
+    assert isinstance(second, ChromaVectorIndex)
     assert first._collection is reopened._collection
     assert first._collection is not second._collection
     assert first._collection.name.startswith("shared-")
@@ -266,6 +273,9 @@ def test_chroma_without_namespace_keeps_persistent_names_and_isolates_ephemeral(
     persistent = make_vector_index(config, dim=2, path="memory.sqlite")
     first = make_vector_index(config, dim=2)
     second = make_vector_index(config, dim=2)
+    assert isinstance(persistent, ChromaVectorIndex)
+    assert isinstance(first, ChromaVectorIndex)
+    assert isinstance(second, ChromaVectorIndex)
     assert persistent._collection.name == "shared"
     assert first._collection is not second._collection
 
@@ -274,6 +284,8 @@ def test_chroma_bound_ephemeral_namespace_is_stable(fake_chroma):
     config = VectorConfig(backend="chroma_embedded", collection="shared")
     first = make_vector_index(config, dim=2, namespace="a" * 32)
     reopened = make_vector_index(config, dim=2, namespace="A" * 32)
+    assert isinstance(first, ChromaVectorIndex)
+    assert isinstance(reopened, ChromaVectorIndex)
     assert first._collection is reopened._collection
 
 
@@ -283,6 +295,9 @@ def test_sqlite_vec_namespace_isolates_tables(fake_sqlite_vec):
     first = make_vector_index(config, dim=2, conn=conn, namespace="a" * 32)
     reopened = make_vector_index(config, dim=2, conn=conn, namespace="A" * 32)
     second = make_vector_index(config, dim=3, conn=conn, namespace="b" * 32)
+    assert isinstance(first, SqliteVecVectorIndex)
+    assert isinstance(reopened, SqliteVecVectorIndex)
+    assert isinstance(second, SqliteVecVectorIndex)
     assert first._table == reopened._table == f"vec_memories_{'a' * 32}"
     assert second._table == f"vec_memories_{'b' * 32}"
     statements = [call.args[0] for call in conn.execute.call_args_list]
@@ -294,6 +309,7 @@ def test_sqlite_vec_namespace_isolates_tables(fake_sqlite_vec):
 
 def test_sqlite_vec_without_namespace_keeps_table_name(fake_sqlite_vec):
     index = make_vector_index(VectorConfig(backend="sqlite_vec"), dim=2, conn=Mock())
+    assert isinstance(index, SqliteVecVectorIndex)
     assert index._table == "vec_memories"
 
 
@@ -328,6 +344,7 @@ def test_chroma_store_isolates_copied_or_fresh_databases(
     }
     with closing(MemoryStore(source_path, **options)) as initial:
         initial.add(Memory(id="original", content="original"), np.array([1.0, 0.0]))
+        assert isinstance(initial._index, ChromaVectorIndex)
         initial_collection = initial._index._collection.name
     if copy_database:
         shutil.copyfile(source_path, other_path)
@@ -336,6 +353,8 @@ def test_chroma_store_isolates_copied_or_fresh_databases(
         closing(MemoryStore(source_path, **options)) as source,
         closing(MemoryStore(other_path, **options)) as other,
     ):
+        assert isinstance(source._index, ChromaVectorIndex)
+        assert isinstance(other._index, ChromaVectorIndex)
         assert source._index._collection.name == initial_collection
         other.add(Memory(id="other-only", content="other only"), np.array([0.0, 1.0]))
 
@@ -361,4 +380,6 @@ def test_chroma_namespace_normalizes_store_paths(
     config = VectorConfig(backend=backend, collection="shared")
     first = make_vector_index(config, dim=2, path=path, namespace="a" * 32)
     reopened = make_vector_index(config, dim=2, path=alias_path, namespace="a" * 32)
+    assert isinstance(first, ChromaVectorIndex)
+    assert isinstance(reopened, ChromaVectorIndex)
     assert first._collection is reopened._collection

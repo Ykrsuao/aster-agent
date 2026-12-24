@@ -85,6 +85,7 @@ async def test_configuration_sources_and_duplicate_clients_are_session_scoped(tm
         new=AsyncMock(return_value=LookupTools()),
     ) as create:
         async with session(tmp_path, servers=forwarded) as (adapter, sid, runtime, llm, init):
+            assert init.field_meta is not None
             assert init.field_meta["aster"]["mcp"] is True
             snapshot = await status(adapter, sid)
             assert snapshot["servers"] == [
@@ -99,6 +100,7 @@ async def test_configuration_sources_and_duplicate_clients_are_session_scoped(tm
             ]
             assert any("same name" in warning for warning in snapshot["warnings"])
             assert create.await_count == 1
+            assert create.await_args is not None
             assert create.await_args.kwargs["command"] == "client-server"
             assert create.await_args.kwargs["cwd"] == str(tmp_path.resolve())
             assert create.await_args.kwargs["safe_errors"] is True
@@ -143,6 +145,7 @@ async def test_untrusted_project_is_not_read_but_user_configuration_remains_avai
             assert "private-project-name" not in json.dumps(snapshot)
             assert "private-metadata-error" not in json.dumps(snapshot)
             assert snapshot["warnings"]
+            assert create.await_args is not None
             assert create.await_args.kwargs["command"] == "user-server"
 
 
@@ -164,6 +167,7 @@ async def test_failed_discovery_is_safe_and_reconnect_reads_updated_configuratio
             create.return_value = LookupTools()
             snapshot = await reconnect(adapter, sid)
             assert snapshot["servers"][0]["state"] == "ready"
+            assert create.await_args is not None
             assert create.await_args.kwargs["command"] == "repaired-server"
             assert "mcp.lookup" in runtime.value.agent.skills.activated()
             assert llm.call_count == 0
@@ -215,6 +219,7 @@ async def test_reconnect_waits_for_startup_before_applying_updated_configuration
             started.set()
             await release.wait()
             return old_tool
+        assert runtime.value.mcp_startup_task is not None
         await runtime.value.mcp_startup_task
         return new_tool
 
@@ -236,6 +241,7 @@ async def test_reconnect_waits_for_startup_before_applying_updated_configuration
                 assert not operation.done()
                 release.set()
                 snapshot = await asyncio.wait_for(operation, 1)
+                assert runtime.value.mcp_startup_task is not None
                 await runtime.value.mcp_startup_task
                 if disable:
                     assert snapshot["servers"][0]["state"] == "disabled"
@@ -323,6 +329,7 @@ async def test_closing_reconnect_before_bootstrap_does_not_wait_for_late_discove
             await asyncio.wait_for(requested.wait(), 1)
             closing = asyncio.create_task(adapter.close_session(sid))
             try:
+                assert runtime.value.mcp is not None
                 async with asyncio.timeout(1):
                     while not runtime.value.mcp.is_closed:
                         await asyncio.sleep(0)
@@ -386,6 +393,7 @@ async def test_call_outcomes_update_availability_without_stale_notifications(tmp
         new=AsyncMock(side_effect=[LookupTools(), LookupTools()]),
     ) as create:
         async with session(tmp_path) as (adapter, sid, _, _, _):
+            assert create.await_args is not None
             observe = create.await_args.kwargs["call_observer"]
             observe(MCPCallEvent("lookup", "failed", "MCP server is unavailable."))
             assert (await status(adapter, sid))["servers"][0]["state"] == "failed"
@@ -593,6 +601,7 @@ async def test_disabled_or_invalid_servers_do_not_reserve_a_python_attribute(tmp
             snapshot = await status(adapter, sid)
             assert snapshot["servers"][1]["state"] == "ready"
             assert create.await_count == 1
+            assert create.await_args is not None
             assert create.await_args.args[0] == "foo_bar"
 
 
@@ -615,7 +624,9 @@ async def test_mcp_cannot_replace_agent_methods_or_fields(tmp_path, name):
 async def test_unsupported_first_client_blocks_same_name_fallback(tmp_path, later_client):
     configure(get_user_dir(".mcp.json"), {"lookup": {"command": "user-server"}})
     configure(tmp_path / ".mcp.json", {"lookup": {"command": "project-server"}})
-    servers = [AcpMcpServer(name="lookup", id="proxy-lookup", type="acp")]
+    servers: list[AcpMcpServer | McpServerStdio] = [
+        AcpMcpServer(name="lookup", id="proxy-lookup", type="acp")
+    ]
     if later_client:
         servers.append(McpServerStdio(name="lookup", command="later-client", args=[], env=[]))
     with patch(

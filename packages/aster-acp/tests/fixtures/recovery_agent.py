@@ -13,7 +13,7 @@ from pathlib import Path
 from aster_acp.server import serve
 from aster_cli.sessions.actions import SessionActions
 
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 mode, phase, signal_path, operation = sys.argv[1:5]
 target = "'append.txt'" if operation == "shell" else "self.cwd / 'append.txt'"
@@ -35,9 +35,15 @@ append = (
 if mode == "crash":
     original_finish = SessionActions.finish
 
-    def pause_after_effect(self, action_id, *, outcome):
+    def pause_after_effect(
+        self: SessionActions,
+        action_id: str,
+        *,
+        outcome: str,
+        requires_review: bool = False,
+    ) -> None:
         if phase == "outcome":
-            original_finish(self, action_id, outcome=outcome)
+            original_finish(self, action_id, outcome=outcome, requires_review=requires_review)
         if sys.platform == "win32":
             import mmap
 
@@ -83,10 +89,10 @@ def llm_factory():
     return FakeLLMClient(
         [
             LLMResponse(
-                content="",
-                tool_calls=[
-                    ToolCall(id=f"{mode}-{index}", name=name, arguments=json.dumps(arguments))
-                ],
+                parts=(
+                    AssistantText(text=""),
+                    ToolCall(id=f"{mode}-{index}", name=name, arguments=json.dumps(arguments)),
+                ),
                 finish_reason="tool_calls",
             )
             for index, (name, arguments) in enumerate(calls)

@@ -101,6 +101,9 @@ async def test_hardlinked_files_are_refused_without_symlink_privileges(tmp_path)
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Native Windows junction boundary")
 async def test_windows_junctions_are_not_traversed(tmp_path):
+    if sys.platform != "win32":
+        pytest.skip("Native Windows junction boundary")
+
     import _winapi
 
     root = tmp_path / "workspace"
@@ -120,6 +123,9 @@ async def test_windows_junctions_are_not_traversed(tmp_path):
 
 @pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="POSIX special files")
 async def test_fifo_is_refused_without_blocking(tmp_path):
+    if sys.platform != "linux" and sys.platform != "darwin":
+        pytest.skip("POSIX special files")
+
     os.mkfifo(tmp_path / "pipe")
     reader = WorkspaceFiles(tmp_path)
     with pytest.raises(PermissionError):

@@ -8,7 +8,7 @@ from aster_cli.coding.agent import CodingAgent
 
 from aster.interactive import SummarizationConfig
 from aster.storage.snapshot import AgentSnapshot
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 async def test_coding_cache_diagnostics_can_observe_without_a_wire_transport(tmp_path, monkeypatch):
@@ -17,17 +17,17 @@ async def test_coding_cache_diagnostics_can_observe_without_a_wire_transport(tmp
     llm = FakeLLMClient(
         [
             LLMResponse(
-                content="",
                 finish_reason="tool_calls",
-                tool_calls=[
+                parts=(
+                    AssistantText(text=""),
                     ToolCall(
                         id="reply",
                         name="return_result",
                         arguments=json.dumps(
                             {"result": {"message": "Hello", "explanation": "Replied"}}
                         ),
-                    )
-                ],
+                    ),
+                ),
             )
         ],
         strict_exhaustion=True,

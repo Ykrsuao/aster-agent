@@ -6,6 +6,7 @@ import asyncio
 import io
 import sys
 from contextlib import nullcontext
+from typing import Any, cast
 
 import pytest
 from aster_acp._stdio import diagnostic_stdout, protocol_streams
@@ -94,7 +95,7 @@ async def test_windows_protocol_writer_keeps_original_binary_output_after_redire
     monkeypatch.setattr(sys, "platform", "win32")
     reader = asyncio.StreamReader()
     sdk_writer = asyncio.StreamWriter(
-        acp.stdio._StdoutTransport(),
+        cast(Any, acp.stdio._StdoutTransport()),
         acp.stdio._WritePipeProtocol(),
         None,
         asyncio.get_running_loop(),

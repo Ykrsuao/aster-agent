@@ -136,7 +136,7 @@ async def test_imported_timestamps_preserve_sessions_and_input_history(
         path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in store.root.glob("*.db")
     }
 
-    def factory():
+    def factory(*_args):
         raise AssertionError("Listing saved sessions must not construct a model or agent")
 
     adapter = CodingACPAdapter(factory, model_factory=factory)
@@ -159,6 +159,7 @@ async def test_imported_timestamps_preserve_sessions_and_input_history(
             ("imported input", 1800000000.25)
         ]
         assert store.load_turns("healthy")[0].timestamp == 1700000000.0
+        assert page.field_meta is not None
         assert page.field_meta["aster"]["inputHistory"] == ["historical input", "imported input"]
         assert adapter._client is None
     finally:

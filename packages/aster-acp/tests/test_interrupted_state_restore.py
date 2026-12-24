@@ -5,6 +5,7 @@
 import asyncio
 import json
 import time
+from typing import Any, cast
 
 import pytest
 from acp import text_block
@@ -13,7 +14,7 @@ from aster_acp._foreground_turn import ForegroundTurn
 from aster_acp.server import CodingACPAdapter
 
 from aster.skill_registry import SkillRegistry
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 class _Client:
@@ -26,15 +27,15 @@ class _Client:
 
 def _response(tool_id):
     return LLMResponse(
-        content="",
-        finish_reason="tool_calls",
-        tool_calls=[
+        parts=(
+            AssistantText(text=""),
             ToolCall(
                 id=tool_id,
                 name="return_result",
                 arguments=json.dumps({"result": {"message": "Saved", "explanation": "Saved"}}),
-            )
-        ],
+            ),
+        ),
+        finish_reason="tool_calls",
     )
 
 
@@ -53,7 +54,7 @@ async def adapters(tmp_path, monkeypatch):
     def make(*responses):
         llm = FakeLLMClient(list(responses), strict_exhaustion=True)
         adapter = CodingACPAdapter(lambda: llm)
-        adapter.on_connect(_Client())
+        adapter.on_connect(cast(Any, _Client()))
         created.append(adapter)
         return adapter, llm
 
@@ -134,11 +135,13 @@ async def test_acp_cancellation_snapshot_keeps_a_partial_python_effect_pending(t
         "    stream.write('once\\n')\nawait asyncio.sleep(3600)"
     )
     response = LLMResponse(
-        content="",
+        parts=(
+            AssistantText(text=""),
+            ToolCall(
+                id="partial-cell", name="execute_python", arguments=json.dumps({"code": code})
+            ),
+        ),
         finish_reason="tool_calls",
-        tool_calls=[
-            ToolCall(id="partial-cell", name="execute_python", arguments=json.dumps({"code": code}))
-        ],
     )
     adapter, _ = adapters(response)
     session_id = (await adapter.new_session(str(tmp_path))).session_id

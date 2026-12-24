@@ -15,6 +15,7 @@ from aster_acp.server import CodingACPAdapter
 
 from aster.context_blocks.events import ToolCallEvent
 from aster.errors import GenerationError
+from aster.llm_types import AssistantText
 from aster.strategies.codeact import OUTPUT_TOKENS_EXHAUSTED_MESSAGE
 from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
 
@@ -30,18 +31,17 @@ def _reply_llm(*answers: str) -> FakeLLMClient:
         responses.append(
             LLMResponse(
                 raw_response=None,
-                content="",
-                tool_calls=[
+                parts=(
+                    AssistantText(text=""),
                     ToolCall(
                         id=f"fake-reply-{index}",
                         name="return_result",
                         arguments=json.dumps(
                             {"result": {"message": answer, "explanation": "complete"}}
                         ),
-                    )
-                ],
+                    ),
+                ),
                 finish_reason="tool_calls",
-                reasoning=None,
                 usage=None,
             )
         )
@@ -483,7 +483,9 @@ async def test_late_events_from_old_prompt_do_not_change_new_prompt_progress(
             ),
             record=False,
         )
-        session.agent.event_manager.add(LLMResponse(content="Late old response"), record=False)
+        session.agent.event_manager.add(
+            LLMResponse(parts=(AssistantText(text="Late old response"),)), record=False
+        )
 
     async def submit_with_late_callback(text):
         # create_task inherits the actual old prompt's context. Its callback

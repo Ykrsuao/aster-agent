@@ -25,7 +25,9 @@ def observed_events():
     return manager, events
 
 
-def _executor(code, cwd, event_manager, *, max_file_bytes=4096, timeout=1, host_path=None):
+def _executor(
+    code, cwd, event_manager, *, max_file_bytes=4096, timeout: float | None = 1, host_path=None
+):
     executor = file_edit_executor(
         code,
         cwd=cwd,

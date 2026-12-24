@@ -3,6 +3,7 @@
 """ACP exposes budget stops and host commands without spending another model call."""
 
 import json
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import litellm
@@ -66,7 +67,7 @@ async def test_acp_budget_stop_is_durable_and_explicit_new_reenables_dispatch(
     monkeypatch.setattr(litellm, "acompletion", stub)
     client = Client()
     adapter = CodingACPAdapter(lambda: CompletionClient("test-model"))
-    adapter.on_connect(client)
+    adapter.on_connect(cast(Any, client))
     try:
         await adapter.initialize(PROTOCOL_VERSION)
         created = await adapter.new_session(str(tmp_path))
@@ -78,7 +79,9 @@ async def test_acp_budget_stop_is_durable_and_explicit_new_reenables_dispatch(
         task_id = owner.task_id
         stopped = await adapter.prompt(created.session_id, [text_block("continue")])
         assert stopped.stop_reason == "end_turn" and stub.call_count == 1
-        assert runtime.value.handle.storage.load_task_budget()["stopped"] == "calls"
+        task_budget = runtime.value.handle.storage.load_task_budget()
+        assert task_budget is not None
+        assert task_budget["stopped"] == "calls"
         assert any(
             isinstance(update, AgentMessageChunk) and "Task budget stopped" in update.content.text
             for update in client.updates

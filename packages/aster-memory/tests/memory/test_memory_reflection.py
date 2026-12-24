@@ -313,6 +313,7 @@ def test_reconsolidation_discards_result_after_source_changes(
                 other.archive(originals[0].id)
             else:
                 with other.edit(originals[0].id) as current:
+                    assert current is not None
                     if change == "content":
                         current.content = "deployment host delta"
                     else:
@@ -331,14 +332,20 @@ def test_reconsolidation_discards_result_after_source_changes(
             monkeypatch.setattr(emb, "embed", embed_after_change)
         assert _engine(store, emb, recon_threshold=0)._reconsolidate(reconcile) == (0, 0)
         assert store.get(replacement.id) is None
-        assert not store.get(originals[1].id).archived
+        second = store.get(originals[1].id)
+        assert second is not None
+        assert not second.archived
         if change == "delete":
             assert store.get(originals[0].id) is None
         elif change == "archive":
-            assert store.get(originals[0].id).archived
+            first = store.get(originals[0].id)
+            assert first is not None
+            assert first.archived
         else:
-            assert not store.get(originals[0].id).archived
-            assert getattr(store.get(originals[0].id), change) == (
+            first = store.get(originals[0].id)
+            assert first is not None
+            assert not first.archived
+            assert getattr(first, change) == (
                 "deployment host delta" if change == "content" else "another-agent"
             )
     finally:

@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 from acp import PROTOCOL_VERSION, spawn_agent_process, text_block
 from acp.schema import (
@@ -71,7 +72,9 @@ async def test_plan_inspects_the_checkout_over_acp_and_reopens_with_fresh_permis
     client = _Client()
     async with (
         asyncio.timeout(60),
-        spawn_agent_process(client, sys.executable, str(fixture), str(sentinel), cwd=tmp_path) as (
+        spawn_agent_process(
+            cast(Any, client), sys.executable, str(fixture), str(sentinel), cwd=tmp_path
+        ) as (
             connection,
             _process,
         ),

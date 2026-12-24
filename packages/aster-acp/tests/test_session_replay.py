@@ -4,6 +4,7 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import pytest
 from acp import text_block
@@ -23,7 +24,7 @@ from aster_cli.sessions import SessionStore, SessionTranscriptEvent
 from aster.context_blocks.events import ResultStatus, ToolCallEvent
 from aster.events import PythonOutput
 from aster.interactive import AgentMessage
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 class RecordingClient:
@@ -388,10 +389,10 @@ async def test_real_session_replays_saved_file_edit_without_reexecuting(tmp_path
             [
                 LLMResponse(
                     raw_response=None,
-                    content="",
-                    tool_calls=[
-                        ToolCall(id=f"replay-{index}", name=name, arguments=json.dumps(arguments))
-                    ],
+                    parts=(
+                        AssistantText(text=""),
+                        ToolCall(id=f"replay-{index}", name=name, arguments=json.dumps(arguments)),
+                    ),
                     finish_reason="tool_calls",
                 )
                 for index, (name, arguments) in enumerate(
@@ -410,7 +411,7 @@ async def test_real_session_replays_saved_file_edit_without_reexecuting(tmp_path
             strict_exhaustion=True,
         )
     )
-    first.on_connect(RecordingClient())
+    first.on_connect(cast(Any, RecordingClient()))
     try:
         created = await first.new_session(str(tmp_path))
         await first.prompt(created.session_id, [text_block("write file")])
@@ -422,7 +423,7 @@ async def test_real_session_replays_saved_file_edit_without_reexecuting(tmp_path
     llm = FakeLLMClient()
     replay = CodingACPAdapter(lambda: llm)
     client = RecordingClient()
-    replay.on_connect(client)
+    replay.on_connect(cast(Any, client))
     try:
         await replay.load_session(str(tmp_path), created.session_id)
         cards = [update for update in client.updates if isinstance(update, ToolCallStart)]

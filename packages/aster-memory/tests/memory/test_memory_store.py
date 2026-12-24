@@ -130,8 +130,12 @@ def test_edit_serializes_increments_across_connections(tmp_path):
             futures = [pool.submit(increment, store) for store in stores]
             for future in futures:
                 future.result(timeout=15)
-        assert stores[0].get(original.id).access_count == 80
-        assert stores[1].get(original.id).recalled_count == 80
+        s0_mem = stores[0].get(original.id)
+        s1_mem = stores[1].get(original.id)
+        assert s0_mem is not None
+        assert s1_mem is not None
+        assert s0_mem.access_count == 80
+        assert s1_mem.recalled_count == 80
     finally:
         for store in stores:
             store.close()

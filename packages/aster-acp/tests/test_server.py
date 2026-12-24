@@ -53,6 +53,7 @@ from aster.strategies.codeact import MAX_ITERATIONS_MESSAGE, OUTPUT_TOKENS_EXHAU
 from aster.unifiedllm import (
     AdmissionControl,
     AdmissionControlConfig,
+    AssistantText,
     FakeLLMClient,
     LLMResponse,
     ToolCall,
@@ -400,8 +401,10 @@ async def test_adapter_completes_one_session_prompt(tmp_path):
     assert initialized.protocol_version == PROTOCOL_VERSION
     assert initialized.agent_info is not None
     assert initialized.agent_info.name == "aster-acp"
+    assert initialized.agent_capabilities is not None
     assert initialized.agent_capabilities.load_session is True
     capabilities = initialized.agent_capabilities.session_capabilities
+    assert capabilities is not None
     assert capabilities.list is not None
     assert capabilities.close is not None
     assert response.stop_reason == "end_turn"
@@ -487,6 +490,7 @@ async def test_adapter_preserves_images_on_text_followup_after_model_change(
     created = await adapter.new_session(str(tmp_path))
     await adapter.prompt(created.session_id, [image_input])
     session = await _session(adapter, created.session_id)
+    assert session.controls is not None
     session.controls._model_names = lambda: ["beta"]
     await adapter.ext_method(
         "aster/session/configure", {"sessionId": created.session_id, "model": "beta"}
@@ -995,8 +999,8 @@ async def test_implicit_skill_catalog_and_full_read_reach_the_model_progressivel
         [
             LLMResponse(
                 raw_response=None,
-                content="",
-                tool_calls=[
+                parts=(
+                    AssistantText(text=""),
                     ToolCall(
                         id="read-skill",
                         name="execute_python",
@@ -1005,14 +1009,14 @@ async def test_implicit_skill_catalog_and_full_read_reach_the_model_progressivel
                                 "code": "instructions = self.skills.read_text_skill('cmd.triage')\nprint(instructions)"
                             }
                         ),
-                    )
-                ],
+                    ),
+                ),
                 finish_reason="tool_calls",
             ),
             LLMResponse(
                 raw_response=None,
-                content="",
-                tool_calls=[
+                parts=(
+                    AssistantText(text=""),
                     ToolCall(
                         id="done",
                         name="return_result",
@@ -1024,8 +1028,8 @@ async def test_implicit_skill_catalog_and_full_read_reach_the_model_progressivel
                                 }
                             }
                         ),
-                    )
-                ],
+                    ),
+                ),
                 finish_reason="tool_calls",
             ),
         ],
@@ -1626,6 +1630,7 @@ async def test_hud_bootstraps_before_mcp_discovery_and_first_prompt_waits(tmp_pa
                 None,
             )
             assert usage is not None, f"accepted={client.accepted!r}, dropped={client.dropped!r}"
+            assert usage.field_meta is not None
             initial_hud = usage.field_meta["aster"]["hud"]
             assert initial_hud["environment"]["mcpServers"] == []
             assert initial_hud["calls"] == 0
@@ -1640,19 +1645,25 @@ async def test_hud_bootstraps_before_mcp_discovery_and_first_prompt_waits(tmp_pa
             release.set()
             response = await asyncio.wait_for(prompt, timeout=30)
             assert response.stop_reason == "end_turn"
+            usage_updates = [
+                update for _, update in client.accepted if isinstance(update, UsageUpdate)
+            ]
+            assert all(update.field_meta is not None for update in usage_updates)
             startup_usage = next(
                 update
-                for _, update in client.accepted
-                if isinstance(update, UsageUpdate)
+                for update in usage_updates
+                if update.field_meta is not None
                 and update.field_meta["aster"]["hud"]["environment"]["mcpServers"] == ["lookup"]
                 and update.field_meta["aster"]["hud"]["calls"] == 0
             )
+            assert startup_usage.field_meta is not None
             startup_hud = startup_usage.field_meta["aster"]["hud"]
             assert startup_hud["streamId"] == initial_hud["streamId"]
             assert startup_hud["sequence"] > initial_hud["sequence"]
             assert startup_hud["costSubtotal"] == 0.0
             assert startup_hud["tokens"] == initial_hud["tokens"]
             assert startup_hud["days"] == {}
+            assert startup_usage.cost is not None
             assert startup_usage.cost.amount == 0.0
     finally:
         release.set()
@@ -2673,9 +2684,7 @@ async def test_replay_separates_consecutive_turns_from_one_speaker(tmp_path):
     await adapter.load_session(str(tmp_path), created.session_id)
 
     replayed = [
-        update.content.text
-        for update in client.updates
-        if type(update).__name__ == "UserMessageChunk"
+        update.content.text for update in client.updates if isinstance(update, UserMessageChunk)
     ]
     assert len(replayed) == 2, replayed
     assert "firstsecond" not in "".join(replayed)
@@ -2693,6 +2702,7 @@ async def test_initialize_advertises_the_mcp_transports_it_supports():
     adapter = CodingACPAdapter(_completed_llm)
     initialized = await adapter.initialize(PROTOCOL_VERSION)
 
+    assert initialized.agent_capabilities is not None
     mcp = initialized.agent_capabilities.mcp_capabilities
     assert mcp is not None, "no MCP capabilities advertised at all"
     assert mcp.http is True

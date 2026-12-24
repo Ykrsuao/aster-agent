@@ -8,6 +8,7 @@ import asyncio
 import base64
 import json
 from contextlib import asynccontextmanager
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -19,7 +20,7 @@ from aster_cli.coding.reply_strategy import CodingReplyStrategy
 from aster.config import CodeActConfig
 from aster.events import Task
 from aster.skill_registry import SkillRegistry
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 from aster.unifiedllm.reasoning import ReasoningConfig
 
 _PNG = (
@@ -43,7 +44,7 @@ class Client:
         self.permissions = []
         self.choice = "allow_once"
         self.entered = asyncio.Event()
-        self.release = None
+        self.release: asyncio.Event | None = None
 
     async def session_update(self, session_id, update, **kwargs):
         self.updates.append(update)
@@ -60,9 +61,9 @@ class Client:
 
 def reply(identifier, *, source=None, message="Complete"):
     return LLMResponse(
-        content="",
         finish_reason="tool_calls",
-        tool_calls=[
+        parts=(
+            AssistantText(text=""),
             ToolCall(
                 id=identifier,
                 name="execute_python" if source is not None else "return_result",
@@ -71,19 +72,19 @@ def reply(identifier, *, source=None, message="Complete"):
                     if source is not None
                     else {"result": {"message": message, "explanation": "complete"}}
                 ),
-            )
-        ],
+            ),
+        ),
     )
 
 
 @asynccontextmanager
 async def session_for(tmp_path, *responses, enabled=True, images=False, model_factory=None):
-    llm = FakeLLMClient(responses, strict_exhaustion=True)
+    llm = FakeLLMClient(list(responses), strict_exhaustion=True)
     if images:
         llm.media_inputs = ("image",)
     adapter = CodingACPAdapter(lambda: llm, model_factory=model_factory)
     client = Client()
-    adapter.on_connect(client)
+    adapter.on_connect(cast(Any, client))
     handshake = await adapter.initialize(
         1, aster={"runtimeControls": enabled, "structuredProgress": enabled}
     )
@@ -113,7 +114,10 @@ async def test_clients_without_aster_capabilities_are_asked_before_execution(tmp
     async with session_for(
         tmp_path, reply("write", source=source), reply("done"), enabled=False
     ) as (adapter, session, client, llm, handshake, new):
+        assert handshake.field_meta is not None
         assert handshake.field_meta["aster"]["runtimeControls"] is True
+        assert handshake.agent_capabilities is not None
+        assert handshake.agent_capabilities.prompt_capabilities is not None
         assert handshake.agent_capabilities.prompt_capabilities.image is True
         assert handshake.agent_capabilities.prompt_capabilities.embedded_context is True
         assert session.agent._execution_control is session.controls
@@ -156,6 +160,7 @@ async def test_execution_policy_is_enforced_through_prompt(
         handshake,
         new,
     ):
+        assert new.modes is not None
         assert new.modes.current_mode_id == "code"
         assert session.agent._execution_control is session.controls
         client.choice = choice
@@ -218,6 +223,7 @@ async def test_model_change_updates_next_call_and_session_grant_is_not_restored(
         handshake,
         new,
     ):
+        assert session.controls is not None
         session.controls._model_names = lambda: ["beta"]
         close = AsyncMock()
         monkeypatch.setattr(llm, "aclose", close)
@@ -233,7 +239,9 @@ async def test_model_change_updates_next_call_and_session_grant_is_not_restored(
         await adapter.close_session(session.handle.id)
         loaded = await adapter.load_session(cwd=str(tmp_path), session_id=session.handle.id)
         restored = (await adapter._sessions.get(session.handle.id)).value
+        assert loaded is not None and loaded.modes is not None
         assert loaded.modes.current_mode_id == "code"
+        assert restored.controls is not None
         assert restored.controls.status()["approval"] == "ask"
         assert restored.controls.status()["model"] == "beta"
         assert len(candidates) == 2 and restored.agent.llm is candidates[1]
@@ -260,6 +268,7 @@ async def test_reasoning_extension_preserves_selection_until_explicitly_cleared(
         await session.bridge.flush()
         usage = [update for update in client.updates if isinstance(update, UsageUpdate)]
         assert usage[-1].used == 0 and usage[-1].size == 1_048_576
+        assert usage[-1].field_meta is not None
         assert usage[-1].field_meta["aster"]["usagePending"] is True
         assert usage[-1].field_meta["aster"]["usageAvailable"] is False
         assert llm.call_count == 0
@@ -268,6 +277,7 @@ async def test_reasoning_extension_preserves_selection_until_explicitly_cleared(
 @pytest.mark.parametrize("level", ["", " ", 1, True, [], {}, "x" * 257, "high"])
 async def test_reasoning_extension_rejects_invalid_or_undeclared_levels(tmp_path, level):
     async with session_for(tmp_path) as (adapter, session, client, llm, handshake, new):
+        assert session.controls is not None
         before = session.controls.status()
         with pytest.raises(RequestError):
             await extension(adapter, session, "configure", reasoningLevel=level, mode="plan")
@@ -333,7 +343,11 @@ async def test_task_inspection_and_targeted_stop_work_during_foreground_prompt(
         release.set()
         await turn
         plans = [update for update in client.updates if isinstance(update, AgentPlanUpdate)]
-        assert plans and plans[-1].field_meta["aster"]["tasks"]["currentTaskId"] == first.id
+        assert (
+            plans
+            and plans[-1].field_meta is not None
+            and plans[-1].field_meta["aster"]["tasks"]["currentTaskId"] == first.id
+        )
 
 
 def image():
@@ -365,6 +379,7 @@ async def test_attachments_reach_request_and_history_through_protocol(tmp_path):
         handshake,
         new,
     ):
+        assert handshake.field_meta is not None
         assert handshake.field_meta["aster"]["attachments"]
         await adapter.prompt(session.handle.id, [text_block("/help"), image(), resource()])
         assert llm.call_count == 1, "Attached context must not be swallowed by slash dispatch"

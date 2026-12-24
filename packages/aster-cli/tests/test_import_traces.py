@@ -7,6 +7,8 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -62,7 +64,7 @@ def _patch_viewer_preflight(
 class _Response:
     status = 200
 
-    def read(self):
+    def read(self) -> bytes:
         return b'{"synced":true}'
 
     def __enter__(self):
@@ -84,7 +86,7 @@ def test_post_trace_retries_503_with_exponential_backoff(monkeypatch: pytest.Mon
                 request.full_url,
                 503,
                 "Service Unavailable",
-                {},
+                Message(),
                 io.BytesIO(b'{"error":"ingest queue is full"}'),
             )
         return _Response()
@@ -109,7 +111,7 @@ def test_post_trace_exposes_http_status_and_response_body(monkeypatch: pytest.Mo
             request.full_url,
             413,
             "Content Too Large",
-            {},
+            Message(),
             io.BytesIO(b'{"detail":"ingest body too large"}'),
         )
 
@@ -159,7 +161,7 @@ def test_endpoint_probe_exposes_authentication_failure(monkeypatch: pytest.Monke
             request.full_url,
             401,
             "Unauthorized",
-            {},
+            Message(),
             io.BytesIO(b'{"detail":"viewer authorization required"}'),
         )
 
