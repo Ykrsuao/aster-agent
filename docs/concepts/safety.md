@@ -36,7 +36,11 @@ authorization boundary.
 For example, `ShellTools(cwd=job_dir)` sets the shell's starting directory and
 bounds its direct path helpers, but `run()` launches an ordinary shell that can
 use absolute paths or change directories. Restrict filesystem access with OS
-mounts or sandboxing, not `cwd`.
+mounts or sandboxing, not `cwd`. By default `ShellTools` runs with
+`inherit_secrets=False`, stripping variables loaded from `secrets.yaml` and
+common credential environment variables (`*_API_KEY`, `*_TOKEN`, `*_SECRET`,
+`AWS_ACCESS_KEY_ID`, `DATABASE_URL`, etc.) from the subprocess environment; pass
+`inherit_secrets=True` only when commands intentionally need host credentials.
 
 ## Keep secrets out of model-visible state
 

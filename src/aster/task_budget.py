@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -325,6 +325,7 @@ class TaskBudget:
             cost = getattr(usage, "cost_usd", None)
             cost_known = (
                 getattr(usage, "cost_known", False) is True
+                and isinstance(cost, (int, float))
                 and type(cost) in (int, float)
                 and math.isfinite(cost)
                 and cost >= 0
@@ -333,10 +334,13 @@ class TaskBudget:
                 "pending_attempts": tuple(
                     item for item in self._state.pending_attempts if item != attempt
                 ),
-                "input_tokens": self._state.input_tokens + (usage.input_tokens if known else 0),
-                "output_tokens": self._state.output_tokens + (usage.output_tokens if known else 0),
+                "input_tokens": self._state.input_tokens
+                + (usage.input_tokens if usage is not None and known else 0),
+                "output_tokens": self._state.output_tokens
+                + (usage.output_tokens if usage is not None and known else 0),
                 "unknown_usage": self._state.unknown_usage + (0 if known else 1),
-                "known_cost_usd": self._state.known_cost_usd + (cost if cost_known else 0.0),
+                "known_cost_usd": self._state.known_cost_usd
+                + (cost if isinstance(cost, (int, float)) and cost_known else 0.0),
                 "cost_known": self._state.cost_known and cost_known,
             }
             if not known and self._state.limits.tokens is not None:
@@ -438,4 +442,8 @@ def restore_task_budget(storage: Any, limits: TaskBudgetLimits | None) -> TaskBu
     state = read()
     if state is None and limits is None:
         return None
-    return TaskBudget(limits or TaskBudgetLimits(), state=state, save=save)
+    return TaskBudget(
+        limits or TaskBudgetLimits(),
+        state=cast(Mapping[str, Any] | None, state),
+        save=cast(Callable[[dict[str, Any]], None], save),
+    )

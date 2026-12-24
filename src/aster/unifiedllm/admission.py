@@ -483,8 +483,9 @@ def _reset_admission_groups_after_fork() -> None:
     _groups = {}
 
 
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_admission_groups_after_fork)
+_register_at_fork = getattr(os, "register_at_fork", None)
+if _register_at_fork is not None:
+    _register_at_fork(after_in_child=_reset_admission_groups_after_fork)
 
 
 def _validated_limit(max_in_flight: int | None) -> int | None:

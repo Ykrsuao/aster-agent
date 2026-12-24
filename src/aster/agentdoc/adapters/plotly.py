@@ -10,9 +10,9 @@ Without this adapter, doc(px) is ~2000 lines of generated parameter docs.
 With it, doc(px) is ~60 lines covering every chart type.
 """
 
-import plotly
-import plotly.express as px
-import plotly.graph_objects as go
+import plotly  # type: ignore[import-not-found]
+import plotly.express as px  # type: ignore[import-not-found]
+import plotly.graph_objects as go  # type: ignore[import-not-found]
 
 from aster.agentdoc import spec
 from aster.agentdoc.ext import CallableInfo, ModuleInfo

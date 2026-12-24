@@ -21,7 +21,7 @@ import pathlib
 import sys
 import typing
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import msgpack
@@ -67,12 +67,19 @@ _MAX_NDARRAY_ELEMENTS = 100_000_000
 class Codec:
     """Encode any value the worker can express; decode only into ``types``."""
 
-    def __init__(self, types: Mapping[str, type] | None = None, *, path_transform=None) -> None:
+    def __init__(
+        self,
+        types: Mapping[str, type] | None = None,
+        *,
+        path_transform: Callable[[str], str] | None = None,
+    ) -> None:
         self.types = dict(types or {})
         self.path_transform = path_transform
 
     def dumps(self, value: Any) -> bytes:
-        return msgpack.packb(value, default=self._encode, strict_types=True)
+        packed = msgpack.packb(value, default=self._encode, strict_types=True)
+        assert isinstance(packed, bytes)
+        return packed
 
     def loads(self, data: bytes, *, unmapped_fields: tuple[str, ...] = ()) -> Any:
         return self._loads_with_depth(data, unmapped_fields=unmapped_fields, depth=0)
@@ -99,7 +106,7 @@ class Codec:
 
     def _map_paths(self, value, unmapped_fields: tuple[str, ...] = ()):
         if isinstance(value, str):
-            return self.path_transform(value)
+            return self.path_transform(value) if self.path_transform is not None else value
         if isinstance(value, dict):
             return {
                 self._map_paths(key): (
@@ -150,13 +157,15 @@ class Codec:
             return self._ext(_PATH, str(obj))
         if isinstance(obj, uuid.UUID):
             return self._ext(_UUID, obj.bytes)
-        np = sys.modules.get("numpy")
-        if np is not None and isinstance(obj, np.generic):
-            return obj.item()
-        if np is not None and isinstance(obj, np.ndarray):
-            descr = np.lib.format.dtype_to_descr(obj.dtype)
-            body = list(obj.ravel()) if obj.dtype.hasobject else obj.tobytes()
-            return self._ext(_NDARRAY, [descr, list(obj.shape), body])
+        np: Any = sys.modules.get("numpy")
+        if np is not None:
+            val: Any = obj
+            if isinstance(val, np.generic):
+                return val.item()
+            if isinstance(val, np.ndarray):
+                descr = np.lib.format.dtype_to_descr(val.dtype)
+                body = list(val.ravel()) if val.dtype.hasobject else val.tobytes()
+                return self._ext(_NDARRAY, [descr, list(val.shape), body])
         raise TypeError(f"cannot serialize {type(obj).__name__!r}")
 
     def _decode(self, code: int, data: bytes, *, depth: int = 0) -> Any:

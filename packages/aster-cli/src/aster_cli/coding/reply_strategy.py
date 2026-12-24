@@ -148,6 +148,7 @@ def _has_plain_final_reply(code: str) -> bool:
                 if value is _UNKNOWN:
                     bindings.clear()
                 for target in statement.targets:
+                    assert isinstance(target, ast.Name)
                     bindings[target.id] = value
                 preceding_message = False
             elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):

@@ -533,7 +533,7 @@ class UnifiedLLM(ABC):
 
     def _resolve_cache_mapping(
         self, model: str | None = None, *, responses: bool, call_config=None
-    ) -> str | None:
+    ) -> Literal["auto", "anthropic", "openai"] | None:
         """The single source of truth for which cache_control mapping applies.
 
         Both the marking decision here and the rendering decision in
@@ -547,6 +547,8 @@ class UnifiedLLM(ABC):
             model = model or self.model
             if not responses and _is_anthropic_model(model):
                 return "anthropic"
+            from litellm.exceptions import BadRequestError
+
             from ._litellm import litellm
 
             try:
@@ -562,7 +564,7 @@ class UnifiedLLM(ABC):
                     custom_llm_provider=config.get("custom_llm_provider"),
                     api_base=config.get("api_base") or config.get("base_url"),
                 )
-            except litellm.BadRequestError:
+            except BadRequestError:
                 return None
             supports = getattr(
                 AnthropicCacheControlHook, "targets_openai_prompt_cache_breakpoint", None

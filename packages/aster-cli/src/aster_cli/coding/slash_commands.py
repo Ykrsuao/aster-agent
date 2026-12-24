@@ -199,9 +199,10 @@ class CodingSlashCommandRegistry:
 
     def _loaded_skills(self) -> dict[str, Skill]:
         skills = getattr(self.agent, "skills", None)
-        loaded = skills.loaded() if skills is not None and hasattr(skills, "loaded") else []
+        if skills is None or not hasattr(skills, "loaded"):
+            return {}
         result: dict[str, Skill] = {}
-        for skill_name in loaded:
+        for skill_name in skills.loaded():
             try:
                 skill = skills[skill_name]
             except AttributeError, KeyError:

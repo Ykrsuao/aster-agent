@@ -8,7 +8,7 @@ import asyncio
 import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from aster.agentdoc import hidden
 from aster.interactive import Done
@@ -146,6 +146,8 @@ def require_recovery(agent: Any, result: Any, call: Any) -> None:
             "Do not repeat the actions or claim the coding task is complete."
         )
     original = result.message or result.explanation
-    if hasattr(result, "_original_message") and result._original_message is None:
-        result._original_message = original
+    if hasattr(result, "_original_message"):
+        coding_result = cast(Any, result)
+        if coding_result._original_message is None:
+            coding_result._original_message = original
     result.message = f"{original}\n\nInterrupted actions still need review with /recovery."

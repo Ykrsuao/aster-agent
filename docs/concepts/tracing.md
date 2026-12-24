@@ -15,6 +15,14 @@ uv run aster start-dev
 The viewer listens on port 5001 by default. When an agent starts and the viewer
 is reachable, tracing is enabled automatically.
 
+Without `ASTER_VIEWER_AUTH_TOKEN`, the viewer only accepts direct loopback
+requests and rejects requests carrying reverse-proxy forwarding headers
+(`X-Forwarded-For`, `Forwarded`, `X-Real-IP`). When `ASTER_VIEWER_AUTH_TOKEN` is
+set, protected API routes require a bearer token or session cookie (marked
+`Secure` over HTTPS or `X-Forwarded-Proto: https`), and Playground inference
+only allows models declared in server-side `models.yaml` unless
+`ASTER_VIEWER_PLAYGROUND_ALLOW_UNCONFIGURED_MODELS=1` is explicitly configured.
+
 Agents that do not configure tracing explicitly send traces to the reachable
 viewer automatically. The tracing quickstart intentionally configures a durable
 journal exporter instead, so run it in another terminal and then import its

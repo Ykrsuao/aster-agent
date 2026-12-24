@@ -20,7 +20,9 @@ reasoning stay in memory only; results contain counts and flags, not content.
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncGenerator
 from copy import deepcopy
+from typing import Any, cast
 
 from . import REASONING_CHECK_PROMPT
 
@@ -217,7 +219,9 @@ def _reasoning_values(response):
                 yield from payloads(child)
 
     for part in response.parts:
-        native = json_containers(part.native) if part.native else {}
+        native: dict[str, Any] = (
+            cast(dict[str, Any], json_containers(part.native)) if part.native else {}
+        )
         # Readable reasoning with no provider field to carry it (Gemini through
         # an OpenAI-compatible gateway returns text beside thought signatures)
         # is not replay state: the runtime sends it back as plain text, and the
@@ -262,7 +266,7 @@ def _replayed(value, actual):
     )
 
 
-async def _session_steps(alias, entry, *, api_key, budget_tokens):
+async def _session_steps(alias, entry, *, api_key, budget_tokens) -> AsyncGenerator[Any]:
     """Run the three session calls and yield a ``ProbeUpdate`` per step and check.
 
     Each call uses the configured reply limit and reasoning level, no
@@ -277,7 +281,7 @@ async def _session_steps(alias, entry, *, api_key, budget_tokens):
     from aster.context_blocks.models import BlockMetadata, ResolvedBlock, Role
     from aster.context_blocks.renderer import render_context
     from aster.context_blocks.renderers.cached import CachedBlockFormatter
-    from aster.unifiedllm import CacheBoundary, RetryConfig, Tool
+    from aster.unifiedllm import CacheBoundary, RetryConfig, Tool, UnifiedLLM
     from aster.unifiedllm.connect import ProbeUpdate, _include_rejected
     from aster.unifiedllm.http_config import HttpConfig
     from aster.unifiedllm.registry import client_from_config
@@ -389,19 +393,23 @@ async def _session_steps(alias, entry, *, api_key, budget_tokens):
         bodies.append(json.loads(request.content))
 
     try:
-        client = client_from_config(
-            alias,
-            entry,
-            api_key=api_key,
-            num_retries=0,
-            http_config=HttpConfig(read_timeout=120),
-            retry_config=RetryConfig(max_retries=0, rate_limit_extra_retries=0),
+        client = cast(
+            UnifiedLLM,
+            client_from_config(
+                alias,
+                entry,
+                api_key=api_key,
+                num_retries=0,
+                http_config=HttpConfig(read_timeout=120),
+                retry_config=RetryConfig(max_retries=0, rate_limit_extra_retries=0),
+            ),
         )
     except Exception as exc:
         yield ProbeUpdate("session", {"outcome": "not_confirmed", "error": type(exc).__name__})
         return
     # Capture request bodies through a hook on this client only; global HTTP
     # settings are not patched, and headers (which hold the key) are not kept.
+    assert client._http is not None
     hooks = client._http.httpx_async.event_hooks["request"]
     hooks.append(capture)
     spent = 0
@@ -423,10 +431,11 @@ async def _session_steps(alias, entry, *, api_key, budget_tokens):
                 )
                 return
             yield ProbeUpdate(f"session:{name}", {"outcome": "running"})
-            call_messages = (
-                messages
-                if index == 0
-                else [
+            if index == 0:
+                call_messages = messages
+            else:
+                assert replay is not None
+                call_messages = [
                     *replay,
                     CacheBoundary(),
                     {
@@ -444,7 +453,6 @@ async def _session_steps(alias, entry, *, api_key, budget_tokens):
                         ),
                     },
                 ]
-            )
             attempts = []
             before = len(bodies)
             spent += reservation
@@ -572,6 +580,7 @@ async def _session_steps(alias, entry, *, api_key, budget_tokens):
         stable = _history_prefix_stable(successful_bodies[1], successful_bodies[2], key)
         best = max(readings, key=lambda r: r["cached_input_tokens"] or 0)
         cached = best["cached_input_tokens"]
+        assert first is not None
         seed_input = first.usage.input_tokens if first.usage else 0
         markers = list(_cache_markers(successful_bodies[2]))
         explicit = bool(markers)

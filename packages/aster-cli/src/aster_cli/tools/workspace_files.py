@@ -86,6 +86,7 @@ class WorkspaceFiles:
             raise OSError("Workspace inspection is available on Linux, macOS and Windows.")
         with ExitStack() as stack:
             parent_fd = None
+            fd: int | None = None
             path = self._root
             parts = (None, *relative.parts)
             for index, part in enumerate(parts):
@@ -115,6 +116,7 @@ class WorkspaceFiles:
                         "The workspace path changed or refers to a link or special file."
                     )
                 parent_fd = fd
+            assert fd is not None
             yield fd
             if _opened_file_path(fd) != path:
                 raise PermissionError("The workspace path changed while it was being inspected.")

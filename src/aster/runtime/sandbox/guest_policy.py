@@ -9,6 +9,7 @@ import os
 import platform
 import socket
 import struct
+import sys
 
 _NR_LANDLOCK_CREATE_RULESET = 444
 
@@ -106,6 +107,8 @@ def apply_seccomp_no_inet() -> None:
 
 
 def _filesystem_jail(settings):
+    if sys.platform != "linux":
+        raise OSError("Linux mount jail is unavailable on this platform")
     from pathlib import Path
 
     from aster.runtime.sandbox.config import FileRule, SandboxConfig, resolve_spec
@@ -186,6 +189,8 @@ def _filesystem_jail(settings):
 
 
 def apply_permissions(settings):
+    if sys.platform == "win32":
+        raise OSError("POSIX guest permissions are unavailable on Windows")
     degraded = []
     if settings["filesystem"]:
         try:

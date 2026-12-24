@@ -7,6 +7,7 @@ import sys
 import textwrap
 import time
 from pathlib import Path
+from typing import Any, cast
 
 import click
 
@@ -117,7 +118,10 @@ def prompt_workspace_trust(workspace: Path) -> bool:
                         if os.name == "nt":
                             from prompt_toolkit.eventloop.win32 import wait_for_handles
 
-                            pending = wait_for_handles([app.input.handle], timeout=0) is not None
+                            pending = (
+                                wait_for_handles([cast(Any, app.input).handle], timeout=0)
+                                is not None
+                            )
                         else:
                             import select
 

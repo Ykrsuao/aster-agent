@@ -676,6 +676,7 @@ class CodingACPAdapter:
                     except SessionCheckpointUnavailableError as exc:
                         raise RequestError.invalid_params({"reason": str(exc)}) from exc
                     return {"sessionId": target, "prompt": prompt}
+                assert isinstance(index, int)
                 try:
                     fork_id, prompt = session.handle.rewind(index)
                 except SessionCheckpointUnavailableError as exc:
@@ -719,7 +720,9 @@ class CodingACPAdapter:
                 except ValueError as exc:
                     raise RequestError.invalid_params({"reason": str(exc)}) from exc
                 session.agent.llm.media_inputs = media_inputs
-                backend = session.dispatcher._strategy.config.execution_backend
+                strategy = session.dispatcher._strategy
+                assert isinstance(strategy, CodingReplyStrategy)
+                backend = strategy.config.execution_backend
                 async with session.foreground.prompt(turn_id, received_at, backend) as turn:
                     response = await self._run_prompt(session, parsed, turn.progress, turn_id)
                     if response.stop_reason == "end_turn":

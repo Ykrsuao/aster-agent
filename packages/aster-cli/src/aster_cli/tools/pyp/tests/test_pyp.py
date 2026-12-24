@@ -4,6 +4,7 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -128,7 +129,7 @@ async def test_transform_closes_upstream_on_consumer_close(transform):
 async def test_tee_closes_upstream_on_consumer_close(tmp_path):
     source = TrackingIterator(["a", "b"])
     output = tmp_path / "output.txt"
-    iterator = Stream(source).tee(str(output)).__aiter__()
+    iterator: Any = Stream(source).tee(str(output)).__aiter__()
 
     assert await anext(iterator) == "a"
     await iterator.aclose()
@@ -771,7 +772,7 @@ async def test_early_completion_closes_command_through_transform_chain(session_e
     elif finish == "take_while":
         assert await pipeline.take_while(lambda value: value == "FIRST").collect() == ["FIRST"]
     else:
-        iterator = pipeline.__aiter__()
+        iterator: Any = pipeline.__aiter__()
         assert await anext(iterator) == "FIRST"
         await iterator.aclose()
 
@@ -789,7 +790,7 @@ async def test_arun_closes_output_iterator_without_owning_shell():
             finally:
                 closed = True
 
-    iterator = arun(Shell(), "command").__aiter__()
+    iterator: Any = arun(Shell(), "command").__aiter__()
 
     assert await anext(iterator) == "first"
     await iterator.aclose()

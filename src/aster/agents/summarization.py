@@ -28,7 +28,7 @@ import contextvars
 import json
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, cast, overload
 
 from aster.agent import Agent
 from aster.agentdoc import hidden
@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from aster.config.summarizer_config import MethodSummarizerConfig, TokenBudgetConfig
     from aster.events import AfterTurn, EventBase
     from aster.runtime.event_manager import EventManager
+    from aster.runtime.middleware import LLMCallContext
     from aster.unifiedllm import UnifiedLLM
 
 
@@ -204,7 +205,11 @@ class SummarizationAgent(Agent):
         override = self._summary_llm_override.get()
         if override is not None:
             return override
-        return self._target_agent.llm if self._inherits_parent_llm else self.llm
+        return (
+            self._target_agent.llm
+            if self._inherits_parent_llm and self._target_agent is not None
+            else self.llm
+        )
 
     @hidden
     @no_trace
@@ -388,13 +393,15 @@ class SummarizationAgent(Agent):
         override_token = self._summary_llm_override.set(summary_llm)
         try:
             async with task_budget_activity():
-                if history_markdown is None:
-                    history_markdown = self._render_range_to_markdown(start_tag, end_tag)
-                logger.debug(
-                    f"Scheduling summarization: {start_tag} -> {end_tag} "
-                    f"({len(history_markdown)} chars)"
+                markdown: str = (
+                    self._render_range_to_markdown(start_tag, end_tag)
+                    if history_markdown is None
+                    else history_markdown
                 )
-                summary = await self.summarize(history_markdown, self.config.target_chars)
+                logger.debug(
+                    f"Scheduling summarization: {start_tag} -> {end_tag} ({len(markdown)} chars)"
+                )
+                summary = await self.summarize(markdown, self.config.target_chars)
                 self._pending_summary = summary
                 logger.debug(
                     f"Summarization complete: {start_tag} -> {end_tag} (summary: {len(summary)} chars)"
@@ -585,7 +592,7 @@ class SummarizationAgent(Agent):
         llm = self._summary_llm()
         counter = getattr(llm, "count_tokens", None)
         if callable(counter):
-            return counter
+            return cast(Callable[[str], int], counter)
         from aster.token_counter import char_approximate_token_counter
 
         return char_approximate_token_counter
@@ -606,6 +613,28 @@ class SummarizationAgent(Agent):
 # =============================================================================
 # Helper Functions
 # =============================================================================
+@overload
+def context_budget(
+    llm: Any,
+    percent: float = 0.8,
+    fallback: int = 100_000,
+    *,
+    request_params: dict[str, Any] | None = None,
+    fallback_reserve: int = 0,
+) -> int: ...
+
+
+@overload
+def context_budget(
+    llm: Any,
+    percent: float = 0.8,
+    fallback: int | None = 100_000,
+    *,
+    request_params: dict[str, Any] | None = None,
+    fallback_reserve: int = 0,
+) -> int | None: ...
+
+
 def context_budget(
     llm: Any,
     percent: float = 0.8,
@@ -692,9 +721,8 @@ class TokenBudgetSummarizer(SummarizationAgent):
         self._unsub_llm = self.target_event_manager.intercept("llm_call", self._fork_after_call)
         self._unsub_close = self.target_event_manager.on_close(self.aclose)
         if (
-            self._target_agent.event_query is not None
-            or self.target_event_manager.get_event_query() is not None
-        ):
+            self._target_agent is not None and self._target_agent.event_query is not None
+        ) or self.target_event_manager.get_event_query() is not None:
             self._warn_filtered_history()
 
     @hidden
@@ -725,7 +753,11 @@ class TokenBudgetSummarizer(SummarizationAgent):
         response and tool work produced by this turn must not be collapsed by a
         summary that never saw them.
         """
-        if _in_summary_fork.get() or self._pending_task is not None:
+        if (
+            _in_summary_fork.get()
+            or self._pending_task is not None
+            or self.target_event_manager is None
+        ):
             return await nxt(ctx)
         tags = self.target_event_manager.keys()
         selected = tags[: -self.config.preserve_recent] if self.config.preserve_recent else tags
@@ -818,7 +850,12 @@ class TokenBudgetSummarizer(SummarizationAgent):
                 )
                 return request
 
-            result = await self.target_event_manager.run_middleware("llm_call", ctx, dispatch)
+            if self.target_event_manager is None:
+                raise ValueError("Cannot run summary fork: target_event_manager is None")
+            result = cast(
+                "LLMCallContext",
+                await self.target_event_manager.run_middleware("llm_call", ctx, dispatch),
+            )
             response = result.response
             if response is None:
                 raise ValueError("Summary middleware returned no response")

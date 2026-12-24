@@ -17,7 +17,7 @@ import typing
 from typing import Any
 
 from aster.agentdoc._info import REQUIRED, CallableInfo, FieldInfo, ModuleInfo, TypeInfo
-from aster.agentdoc._visibility import _resolve_type_hints
+from aster.agentdoc._visibility import _resolve_type_hints  # type: ignore[attr-defined]
 from aster.agentdoc.protocols import SupportsCallableInfo, SupportsTypeInfo
 
 # Re-export REQUIRED for backward compatibility

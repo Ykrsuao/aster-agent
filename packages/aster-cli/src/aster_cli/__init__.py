@@ -119,15 +119,19 @@ def _use_utf8_output() -> None:
     if sys.platform != "win32":
         return
     for stream in (sys.stdout, sys.stderr):
-        if stream is not None and not _is_utf8(stream) and hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+        if stream is not None and not _is_utf8(stream):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="replace")
     stdin = sys.stdin
     try:
         piped = stdin is not None and not stdin.isatty()
     except OSError, ValueError:
         piped = False
-    if piped and not _is_utf8(stdin) and hasattr(stdin, "reconfigure"):
-        stdin.reconfigure(encoding="utf-8", errors="replace")
+    if piped and stdin is not None and not _is_utf8(stdin):
+        reconfigure = getattr(stdin, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def main(*, command: click.Command | None = None) -> None:

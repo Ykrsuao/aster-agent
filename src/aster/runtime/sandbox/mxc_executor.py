@@ -116,6 +116,28 @@ def check_enforceable(config: Any, caps: Any = None) -> list[str]:
     return missing
 
 
+def _homebrew_shared_lib_paths(paths: list[str]) -> list[str]:
+    """Return Homebrew shared-library roots when the interpreter lives in a Cellar."""
+    extra: list[str] = []
+    seen_prefixes: set[str] = set()
+    for raw in paths:
+        cur = Path(raw)
+        for parent in (cur, *cur.parents):
+            if parent.name != "Cellar":
+                continue
+            brew_prefix = parent.parent
+            key = str(brew_prefix)
+            if key in seen_prefixes:
+                break
+            seen_prefixes.add(key)
+            for subdir in ("opt", "Cellar", "lib"):
+                candidate = brew_prefix / subdir
+                if candidate.exists():
+                    extra.append(str(candidate))
+            break
+    return extra
+
+
 class MxcExecutor(SandboxedExecutor):
     """Persistent host-Python interpreter isolated by MXC OS-native sandboxing."""
 
@@ -190,6 +212,10 @@ class MxcExecutor(SandboxedExecutor):
                 if len(cur.parents) > 1 and cur.parents[1].exists():
                     candidates.append(str(cur.parents[1]))
                 break
+        if sys.platform == "darwin":
+            # Homebrew Python C extensions (e.g. _sqlite3) dlopen sibling keg
+            # dylibs under <prefix>/opt/<dep>/lib -> <prefix>/Cellar/<dep>/...
+            candidates.extend(_homebrew_shared_lib_paths(candidates))
         return candidates
 
     def _filesystem_policy(self, cwd: str) -> tuple[list[str], list[str]]:

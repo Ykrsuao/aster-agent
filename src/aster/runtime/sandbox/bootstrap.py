@@ -8,9 +8,10 @@ import contextvars
 import io
 import sys
 import threading
+from collections.abc import MutableMapping
 from importlib.machinery import EXTENSION_SUFFIXES
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 
 def _new_lock() -> Any:
@@ -52,18 +53,20 @@ def _restore_agent_class(cls: Any, state: Any) -> Any:
 
 
 def dumps_namespace(value: Any, *, modules: Any = (), path_map: Any = None) -> bytes:
-    import cloudpickle
+    import cloudpickle  # type: ignore[import-not-found]
 
     class NamespacePickler(cloudpickle.CloudPickler):
-        dispatch_table = cloudpickle.CloudPickler.dispatch_table.copy()
+        dispatch_table: MutableMapping[type, Any] = cast(
+            Any, cloudpickle.CloudPickler.dispatch_table
+        ).copy()
         dispatch_table[type(threading.Lock())] = lambda _: (_new_lock, ())
         dispatch_table[type(threading.RLock())] = lambda _: (_new_rlock, ())
         dispatch_table[threading.local] = lambda local: (_new_thread_local, (dict(local.__dict__),))
         dispatch_table[contextvars.ContextVar] = _reduce_contextvar
 
-        def reducer_override(self, value: Any) -> Any:
-            if isinstance(value, type):
-                mod = sys.modules.get(getattr(value, "__module__", ""))
+        def reducer_override(self, obj: Any) -> Any:
+            if isinstance(obj, type):
+                mod = sys.modules.get(getattr(obj, "__module__", ""))
                 location = getattr(mod, "__file__", None)
                 if location and location.endswith(tuple(EXTENSION_SUFFIXES)):
                     # Native C/Rust extension types cannot be rebuilt by value via
@@ -72,8 +75,8 @@ def dumps_namespace(value: Any, *, modules: Any = (), path_map: Any = None) -> b
 
             from aster.metaclass import AgentMeta
 
-            reduced = super().reducer_override(value)
-            if isinstance(value, AgentMeta) and isinstance(reduced, tuple) and len(reduced) == 6:
+            reduced = super().reducer_override(obj)
+            if isinstance(obj, AgentMeta) and isinstance(reduced, tuple) and len(reduced) == 6:
                 return (*reduced[:5], _restore_agent_class)
             return reduced
 

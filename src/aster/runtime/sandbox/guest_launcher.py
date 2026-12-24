@@ -14,11 +14,14 @@ import struct
 import subprocess
 import sys
 import time
+from typing import Any
 
 import msgpack
 
 
 def main() -> None:
+    posix_os: Any = os
+    posix_time: Any = time
     with subprocess.Popen(
         [
             sys.executable,
@@ -30,25 +33,25 @@ def main() -> None:
     ) as worker:
         cpu_seconds = None
         if getattr(sys, "platform", None) == "darwin":
-            _, status, rusage = os.wait4(worker.pid, 0)
-            worker.returncode = os.waitstatus_to_exitcode(status)
+            _, status, rusage = posix_os.wait4(worker.pid, 0)
+            worker.returncode = posix_os.waitstatus_to_exitcode(status)
             cpu_seconds = rusage.ru_utime + rusage.ru_stime
         else:
-            os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT)
+            posix_os.waitid(posix_os.P_PID, worker.pid, posix_os.WEXITED | posix_os.WNOWAIT)
             try:
                 # Linux CPUCLOCK_PROF matches RLIMIT_CPU; wait4 reports adjusted CPU time.
-                cpu_seconds = time.clock_gettime_ns((~worker.pid) << 3) / 1_000_000_000
+                cpu_seconds = posix_time.clock_gettime_ns((~worker.pid) << 3) / 1_000_000_000
             except OSError:
                 # Unknown usage must not turn an unrelated signal into a CPU timeout.
                 pass
             finally:
-                _, status, _ = os.wait4(worker.pid, 0)
-                worker.returncode = os.waitstatus_to_exitcode(status)
-        if os.WIFSIGNALED(status):
+                _, status, _ = posix_os.wait4(worker.pid, 0)
+                worker.returncode = posix_os.waitstatus_to_exitcode(status)
+        if posix_os.WIFSIGNALED(status):
             payload = msgpack.packb(
                 {
                     "type": "worker_exit",
-                    "signal": os.WTERMSIG(status),
+                    "signal": posix_os.WTERMSIG(status),
                     "cpu_seconds": cpu_seconds,
                 }
             )

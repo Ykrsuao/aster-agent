@@ -40,7 +40,7 @@ class DevAgent(Agent, llm=llm):
         self.todos = TodoManager()                # t = self.todos.add("step", deps=[...]); self.todos.done(t.id)
 ```
 
-`ShellTools` is the one shell/file tool (it replaced the removed `BashTool`/`FileTool`). One persistent bash session — `cd`, `export`, and cwd survive across calls — and four methods:
+`ShellTools` is the one shell/file tool (it replaced the removed `BashTool`/`FileTool`). One persistent bash session — `cd`, `export`, and cwd survive across calls — and four methods. By default `inherit_secrets=False`, stripping variables loaded from `secrets.yaml` and common credential env vars (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `AWS_ACCESS_KEY_ID`, `DATABASE_URL`, etc.) from the shell subprocess; pass `inherit_secrets=True` only when a workflow intentionally requires host credentials inside shell commands:
 
 ```python
 r = await shell.run("grep -rn 'def foo' src/")   # ShellResult: str subclass; .stdout/.stderr/.returncode/.success

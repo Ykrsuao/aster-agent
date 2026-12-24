@@ -107,7 +107,7 @@ class _Snapshot:
 
 def _difference(previous: _Snapshot, current: _Snapshot) -> dict[str, Any]:
     matched = 0
-    pairs = [
+    pairs: list[tuple[str, int | None, str, str]] = [
         (section, None, before, current.sections[section])
         for section, before in previous.sections.items()
     ]
@@ -291,7 +291,12 @@ class CacheDiagnostics:
             )
 
         tokens, cached = reported("input_tokens"), reported("cached_input_tokens")
-        comparable = tokens is not None and cached is not None and 0 <= cached <= tokens
+        if tokens is not None and cached is not None and 0 <= cached <= tokens:
+            uncached_input_tokens: int | None = tokens - cached
+            cache_hit_ratio: float | None = cached / tokens if tokens > 0 else None
+        else:
+            uncached_input_tokens = None
+            cache_hit_ratio = None
         row = {
             "version": 1,
             "series": self._series,
@@ -310,8 +315,8 @@ class CacheDiagnostics:
             "first_difference_char": None,
             "input_tokens": tokens,
             "cached_input_tokens": cached,
-            "uncached_input_tokens": tokens - cached if comparable else None,
-            "cache_hit_ratio": cached / tokens if comparable and tokens > 0 else None,
+            "uncached_input_tokens": uncached_input_tokens,
+            "cache_hit_ratio": cache_hit_ratio,
             "cache_write_input_tokens": reported("cache_write_input_tokens"),
             "output_tokens": reported("output_tokens"),
             "cost_usd": usage.cost_usd if usage is not None and usage.cost_known else None,

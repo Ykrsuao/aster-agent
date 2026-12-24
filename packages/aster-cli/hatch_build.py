@@ -6,7 +6,9 @@ import os
 import struct
 from pathlib import Path
 
-from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+from hatchling.builders.hooks.plugin.interface import (  # type: ignore[import-not-found]
+    BuildHookInterface,
+)
 
 
 class CustomBuildHook(BuildHookInterface):

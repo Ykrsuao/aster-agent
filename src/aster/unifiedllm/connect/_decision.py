@@ -14,7 +14,7 @@ the prompts sent to the model; ``case`` repeats the method docstrings.
 import io
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from opentelemetry.trace import INVALID_SPAN, use_span
 from pydantic import BaseModel
@@ -23,7 +23,7 @@ from aster import Agent, DecideStrategy, no_trace, strategy
 from aster.decisions import Criteria, Instructions, ScoreDecision
 from aster.decisions.schema import compile_decision_schema
 from aster.media import Image
-from aster.runtime.hooks import hooks_scope
+from aster.runtime.hooks import InstrumentationHooks, hooks_scope
 
 from ._baseline import _NoHooks
 from ._media import png_fixture
@@ -141,7 +141,7 @@ async def typed_decision(client, name):
     # Agent construction may print tracing setup messages. The redirect only
     # covers this synchronous code, so it cannot swallow output from other
     # concurrently running async tasks.
-    with hooks_scope(_NoHooks(), compose=False), use_span(INVALID_SPAN):
+    with hooks_scope(cast(InstrumentationHooks, _NoHooks()), compose=False), use_span(INVALID_SPAN):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             agent = _DecisionFixture(decision_model=client)
     captured = []
@@ -156,7 +156,10 @@ async def typed_decision(client, name):
 
     remove = agent.event_manager.intercept("decision_call", one_shot)
     try:
-        with hooks_scope(_NoHooks(), compose=False), use_span(INVALID_SPAN):
+        with (
+            hooks_scope(cast(InstrumentationHooks, _NoHooks()), compose=False),
+            use_span(INVALID_SPAN),
+        ):
             result = await getattr(agent, method)(**inputs)
         response = captured[0]
         if response is None:

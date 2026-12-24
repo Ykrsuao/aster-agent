@@ -18,6 +18,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 
 import click
@@ -128,15 +129,19 @@ def _trial_meta(jsonl_path: Path) -> dict:
 
     trial_name = trial_result.get("trial_name") or trial_dir.name
     task_name = trial_result.get("task_name", "")
-    config = trial_result.get("config") if isinstance(trial_result.get("config"), dict) else {}
-    agent_config = config.get("agent") if isinstance(config.get("agent"), dict) else {}
-    task_config = config.get("task") if isinstance(config.get("task"), dict) else {}
+    raw_config = trial_result.get("config")
+    config = raw_config if isinstance(raw_config, dict) else {}
+    raw_agent_config = config.get("agent")
+    agent_config = raw_agent_config if isinstance(raw_agent_config, dict) else {}
+    raw_task_config = config.get("task")
+    task_config = raw_task_config if isinstance(raw_task_config, dict) else {}
     agent_name = (trial_result.get("agent_info") or {}).get("name", "") or agent_config.get(
         "name", ""
     )
     model_name = agent_config.get("model_name", "")
     agent_type = ""
-    kwargs = agent_config.get("kwargs") if isinstance(agent_config.get("kwargs"), dict) else {}
+    raw_kwargs = agent_config.get("kwargs")
+    kwargs = raw_kwargs if isinstance(raw_kwargs, dict) else {}
     if kwargs:
         agent_type = str(kwargs.get("agent_type") or "")
     source = trial_result.get("source") or task_config.get("source") or ""
@@ -310,7 +315,7 @@ def _trial_meta_from_dir(trial_dir: Path) -> dict:
 def _import_trace_file(
     endpoint: str,
     jsonl_path: Path,
-    resource_attrs: dict[str, str | bool | int],
+    resource_attrs: Mapping[str, str | bool | int],
     batch_lines: int,
     batch_bytes: int,
 ) -> tuple[bool, list[str]]:
@@ -454,6 +459,8 @@ def command(
     skipped = 0
     already_exist = 0
     errors = []
+    exp: str | None = None
+    bid: str | None = None
 
     if eval_only:
         trial_dirs = _trial_dirs(root)

@@ -25,7 +25,10 @@ from aster.agentdoc._format_observation import record_truncation
 from aster.agentdoc._info import REQUIRED, CallableInfo, ModuleInfo, TypeInfo
 from aster.agentdoc._metadata import is_expand_false
 from aster.agentdoc._structured import _ClassRef, _InstanceRef
-from aster.agentdoc._visibility import _resolve_type_hints, _type_hint_scope
+from aster.agentdoc._visibility import (
+    _resolve_type_hints,  # type: ignore[attr-defined]
+    _type_hint_scope,  # type: ignore[attr-defined]
+)
 from aster.agentdoc.protocols import SupportsInstanceValues
 
 
@@ -959,7 +962,7 @@ def _format_module_info(
 _MISSING = sentinel("_MISSING")
 
 
-def _get_type_hints(obj_type: type) -> dict[str, Any]:
+def _get_type_hints(obj_type: Any) -> dict[str, Any]:
     """Resolve formatting metadata using the current formatting call's cache."""
     try:
         return _resolve_type_hints(obj_type)

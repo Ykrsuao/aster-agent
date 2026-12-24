@@ -29,7 +29,7 @@ from importlib.machinery import ModuleSpec, PathFinder
 from pathlib import Path
 from threading import Thread
 from types import CodeType, ModuleType
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 logger = logging.getLogger(__name__)
 _PACKAGES = ("litellm", "openai")
@@ -210,7 +210,7 @@ def _build_cache(
     archive.parent.mkdir(parents=True, exist_ok=True)
     # Closing the backend during compilation lets the OS clean up the scratch file.
     with tempfile.TemporaryFile(dir=archive.parent) as scratch:
-        _build_archive(scratch, roots)
+        _build_archive(cast(BinaryIO, scratch), roots)
         scratch.seek(0)
         output = tempfile.NamedTemporaryFile(dir=archive.parent, delete=False)
         temporary_archive = Path(output.name)

@@ -157,7 +157,10 @@ Existing grants, broker offers awaiting acknowledgement, and active provider
 attempts are not revoked. An offer made before the feedback may finish its
 handshake and dispatch during the pause; cooldown does not guarantee that all
 new HTTP requests stop immediately. The original provider error still follows
-the existing retry policy. Reporting also happens when retries are disabled or
+the existing retry policy (`RetryConfig` retries HTTP `408`, `429`, `500`,
+`502`, `503`, `504`, and `529` by default, honors `Retry-After` up to
+`max_delay`, supports an optional `total_timeout` budget, and prevents outer
+strategies from amplifying exhausted retries). Reporting also happens when retries are disabled or
 a caller has cancelled while its provider task is still running. A feedback
 failure does not replace the provider error; the built-in broker bounds its
 feedback exchange to one second and closes a connection with an unconfirmed

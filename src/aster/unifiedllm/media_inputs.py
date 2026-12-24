@@ -110,7 +110,7 @@ def check_replayed_native_media(
     if enabled is None:
         return
     content = native.get("content")
-    kinds = ["audio"] if native.get("audio") is not None else []
+    kinds: list[str | None] = ["audio"] if native.get("audio") is not None else []
     if isinstance(content, (list, tuple)):
         kinds.extend(attachment_kind(block) for block in content if isinstance(block, Mapping))
     if any(kind is not None and kind not in enabled for kind in kinds):

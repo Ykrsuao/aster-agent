@@ -7,11 +7,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from difflib import unified_diff
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import Field
@@ -30,6 +30,13 @@ if TYPE_CHECKING:
     from aster_cli.sessions.actions import SessionActions
 
 logger = logging.getLogger(__name__)
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _wraps_method(wrapped: Any) -> Callable[[_F], _F]:
+    return wraps(wrapped)  # type: ignore[return-value]
+
 
 _MAX_EVENT_TEXT_CHARS = 10_000
 _MAX_COMMAND_OUTPUT_CHARS = 30_000
@@ -263,7 +270,7 @@ class ActivityShellTools(Skill):
         except Exception:
             logger.debug("Failed to emit shell activity", exc_info=True)
 
-    @wraps(ShellTools.run)
+    @_wraps_method(ShellTools.run)
     async def run(
         self,
         command: Annotated[str, spec(description="Shell command to execute")],
@@ -347,7 +354,7 @@ class ActivityShellTools(Skill):
         )
         return result
 
-    @wraps(ShellTools.run_stream)
+    @_wraps_method(ShellTools.run_stream)
     async def run_stream(
         self,
         command: Annotated[str, spec(description="Shell command to execute")],
@@ -438,7 +445,7 @@ class ActivityShellTools(Skill):
         finally:
             await stream.aclose()
 
-    @wraps(ShellTools.read)
+    @_wraps_method(ShellTools.read)
     async def read(
         self,
         path: Annotated[str, spec(description="File path (relative to cwd or absolute)")],
@@ -449,7 +456,7 @@ class ActivityShellTools(Skill):
     ) -> Match:
         return await self._shell.read(path, lines)
 
-    @wraps(ShellTools.replace)
+    @_wraps_method(ShellTools.replace)
     async def replace(
         self,
         target: Annotated[
@@ -520,7 +527,7 @@ class ActivityShellTools(Skill):
         )
         return result
 
-    @wraps(ShellTools.write_file)
+    @_wraps_method(ShellTools.write_file)
     async def write_file(
         self,
         path: Annotated[str, spec(description="File path (relative to cwd or absolute)")],

@@ -337,6 +337,7 @@ class RuntimeControls:
 
         if execution_backend is not None:
             if execution_backend != self.execution_backend:
+                assert self._change_execution_backend is not None
                 await self._change_execution_backend(execution_backend)
                 self.execution_backend = execution_backend
             self.publish()

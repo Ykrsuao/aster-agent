@@ -10,7 +10,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from aster_cli.tools.pyp.errors import Result
 
@@ -221,7 +221,7 @@ class Stream:
                 source = _PipeSource(self)
                 source._construction.push_async_callback(upstream.aclose)
             output = (
-                _PipeIterable(transformed, source)
+                _PipeIterable(cast(AsyncIterable, transformed), source)
                 if _is_reiterable(transformed)
                 else _PipeIterator(transformed, source)
             )

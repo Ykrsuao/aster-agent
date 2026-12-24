@@ -38,6 +38,24 @@ def test_unknown_backend_rejected():
         SandboxConfig(backend="unknown")  # type: ignore[arg-type]
 
 
+def test_homebrew_shared_lib_paths_includes_opt_cellar_and_lib(tmp_path):
+    from aster.runtime.sandbox.mxc_executor import _homebrew_shared_lib_paths
+
+    brew = tmp_path / "homebrew"
+    py_dir = brew / "Cellar" / "python@3.15" / "3.15.3" / "Frameworks"
+    py_dir.mkdir(parents=True)
+    opt_dir = brew / "opt"
+    opt_dir.mkdir()
+    lib_dir = brew / "lib"
+    lib_dir.mkdir()
+
+    found = _homebrew_shared_lib_paths([str(py_dir)])
+    assert str(opt_dir) in found
+    assert str(brew / "Cellar") in found
+    assert str(lib_dir) in found
+    assert _homebrew_shared_lib_paths([str(tmp_path / "standalone" / "bin")]) == []
+
+
 def test_check_enforceable_reports_missing_aster_mxc(monkeypatch):
     original = importlib.util.find_spec
 

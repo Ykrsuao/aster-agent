@@ -893,7 +893,7 @@ Standard Python builtins and agent instance (`self`) are available."""
             error_tail=runtime.truncation_config.capture.tail,
             truncation_config=runtime.truncation_config,
         )
-        call._sandbox_executor = executor
+        call._sandbox_executor = executor  # type: ignore[attr-defined]
         return executor
 
     async def _close_sandbox(self, session: CodeActSession) -> None:
@@ -2207,6 +2207,7 @@ Standard Python builtins and agent instance (`self`) are available."""
             logger.debug(
                 "[CODEACT] Detected explicit return statement - attempting auto-completion"
             )
+            validated: Any = None
             try:
                 success, validated = self._try_validate_return_value(
                     result.returned_value,

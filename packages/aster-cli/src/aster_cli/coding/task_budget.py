@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Host-only task-budget command; never registered as an agent tool."""
 
-from typing import Any
+from collections.abc import Callable
+from typing import Any, cast
 
 from aster.slash_dispatch import CoercionError
 from aster.task_budget import TaskBudget, TaskBudgetLimits, TaskBudgetStorageError
@@ -22,7 +23,10 @@ def task_budget_command(agent: Any, action: str = "") -> str:
         save = getattr(agent._storage, "save_task_budget", None)
         if not callable(save):
             raise TaskBudgetStorageError("This storage does not support task budgets.")
-        budget = TaskBudget(load_task_budget(agent.cwd) or TaskBudgetLimits(), save=save)
+        budget = TaskBudget(
+            load_task_budget(agent.cwd) or TaskBudgetLimits(),
+            save=cast(Callable[[dict[str, Any]], None], save),
+        )
         # Other host stops (including unresolved execution recovery) are separate.
         agent._task_budget = budget
     if budget is None:
