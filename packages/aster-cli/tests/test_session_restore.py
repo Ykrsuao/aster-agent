@@ -7,19 +7,20 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from typing import Annotated
 
 import pytest
 from aster_cli.sessions import SessionCheckpointUnavailableError, SessionStore
 from aster_cli.sessions.events import SessionSnapshotInvalidated
 
-from aster import Agent
+from aster import Agent, hidden
 from aster.errors.storage import SerializationError
 from aster.interactive import AgentMessage
 from aster.unifiedllm import FakeLLMClient
 
 
 class RestoreAgent(Agent, llm=FakeLLMClient()):
-    pass
+    completed_operations: Annotated[list[str], hidden]
 
 
 def _agent(handle):

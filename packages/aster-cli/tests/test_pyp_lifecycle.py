@@ -5,6 +5,7 @@
 import asyncio
 import shlex
 import sys
+from typing import Any, cast
 
 from aster_cli.tools.pyp.sources import arun
 
@@ -30,5 +31,5 @@ async def test_zero_head_after_transform_releases_started_shell(tmp_path):
         )
         assert [line.strip() for line in recovered] == ["recovered"]
     finally:
-        await asyncio.wait_for(iterator.aclose(), timeout=10)
+        await asyncio.wait_for(cast(Any, iterator).aclose(), timeout=10)
         await asyncio.wait_for(shell.close(), timeout=10)

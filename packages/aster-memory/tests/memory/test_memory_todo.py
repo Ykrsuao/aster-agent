@@ -11,7 +11,7 @@ from aster_memory import (
 )
 from aster_memory.config import EmbeddingConfig, SpontaneousConfig, VectorConfig
 from aster_memory.descriptors import to_status
-from aster_memory.schema import Memory, _now
+from aster_memory.schema import AccessRecord, Memory, _now
 
 from aster import Agent
 from aster.events import Task
@@ -67,6 +67,7 @@ def test_remember_todo_via_tool(agent):
     mgr = _install(agent)
     mid = agent.remember("ship the migration guide", type="todo", importance="HIGH")
     got = mgr.store.get(mid)
+    assert got is not None
     assert got.type is MemoryType.TODO
     assert got.status == "open"
 
@@ -75,7 +76,9 @@ def test_update_memory_closes_todo(agent):
     mgr = _install(agent)
     mid = agent.remember("ship the migration guide", type="todo")
     assert agent.update_memory(mid, status="DONE") is True
-    assert mgr.store.get(mid).status == "done"
+    got = mgr.store.get(mid)
+    assert got is not None
+    assert got.status == "done"
 
 
 @pytest.mark.parametrize("status", ["done", "dropped"])
@@ -126,9 +129,13 @@ def test_type_switch_opens_and_clears_status(agent):
     mgr = _install(agent)
     info = agent.remember("could become a commitment", type="info")
     agent.update_memory(info, type="todo")
-    assert mgr.store.get(info).status == "open"
+    as_todo = mgr.store.get(info)
+    assert as_todo is not None
+    assert as_todo.status == "open"
     agent.update_memory(info, type="info")
-    assert mgr.store.get(info).status is None
+    as_info = mgr.store.get(info)
+    assert as_info is not None
+    assert as_info.status is None
 
 
 # --------------------------------------------------------------------------
@@ -245,7 +252,7 @@ def test_open_todo_is_never_pruned(agent):
         importance=2.0,
         created_at=old,
         last_accessed_at=old,
-        access_log=[old],
+        access_log=[AccessRecord(ts=old, channel="created")],
     )
     assert mgr.forgetting.is_protected(m) is True
     assert mgr.forgetting.should_prune(m) is False
@@ -261,7 +268,7 @@ def test_done_todo_decays_normally(agent):
         importance=2.0,
         created_at=old,
         last_accessed_at=old,
-        access_log=[old],
+        access_log=[AccessRecord(ts=old, channel="created")],
     )
     assert mgr.forgetting.is_protected(m) is False
     assert mgr.forgetting.should_prune(m) is True

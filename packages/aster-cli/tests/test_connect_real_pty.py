@@ -19,6 +19,9 @@ import yaml
 @pytest.mark.parametrize("cancel", [False, True])
 @pytest.mark.parametrize("native", [False, True])
 def test_real_pty_offline_save_help_and_cancel(tmp_path, columns, no_color, cancel, native):
+    if sys.platform != "linux":
+        pytest.skip("Linux PTY smoke test")
+
     import fcntl
     import pty
     import struct
@@ -154,6 +157,9 @@ finally:
             process.wait(timeout=60)
         os.close(master)
     transcript = output.decode(errors="replace")
+    compact = "".join(
+        re.sub(r"[│┌┐└┘─┬┴├┤┼]", "", re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", transcript)).split()
+    )
     assert process.returncode == (1 if cancel else 0), transcript
     assert "SOCKET_ATTEMPTS=0" in transcript
     assert target.exists() is not cancel

@@ -9,6 +9,7 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from acp import PROTOCOL_VERSION, text_block
@@ -16,7 +17,7 @@ from acp.schema import AgentMessageChunk, RequestPermissionResponse
 from aster_acp.server import CodingACPAdapter
 
 from aster.skill_registry import SkillRegistry
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 class _Client:
@@ -38,9 +39,9 @@ class _Client:
 
 def _response(code=None, message="finished"):
     return LLMResponse(
-        content="",
         finish_reason="tool_calls",
-        tool_calls=[
+        parts=(
+            AssistantText(text=""),
             ToolCall(
                 id="required-check-result",
                 name="execute_python" if code is not None else "return_result",
@@ -49,8 +50,8 @@ def _response(code=None, message="finished"):
                     if code is not None
                     else {"result": {"message": message, "explanation": "synthetic result"}}
                 ),
-            )
-        ],
+            ),
+        ),
     )
 
 
@@ -92,7 +93,7 @@ async def checked_adapters(tmp_path, monkeypatch):
         llm = FakeLLMClient(list(responses), strict_exhaustion=True)
         client = _Client(choice)
         adapter = CodingACPAdapter(lambda: llm)
-        adapter.on_connect(client)
+        adapter.on_connect(cast(Any, client))
         created.append(adapter)
         return adapter, llm, client
 

@@ -5,6 +5,7 @@
 import asyncio
 import shlex
 import sys
+from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import aster_cli.coding.activity as activity
@@ -285,12 +286,16 @@ async def test_closing_stream_after_done_does_not_emit_a_second_finish(tmp_path)
     shell, events = _observed_shell(tmp_path)
     stream = shell.run_stream(_python_command("import sys; sys.stdout.buffer.write(b'hello\\n')"))
     try:
+        assert isinstance(stream, AsyncGenerator)
         async for item in stream:
             if item.kind == "done":
                 break
     finally:
-        await stream.aclose()
-        await shell.close()
+        try:
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()
+        finally:
+            await shell.close()
 
     finished = [event for event in events if isinstance(event, TerminalCommandFinished)]
     assert len(finished) == 1

@@ -3,6 +3,7 @@
 """Real guided CLI consent ordering, with HTTP counters below the SDK."""
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -441,7 +442,7 @@ def test_save_without_testing_keeps_selected_media_as_untested(guided):
 )
 @pytest.mark.parametrize("explicit", [False, True])
 def test_deferred_decision_revises_default_all_media_with_explicit_review(
-    monkeypatch, tmp_path, revision, finish, count, enabled, explicit
+    monkeypatch, tmp_path, revision: str, finish, count, enabled, explicit
 ):
     from tests.unifiedllm.connect.test_connect_decision_smoke import fixture_response
 
@@ -612,7 +613,7 @@ def test_guided_source_uses_effective_facts_not_id_only_server(
     def handle(request):
         calls.append(request)
         assert request.method == "GET"
-        model = {"id": "model"}
+        model: dict[str, Any] = {"id": "model"}
         if request.url.host == "openrouter.ai" and public_details:
             model.update(context_length=64000, top_provider={"max_completion_tokens": 8192})
         return httpx.Response(200, json={"data": [model]})

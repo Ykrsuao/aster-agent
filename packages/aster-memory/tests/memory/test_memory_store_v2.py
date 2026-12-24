@@ -102,7 +102,9 @@ def test_v1_file_migrates_in_place(tmp_path, emb):
         assert recovered.owner == got.owner
         assert recovered.status == got.status
         m = _add(rebuilt, emb, "post-migration memory", owner="alice")
-        assert rebuilt.get(m.id).owner == "alice"
+        stored = rebuilt.get(m.id)
+        assert stored is not None
+        assert stored.owner == "alice"
         assert store.count() == 1
     finally:
         rebuilt.close()
@@ -135,10 +137,13 @@ def test_owner_roundtrip(emb):
     store = MemoryStore(":memory:")
     m = _add(store, emb, "alice's fact", owner="alice")
     got = store.get(m.id)
+    assert got is not None
     assert got.owner == "alice"
     got.owner = "alice"  # save() keeps the column in sync
     store.save(got)
-    assert store.get(m.id).owner == "alice"
+    reloaded = store.get(m.id)
+    assert reloaded is not None
+    assert reloaded.owner == "alice"
     store.close()
 
 
@@ -218,9 +223,13 @@ def test_rename_owner_restamps_rows(emb):
     keep = _add(store, emb, "someone else's row", owner="bob")
 
     assert store.rename_owner("pkg.module:TUIAgent", "TUIAgent") == 2
-    assert store.get(a.id).owner == "TUIAgent"
-    assert store.get(b.id).owner == "TUIAgent"
-    assert store.get(keep.id).owner == "bob"
+    a_got = store.get(a.id)
+    b_got = store.get(b.id)
+    keep_got = store.get(keep.id)
+    assert a_got is not None and b_got is not None and keep_got is not None
+    assert a_got.owner == "TUIAgent"
+    assert b_got.owner == "TUIAgent"
+    assert keep_got.owner == "bob"
     # idempotent: nothing left under the old spelling
     assert store.rename_owner("pkg.module:TUIAgent", "TUIAgent") == 0
     store.close()

@@ -241,6 +241,7 @@ async def test_close_releases_preparation_after_session_cancellation(tmp_path):
     assert not released.is_set()
     await asyncio.wait_for(adapter.close(), timeout=1)
     assert released.is_set()
+    assert adapter._model_preparation is not None
     assert adapter._model_preparation.done()
 
 

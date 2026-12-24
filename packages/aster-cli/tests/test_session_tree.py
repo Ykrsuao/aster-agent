@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from typing import Annotated, Any, cast
 
 import aster_cli.sessions.tree as tree_module
 import pytest
@@ -17,7 +18,7 @@ from aster_cli.sessions import (
     SessionTurnFinished,
 )
 
-from aster import Agent
+from aster import Agent, hidden
 from aster.context_blocks import ToolCallEvent, UserEvent
 from aster.events import DebugTrace
 from aster.interactive import AgentMessage
@@ -26,7 +27,7 @@ from aster.unifiedllm import FakeLLMClient
 
 
 class TreeAgent(Agent, llm=FakeLLMClient()):
-    pass
+    saved_values: Annotated[list[str], hidden]
 
 
 def _agent(session: SessionHandle) -> TreeAgent:
@@ -61,8 +62,9 @@ def _turn(
     return user.id, [message.id for message in messages]
 
 
-def _nodes(session: SessionHandle) -> dict[str, dict[str, object]]:
-    return {node["id"]: node for node in session.session_tree()["nodes"]}
+def _nodes(session: SessionHandle) -> dict[str, dict[str, Any]]:
+    nodes = cast(list[dict[str, Any]], session.session_tree()["nodes"])
+    return {node["id"]: node for node in nodes}
 
 
 def test_tree_deduplicates_shared_prefix_and_restores_exact_user_text_across_restart(tmp_path):
@@ -441,8 +443,9 @@ def test_legacy_messages_without_snapshot_tables_remain_visible_and_disabled(tmp
             )
         connection.execute("DROP TABLE snapshots")
     tree = tree_module.session_tree(store, "legacy")
-    assert [node["preview"] for node in tree["nodes"]] == ["old user", "old answer"]
-    assert all(node["navigable"] is False for node in tree["nodes"])
+    nodes = cast(list[dict[str, Any]], tree["nodes"])
+    assert [node["preview"] for node in nodes] == ["old user", "old answer"]
+    assert all(node["navigable"] is False for node in nodes)
 
 
 def test_conflicting_shared_messages_fail_without_rewriting_either_branch(tmp_path):

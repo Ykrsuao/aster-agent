@@ -12,6 +12,7 @@ import sys
 from contextlib import asynccontextmanager
 from textwrap import dedent
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -21,7 +22,8 @@ from aster_acp.server import CodingACPAdapter
 from aster.events import ExecutionResult, PythonOutput
 from aster.runtime.sandbox.config import SandboxConfig
 from aster.skill_registry import SkillRegistry
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall, registry
+from aster.strategies.codeact import CodeActStrategy
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall, registry
 
 
 @pytest.fixture(autouse=True)
@@ -59,9 +61,8 @@ def executors(monkeypatch):
 
 def _reply(code=None):
     return LLMResponse(
-        content="",
-        finish_reason="tool_calls",
-        tool_calls=[
+        parts=(
+            AssistantText(text=""),
             ToolCall(
                 id="execute" if code else "done",
                 name="execute_python" if code else "return_result",
@@ -70,28 +71,33 @@ def _reply(code=None):
                     if code
                     else {"result": {"message": "Finished.", "explanation": "complete"}}
                 ),
-            )
-        ],
+            ),
+        ),
+        finish_reason="tool_calls",
     )
 
 
 @asynccontextmanager
 async def _session(tmp_path, *responses, enabled=True, timeout=15, sandbox_config=None):
-    llm = FakeLLMClient(responses, strict_exhaustion=True)
+    llm = FakeLLMClient(list(responses), strict_exhaustion=True)
     adapter = CodingACPAdapter(lambda: llm, sandbox_config=sandbox_config)
     client = SimpleNamespace(session_update=AsyncMock())
-    adapter.on_connect(client)
-    await adapter.initialize(1, aster={"runtimeControls": enabled})
-    new = await adapter.new_session(cwd=str(tmp_path), mcp_servers=[])
-    session = (await adapter._sessions.get(new.session_id)).value
-    session.dispatcher._strategy.config = session.dispatcher._strategy.config.model_copy(
-        update={"prefill": None}
-    )
+    adapter.on_connect(cast(Any, client))
+    session_id: str | None = None
     try:
+        await adapter.initialize(1, aster={"runtimeControls": enabled})
+        new = await adapter.new_session(cwd=str(tmp_path), mcp_servers=[])
+        session_id = new.session_id
+        session = (await adapter._sessions.get(session_id)).value
+        assert isinstance(session.dispatcher._strategy, CodeActStrategy)
+        session.dispatcher._strategy.config = session.dispatcher._strategy.config.model_copy(
+            update={"prefill": None}
+        )
         async with asyncio.timeout(timeout):
             yield adapter, session, client
     finally:
-        await adapter.cancel(new.session_id)
+        if session_id is not None:
+            await adapter.cancel(session_id)
         await adapter.close()
 
 
@@ -109,6 +115,7 @@ async def test_switch_routes_next_prompt_and_disable_restores_native_execution(t
         session,
         client,
     ):
+        assert session.controls is not None
         state = session.controls.status()
         assert state["executionBackend"] == "native"
         assert state["executionBackends"] == ["native", "sandbox"]
@@ -176,8 +183,10 @@ async def test_failed_preparation_keeps_previous_backend(tmp_path, monkeypatch, 
         previous = session.dispatcher._strategy
         with pytest.raises(RequestError) as caught:
             await _configure(adapter, session, executionBackend="sandbox")
+        assert caught.value.data is not None
         assert "microVM unavailable" in caught.value.data["reason"]
         assert session.dispatcher._strategy is previous
+        assert session.controls is not None
         assert session.controls.status()["executionBackend"] == "native"
         assert executor.aclose.await_count == (0 if failure == "construct" else 1)
         assert (
@@ -201,6 +210,7 @@ async def test_cancelled_preparation_keeps_previous_backend(tmp_path, monkeypatc
         previous = session.dispatcher._strategy
         change = asyncio.create_task(_configure(adapter, session, executionBackend="sandbox"))
         await entered.wait()
+        assert session.controls is not None
         assert session.controls.status()["executionBackend"] == "native"
         with pytest.raises(RequestError):
             await adapter.prompt(session.handle.id, [text_block("Must wait")])
@@ -210,6 +220,7 @@ async def test_cancelled_preparation_keeps_previous_backend(tmp_path, monkeypatc
             await adapter.cancel(session.handle.id)
             with pytest.raises(RequestError) as caught:
                 await change
+            assert caught.value.data is not None
             assert "cancelled" in caught.value.data["reason"]
         else:
             change.cancel()
@@ -230,7 +241,9 @@ async def test_background_job_prevents_switching(tmp_path, executors):
         job = session.agent.queue_manager.spawn(asyncio.Event().wait(), channel="work")
         with pytest.raises(RequestError) as caught:
             await _configure(adapter, session, executionBackend="sandbox")
+        assert caught.value.data is not None
         assert "background jobs" in caught.value.data["reason"]
+        assert session.controls is not None
         assert session.controls.status()["executionBackend"] == "native"
         assert not executors
         await session.agent.queue_manager.shutdown()
@@ -273,6 +286,7 @@ async def test_cancelled_switch_retains_turn_until_cleanup_finishes(tmp_path, mo
             await cancel
         with pytest.raises(RequestError) as caught:
             await change
+        assert caught.value.data is not None
         assert "cancelled" in caught.value.data["reason"]
         assert not session.dispatcher.active
         assert (await adapter.prompt(session.handle.id, [text_block("Now ready")])).stop_reason == (
@@ -298,6 +312,7 @@ async def test_invalid_backend_requests_do_not_mutate_settings(tmp_path, executo
         with pytest.raises(RequestError):
             await _configure(adapter, session, **changes)
         assert session.dispatcher._strategy is previous
+        assert session.controls is not None
         assert session.controls.status()["executionBackend"] == "native"
         assert session.controls.status()["permissionMode"] == "manual"
         assert not executors
@@ -305,6 +320,7 @@ async def test_invalid_backend_requests_do_not_mutate_settings(tmp_path, executo
 
 async def test_session_has_execution_controls_without_negotiation(tmp_path, executors):
     async with _session(tmp_path, enabled=False) as (adapter, session, client):
+        assert session.controls is not None
         assert session.agent._execution_control is session.controls
         assert session.controls.approval == "ask"
         assert session.controls.execution_backend == "native"
@@ -454,6 +470,7 @@ async def test_real_microvm_isolates_cells_but_host_tools_keep_host_access(tmp_p
             session,
             client,
         ):
+            assert isinstance(session.dispatcher._strategy, CodeActStrategy)
             assert session.dispatcher._strategy.config.sandbox.network is False
             await _configure(adapter, session, permissionMode="auto")
             await _configure(adapter, session, executionBackend="sandbox")

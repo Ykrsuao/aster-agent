@@ -25,6 +25,7 @@ def test_redirected_output_switches_to_utf8_on_windows(monkeypatch):
     out.write("\u2713 \u2192 \u21bb\n")
     out.flush()
 
+    assert isinstance(out.buffer, io.BytesIO)
     assert out.buffer.getvalue() == "\u2713 \u2192 \u21bb\n".encode()
     assert err.encoding == "utf-8"
 
@@ -77,5 +78,6 @@ def test_aster_entrypoint_uses_utf8_before_running_its_command(monkeypatch):
 
     out.flush()
     assert result.value.code == 0
+    assert isinstance(out.buffer, io.BytesIO)
     assert out.buffer.getvalue() == "\u2713 Aster \u2192 \u5de5\u4f5c\u533a\n".encode()
     assert err.encoding == "utf-8"

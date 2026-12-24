@@ -112,6 +112,8 @@ def test_instruction_read_fails_closed_if_the_opened_path_is_unavailable(tmp_pat
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX named pipes only")
 def test_instruction_read_rejects_pipes_without_blocking(tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("POSIX named pipes only")
     fifo = tmp_path / "AGENTS.md"
     os.mkfifo(fifo)
     monkeypatch.setattr(instructions, "discover_agent_instruction_files", lambda _: (fifo,))

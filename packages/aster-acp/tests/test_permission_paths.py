@@ -9,6 +9,7 @@ import json
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from acp import text_block
@@ -20,7 +21,7 @@ from aster.runtime.hooks import InstrumentationHooks, hooks_scope
 from aster.runtime.sandbox.config import FileRule, SandboxConfig
 from aster.skill_registry import SkillRegistry
 from aster.tools.shell_tools import Match, ShellTools
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall, registry
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall, registry
 
 pytestmark = pytest.mark.sandbox
 
@@ -75,17 +76,17 @@ class _Client:
 
 
 def _turn(*codes: str, label: str) -> list[LLMResponse]:
-    calls = [("execute_python", {"code": code}) for code in codes]
+    calls: list[tuple[str, dict[str, Any]]] = [("execute_python", {"code": code}) for code in codes]
     calls.append(("return_result", {"result": {"message": "Finished.", "explanation": "complete"}}))
     return [
         LLMResponse(
-            content="",
-            finish_reason="tool_calls",
-            tool_calls=[
+            parts=(
+                AssistantText(text=""),
                 ToolCall(
                     id=f"permission-path-{label}-{index}", name=name, arguments=json.dumps(args)
-                )
-            ],
+                ),
+            ),
+            finish_reason="tool_calls",
         )
         for index, (name, args) in enumerate(calls)
     ]
@@ -101,7 +102,7 @@ async def _sandbox_session(workspace, responses, *, config=None):
         sandbox_config=config or SandboxConfig(backend="microsandbox"),
     )
     client = _Client()
-    adapter.on_connect(client)
+    adapter.on_connect(cast(Any, client))
     await adapter.initialize(1, aster={"runtimeControls": True})
     try:
         async with asyncio.timeout(120):
@@ -165,7 +166,12 @@ async def test_accept_edits_uses_the_same_guest_paths_as_manual(
     read_ids = ("permission-path-accepted-1", "permission-path-accepted-3")
     read_results = {}
 
-    class RecordReads(InstrumentationHooks):
+    class RecordReads:
+        def __getattr__(self, name: str):
+            if name.startswith("__") or name == "activate_agent_call":
+                raise AttributeError(name)
+            return lambda *args, **kwargs: None
+
         def after_code_execution(self, *, tool_call_id, result, **kwargs):
             if tool_call_id in read_ids:
                 read_results[tool_call_id] = result
@@ -185,7 +191,7 @@ async def test_accept_edits_uses_the_same_guest_paths_as_manual(
         assert not guarded_host_paths
 
         await _configure(adapter, session_id, "accept_edits")
-        with hooks_scope(RecordReads(), compose=False):
+        with hooks_scope(cast(InstrumentationHooks, RecordReads()), compose=False):
             response = await adapter.prompt(
                 session_id,
                 [text_block("Write, read and replace the same file without more approval.")],

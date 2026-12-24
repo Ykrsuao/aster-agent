@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from acp import PROTOCOL_VERSION, spawn_agent_process, text_block
@@ -55,12 +56,12 @@ async def test_process_kill_after_append_requires_review_before_continuing(
     process_env = None
     if sys.platform == "win32":
         # Kill/wait must target the SQLite writer, not the venv redirector.
-        executable = sys._base_executable
+        executable = sys._base_executable  # type: ignore[attr-defined]
         process_env = {"__PYVENV_LAUNCHER__": sys.executable}
     async with (
         asyncio.timeout(90),
         spawn_agent_process(
-            client,
+            cast(Any, client),
             executable,
             str(fixture),
             "crash",
@@ -110,7 +111,7 @@ async def test_process_kill_after_append_requires_review_before_continuing(
     async with (
         asyncio.timeout(90),
         spawn_agent_process(
-            restored_client,
+            cast(Any, restored_client),
             sys.executable,
             str(fixture),
             "resume",

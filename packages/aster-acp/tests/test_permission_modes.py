@@ -8,6 +8,7 @@ import asyncio
 import json
 import sys
 from contextlib import asynccontextmanager, suppress
+from typing import Any, cast
 
 import pytest
 from acp import RequestError, text_block
@@ -25,7 +26,7 @@ from aster.interactive import Done
 from aster.runtime.hooks import InstrumentationHooks, hooks_scope
 from aster.runtime.middleware import ExecutePythonContext, ExecutePythonNext
 from aster.skill_registry import SkillRegistry
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall, registry
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall, registry
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +53,7 @@ class _Client:
         self.requests = []
         self.updates = []
         self.entered = asyncio.Event()
-        self.release = None
+        self.release: asyncio.Event | None = None
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         self.requests.append(tool_call)
@@ -68,19 +69,19 @@ class _Client:
 
 
 def _turn(*codes: str, label="turn") -> list[LLMResponse]:
-    calls = [("execute_python", {"code": code}) for code in codes]
+    calls: list[tuple[str, dict[str, Any]]] = [("execute_python", {"code": code}) for code in codes]
     calls.append(("return_result", {"result": {"message": "Finished.", "explanation": "complete"}}))
     return [
         LLMResponse(
-            content="",
-            finish_reason="tool_calls",
-            tool_calls=[
+            parts=(
+                AssistantText(text=""),
                 ToolCall(
                     id=f"permission-{label}-{index}",
                     name=name,
                     arguments=json.dumps(arguments),
-                )
-            ],
+                ),
+            ),
+            finish_reason="tool_calls",
         )
         for index, (name, arguments) in enumerate(calls)
     ]
@@ -93,7 +94,7 @@ async def _agent(tmp_path, responses, *, client=None, **settings):
     client = client or _Client()
     controls = RuntimeControls(
         agent,
-        client,
+        cast(Any, client),
         "permissions",
         publish=lambda update: client.updates.append(("permissions", update)),
         model="alpha",
@@ -167,6 +168,7 @@ async def test_accept_edits_reads_writes_and_replaces_without_approval(tmp_path)
         async def observe(ctx: ExecutePythonContext, nxt: ExecutePythonNext):
             result = await nxt(ctx)
             if ctx.code in codes:
+                assert result.result is not None
                 seen.append((ctx.code, result.result.success))
             return result
 
@@ -500,7 +502,8 @@ async def test_legacy_mode_and_approval_settings_remain_compatible(tmp_path):
 async def test_permission_mode_cannot_change_during_a_pending_execution_approval(tmp_path):
     code = "await self.shell.write_file('pending.txt', 'must not be written')"
     client = _Client()
-    client.release = asyncio.Event()
+    release = asyncio.Event()
+    client.release = release
     async with _agent(tmp_path, _turn(code), client=client) as (agent, controls, _, _):
         running = asyncio.create_task(agent.handle({"user_messages": ["Request an edit."]}))
         try:
@@ -513,12 +516,12 @@ async def test_permission_mode_cannot_change_during_a_pending_execution_approval
 
             assert controls.status() == before
             assert not (tmp_path / "pending.txt").exists()
-            client.release.set()
+            release.set()
             assert isinstance(await running, Done)
             assert controls.status()["permissionMode"] == "manual"
             assert controls.status()["approvalPending"] is False
         finally:
-            client.release.set()
+            release.set()
             if not running.done():
                 running.cancel()
             with suppress(asyncio.CancelledError):
@@ -595,7 +598,9 @@ async def test_plan_is_rechecked_after_waiting_for_the_approval_lock(tmp_path):
             await controls.configure(permission_mode="plan")
         finally:
             controls._approval_lock.release()
-        assert "Plan mode" in await waiting
+        refusal = await waiting
+        assert refusal is not None
+        assert "Plan mode" in refusal
         assert not client.requests
 
 
@@ -606,7 +611,7 @@ async def _adapter(responses, *, model_factory=None, sandbox=False):
         lambda: llm, model_factory=model_factory, model="alpha", sandbox=sandbox
     )
     client = _Client()
-    adapter.on_connect(client)
+    adapter.on_connect(cast(Any, client))
     await adapter.initialize(1, aster={"runtimeControls": True})
     try:
         async with asyncio.timeout(120 if sandbox else 20):
@@ -653,6 +658,7 @@ async def test_rpc_permission_change_applies_to_the_next_cell_without_stopping_a
                 "accept_edits": "Accept edits",
                 "plan": "Plan mode",
             }[permission_mode]
+            assert session.controls is not None
             assert instruction in session.controls.instructions()
         finally:
             release.set()
@@ -671,6 +677,7 @@ async def test_mixed_permission_configuration_does_not_bypass_the_foreground_loc
         session_id = (await adapter.new_session(str(tmp_path))).session_id
         runtime = await adapter._get_runtime(session_id)
         async with runtime.turn() as session:
+            assert session.controls is not None
             before = session.controls.status()
             with pytest.raises(RequestError):
                 await _configure(adapter, session_id, permissionMode="auto", **extra)
@@ -683,6 +690,7 @@ async def test_invalid_live_permission_value_preserves_the_current_mode(tmp_path
         session_id = (await adapter.new_session(str(tmp_path))).session_id
         runtime = await adapter._get_runtime(session_id)
         async with runtime.turn() as session:
+            assert session.controls is not None
             before = session.controls.status()
             with pytest.raises(RequestError) as error:
                 await _configure(adapter, session_id, permissionMode=permission_mode)
@@ -739,7 +747,8 @@ async def test_live_permissions_wait_for_an_inflight_model_configuration(tmp_pat
 async def test_rpc_permission_change_does_not_approve_a_pending_request(tmp_path):
     async with _adapter(_turn("print('approval required')")) as (adapter, client, _):
         session_id = (await adapter.new_session(str(tmp_path))).session_id
-        client.release = asyncio.Event()
+        release = asyncio.Event()
+        client.release = release
         turn = asyncio.create_task(adapter.prompt(session_id, [text_block("Request approval.")]))
         try:
             await client.entered.wait()
@@ -748,7 +757,7 @@ async def test_rpc_permission_change_does_not_approve_a_pending_request(tmp_path
             assert "approval" in str(error.value.data).lower()
             assert not turn.done()
         finally:
-            client.release.set()
+            release.set()
             await turn
         state = await adapter.ext_method("aster/session/runtime", {"sessionId": session_id})
         assert state["permissionMode"] == "manual"
@@ -866,7 +875,12 @@ async def test_accept_edits_reports_result_and_error_to_code_hooks(tmp_path, ope
     completed = []
     token = object()
 
-    class RecordingHooks(InstrumentationHooks):
+    class RecordingHooks:
+        def __getattr__(self, name: str):
+            if name.startswith("__") or name == "activate_agent_call":
+                raise AttributeError(name)
+            return lambda *args, **kwargs: None
+
         def before_code_execution(self, *, code, execution_id, **kwargs):
             if code == source:
                 started.append(execution_id)
@@ -887,7 +901,7 @@ async def test_accept_edits_reports_result_and_error_to_code_hooks(tmp_path, ope
     async with _agent(tmp_path, _turn(code)) as (agent, controls, client, _):
         await controls.configure(permission_mode="accept_edits")
 
-        with hooks_scope(RecordingHooks(), compose=False):
+        with hooks_scope(cast(InstrumentationHooks, RecordingHooks()), compose=False):
             assert isinstance(
                 await agent.handle({"user_messages": ["Run the file operation with tracing."]}),
                 Done,

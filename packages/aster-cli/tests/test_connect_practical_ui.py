@@ -88,6 +88,7 @@ def test_useful_exact_native_facts_skip_fuzzy_prompt(monkeypatch, capsys, native
     if "description" in native:
         assert native["description"] in output
     if "max_input_tokens" in native:
+        assert current.candidate is not None
         assert current.candidate["context_length"] == 1000000
         assert current.candidate["top_provider"]["max_completion_tokens"] == 64000
 
@@ -486,7 +487,7 @@ def test_audio_video_unsupported_native_format_is_scoped_and_zero_sample_send(mo
 
     for kind in ("audio", "video"):
         content, _, reason = media_content(kind, style)
-        assert content is None and "Unsupported media input" in reason
+        assert content is None and reason is not None and "Unsupported media input" in reason
 
 
 @pytest.mark.parametrize("style", ["responses", "anthropic"])

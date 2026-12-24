@@ -42,9 +42,11 @@ async def test_changed_code_and_revoked_permission_are_refused_before_io(tmp_pat
     (tmp_path / "note.txt").write_text("original", encoding="utf-8")
     code = "await self.files.read('note.txt')"
     executor = _prepare(code, tmp_path)
+    assert executor is not None
     result = await executor.run_cell("await self.files.read('other.txt')")
     assert isinstance(result.error, PermissionError)
     refused = _prepare(code, tmp_path, allowed=lambda: False)
+    assert refused is not None
     result = await refused.run_cell(code)
     assert isinstance(result.error, PermissionError)
     assert not result.has_return
@@ -59,7 +61,9 @@ async def test_sandbox_translation_maps_only_the_path_and_stays_inside_workspace
         return str(tmp_path)
 
     code = "await self.files.search('/workspace', path='/workspace')"
-    result = await _prepare(code, tmp_path, host_path=host_path).run_cell(code)
+    executor = _prepare(code, tmp_path, host_path=host_path)
+    assert executor is not None
+    result = await executor.run_cell(code)
     assert result.success
     assert result.returned_value["matches"][0]["text"] == "literal /workspace value"
     assert mapped == ["/workspace"]
@@ -67,6 +71,8 @@ async def test_sandbox_translation_maps_only_the_path_and_stays_inside_workspace
     outside = tmp_path.parent / "external.txt"
     outside.write_text("outside canary", encoding="utf-8")
     code = "await self.files.read('/allowed/external.txt')"
-    result = await _prepare(code, tmp_path, host_path=lambda path: str(outside)).run_cell(code)
+    outside_executor = _prepare(code, tmp_path, host_path=lambda path: str(outside))
+    assert outside_executor is not None
+    result = await outside_executor.run_cell(code)
     assert isinstance(result.error, PermissionError)
     assert "outside canary" not in repr(result)

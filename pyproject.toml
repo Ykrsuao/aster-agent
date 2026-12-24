@@ -392,10 +392,9 @@ include = [
     "packages"
 ]
 # Excluded from pyright:
-# - cli tests: legacy CLI test suite typing debt; CLI production code under
-#   packages/aster-cli/src is type-checked and gated.
+# - packages/*/target: Rust/Cargo build artifacts (e.g. packages/aster-tui/target).
 exclude = [
-    "packages/aster-cli/tests",
+    "packages/*/target",
 ]
 # Pydantic discriminated unions require narrowing event_type in subclasses
 reportIncompatibleVariableOverride = false

@@ -406,6 +406,7 @@ def test_openai_provider_discovery_also_checks_openai_decisions(monkeypatch, set
     seen = {}
 
     def capture(*args, styles=None, endpoints=None, **kwargs):
+        assert styles is not None and endpoints is not None
         seen.update(styles=tuple(styles), endpoints=dict(endpoints))
         raise KeyboardInterrupt
 

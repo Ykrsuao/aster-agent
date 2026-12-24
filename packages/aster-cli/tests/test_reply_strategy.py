@@ -4,6 +4,7 @@
 
 import json
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -14,14 +15,16 @@ from aster.config import CodeActConfig
 from aster.events import ExecutionResult, PythonOutput
 from aster.interactive import Done, NeedInput, Waiting
 from aster.strategies.codeact import CodeActStrategy
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 def reply_call(name, arguments, identifier="reply"):
     return LLMResponse(
-        content="",
+        parts=(
+            AssistantText(text=""),
+            ToolCall(id=identifier, name=name, arguments=json.dumps(arguments)),
+        ),
         finish_reason="tool_calls",
-        tool_calls=[ToolCall(id=identifier, name=name, arguments=json.dumps(arguments))],
     )
 
 
@@ -54,6 +57,7 @@ async def test_literal_final_reply_is_corrected_before_side_effects_execute():
     agent = ReplyAgent(llm=llm)
     try:
         result = await agent.handle()
+        assert isinstance(result, Done)
         assert result.message == "streamable"
         assert not agent.touched, "Rejected reply cells must not run their earlier side effects"
         errors = [
@@ -89,8 +93,8 @@ async def test_literal_final_reply_is_corrected_before_side_effects_execute():
 async def test_definite_literal_replies_never_reach_executor(monkeypatch, code):
     execute = AsyncMock(return_value=ExecutionResult())
     monkeypatch.setattr(CodeActStrategy, "_execute_code", execute)
-    runtime = SimpleNamespace(agent=SimpleNamespace())
-    result = await CodingReplyStrategy()._execute_code(runtime, code, {}, None, "handle")
+    runtime: Any = SimpleNamespace(agent=SimpleNamespace())
+    result = await CodingReplyStrategy()._execute_code(runtime, code, {}, cast(Any, None), "handle")
     assert result.error is not None
     assert "separate return_result tool" in str(result.error)
     execute.assert_not_awaited()
@@ -123,8 +127,8 @@ async def test_computation_progress_and_uncertain_source_keep_normal_execution(m
     expected = ExecutionResult(stdout="computed")
     execute = AsyncMock(return_value=expected)
     monkeypatch.setattr(CodeActStrategy, "_execute_code", execute)
-    runtime = SimpleNamespace(agent=SimpleNamespace())
-    result = await CodingReplyStrategy()._execute_code(runtime, code, {}, None, "handle")
+    runtime: Any = SimpleNamespace(agent=SimpleNamespace())
+    result = await CodingReplyStrategy()._execute_code(runtime, code, {}, cast(Any, None), "handle")
     assert result is expected
     execute.assert_awaited_once()
 
@@ -139,10 +143,10 @@ async def test_custom_sandbox_without_host_path_requires_ordinary_approval(
         original_executor.host_path = None
     elif mapping == "not_callable":
         original_executor.host_path = "/workspace"
-    session = SimpleNamespace(sandbox_executor=original_executor)
+    session: Any = SimpleNamespace(sandbox_executor=original_executor)
     prepare_file_edit = Mock(return_value=object())
     authorize = AsyncMock(return_value=refusal)
-    runtime = SimpleNamespace(
+    runtime: Any = SimpleNamespace(
         agent=SimpleNamespace(
             _execution_control=SimpleNamespace(
                 approval="accept_edits", file_edit_executor=prepare_file_edit, authorize=authorize
@@ -172,6 +176,7 @@ async def test_custom_sandbox_without_host_path_requires_ordinary_approval(
             tool_call_id="custom-edit",
             output_metadata=None,
         )
+        assert execute.await_args is not None
         assert execute.await_args.args[3] is session
     else:
         assert isinstance(result.error, PermissionError)
@@ -187,10 +192,10 @@ async def test_other_methods_and_prefill_keep_generic_codeact_policy(monkeypatch
     execute = AsyncMock(return_value=ExecutionResult())
     monkeypatch.setattr(CodeActStrategy, "_execute_code", execute)
     await CodingReplyStrategy()._execute_code(
-        SimpleNamespace(agent=SimpleNamespace()),
+        cast(Any, SimpleNamespace(agent=SimpleNamespace())),
         "return_result(Done(message='answer', explanation='done'))",
         {},
-        None,
+        cast(Any, None),
         method,
         output_metadata=metadata,
     )
@@ -212,6 +217,7 @@ async def test_correct_reply_and_computed_value_finish_without_rewriting(inline)
     agent = ReplyAgent(llm=FakeLLMClient(scripted_responses=[response]))
     try:
         result = await agent.handle()
+        assert isinstance(result, Done)
         assert result.message == ("5" if inline else "five")
         assert len([e for e in agent.event_manager.values() if e.event_type == "LLMResponse"]) == 1
     finally:
@@ -221,7 +227,7 @@ async def test_correct_reply_and_computed_value_finish_without_rewriting(inline)
 async def test_coding_instructions_and_tool_description_require_reply_channel():
     policy = CodingReplyStrategy()
     instructions = await policy.strategy_instructions(
-        SimpleNamespace(_current_method=SimpleNamespace(__name__="handle"))
+        cast(Any, SimpleNamespace(_current_method=SimpleNamespace(__name__="handle")))
     )
     assert "separate return_result tool" in instructions
     assert "ordinary" in instructions
@@ -237,6 +243,6 @@ async def test_coding_instructions_and_tool_description_require_reply_channel():
 async def test_delegated_method_keeps_generic_strategy_instructions(monkeypatch):
     generic = AsyncMock(return_value="generic instructions")
     monkeypatch.setattr(CodeActStrategy, "_strategy_instructions", generic)
-    runtime = SimpleNamespace(_current_method=SimpleNamespace(__name__="calculate"))
+    runtime: Any = SimpleNamespace(_current_method=SimpleNamespace(__name__="calculate"))
     assert await CodingReplyStrategy().strategy_instructions(runtime) == "generic instructions"
     generic.assert_awaited_once_with(runtime, restrictions=CodeActStrategy._restrictions_text())

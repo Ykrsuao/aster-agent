@@ -47,7 +47,9 @@ def test_default_owner_is_class_name(request):
     request.addfinalizer(mgr.uninstall)
     assert mgr.owner == "MemAgent"
     mid = agent.remember("a fact", type="info")
-    assert mgr.store.get(mid).owner == "MemAgent"
+    stored = mgr.store.get(mid)
+    assert stored is not None
+    assert stored.owner == "MemAgent"
 
 
 def test_explicit_empty_owner_writes_unowned(request):
@@ -56,7 +58,9 @@ def test_explicit_empty_owner_writes_unowned(request):
     request.addfinalizer(mgr.uninstall)
     assert mgr.owner == ""
     mid = agent.remember("a shared convention", type="info")
-    assert mgr.store.get(mid).owner == ""
+    stored = mgr.store.get(mid)
+    assert stored is not None
+    assert stored.owner == ""
 
 
 # --------------------------------------------------------------------------
@@ -87,8 +91,12 @@ def test_dedup_never_reinforces_foreign_memory(request, shared_path):
     aid = alice.remember("identical fact about shipping releases", type="info")
     bid = bob.remember("identical fact about shipping releases", type="info")
     assert aid != bid  # bob got his own copy, alice's was not touched
-    assert mgr_b.store.get(bid).owner == "bob"
-    assert mgr_a.store.get(aid).reinforcement_count == 0
+    bob_mem = mgr_b.store.get(bid)
+    alice_mem = mgr_a.store.get(aid)
+    assert bob_mem is not None
+    assert alice_mem is not None
+    assert bob_mem.owner == "bob"
+    assert alice_mem.reinforcement_count == 0
 
 
 # --------------------------------------------------------------------------

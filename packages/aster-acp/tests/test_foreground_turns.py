@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Literal
+from typing import Any, Literal, cast
 
 import pytest
 from acp import RequestError, text_block
@@ -16,7 +16,7 @@ from aster_cli.sessions import SessionTurnFinished
 
 from aster.skill import Skill, slash_command
 from aster.skill_registry import SkillRegistry
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 _TIMEOUT = 15
 _REPLY = "The synthetic check is complete."
@@ -46,19 +46,19 @@ class _Client:
 
 
 def _response(*, message=_REPLY, source=None, waiting=False):
-    value = {"message": message, "explanation": "synthetic result"}
+    value: dict[str, Any] = {"message": message, "explanation": "synthetic result"}
     if waiting:
         value["on"] = ["system_messages"]
     return LLMResponse(
-        content="",
-        finish_reason="tool_calls",
-        tool_calls=[
+        parts=(
+            AssistantText(text=""),
             ToolCall(
                 id="foreground-result",
                 name="execute_python" if source is not None else "return_result",
                 arguments=json.dumps({"code": source} if source is not None else {"result": value}),
-            )
-        ],
+            ),
+        ),
+        finish_reason="tool_calls",
     )
 
 
@@ -77,7 +77,7 @@ async def adapters(tmp_path, monkeypatch):
         llm = FakeLLMClient(list(responses), strict_exhaustion=True)
         client = _Client()
         adapter = CodingACPAdapter(lambda: llm)
-        adapter.on_connect(client)
+        adapter.on_connect(cast(Any, client))
         created.append(adapter)
         return adapter, llm, client
 
@@ -274,7 +274,7 @@ async def test_prompt_releases_message_observers_and_completion_callback(
 ):
     adapter, llm, client = adapters(
         _response(source=f"self.message({_REPLY!r})"),
-        LLMResponse(content="", finish_reason="error")
+        LLMResponse(parts=(AssistantText(text=""),), finish_reason="error")
         if outcome == "generation-error"
         else _response(),
         _response(),

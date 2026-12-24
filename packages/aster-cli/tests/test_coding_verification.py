@@ -32,7 +32,7 @@ from aster.storage.sqlite import SQLiteStorageManager
 from aster.strategy_validation import InvariantError
 from aster.tools import ShellTools
 from aster.tools.shell_tools import ShellResult
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 def python_command(code):
@@ -53,9 +53,11 @@ def verification(root, code="pass", timeout=10):
 
 def response(name, args):
     return LLMResponse(
-        content="",
         finish_reason="tool_calls",
-        tool_calls=[ToolCall(id="check", name=name, arguments=json.dumps(args))],
+        parts=(
+            AssistantText(text=""),
+            ToolCall(id="check", name=name, arguments=json.dumps(args)),
+        ),
     )
 
 

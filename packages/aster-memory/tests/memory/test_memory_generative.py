@@ -165,7 +165,9 @@ def test_hallucinated_ids_cannot_archive_unrelated_memories(request):
     victim = agent.remember("an unrelated fact about deployments", type="info")
 
     mgr.reflect_interruptible(lambda: False, trigger="idle")
-    assert mgr.store.get(victim).archived is False  # ids validated against the cluster
+    stored = mgr.store.get(victim)
+    assert stored is not None
+    assert stored.archived is False  # ids validated against the cluster
 
 
 def test_cluster_cap_bounds_llm_calls(request):

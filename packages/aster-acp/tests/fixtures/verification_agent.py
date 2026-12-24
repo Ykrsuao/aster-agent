@@ -8,7 +8,7 @@ import sys
 
 from aster_acp.server import serve
 
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 
 def llm_factory():
@@ -33,12 +33,12 @@ def llm_factory():
     return FakeLLMClient(
         [
             LLMResponse(
-                content="",
-                tool_calls=[
+                parts=(
+                    AssistantText(text=""),
                     ToolCall(
                         id=f"verification-wire-{index}", name=name, arguments=json.dumps(arguments)
-                    )
-                ],
+                    ),
+                ),
                 finish_reason="tool_calls",
             )
             for index, (name, arguments) in enumerate(calls)

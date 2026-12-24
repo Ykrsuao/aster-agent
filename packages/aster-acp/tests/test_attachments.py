@@ -53,6 +53,7 @@ def test_image_summary_is_first_without_blank_rows_and_preserves_the_caption(cap
     summary = f"[Image] screenshot.png · PNG · {len(_PNG)} B"
     assert parsed.text == summary + ("\n" + caption if caption.strip() else "")
     assert parsed.user_text == caption
+    assert parsed.context is not None
     assert parsed.context.metadata["aster_attachments"][0]["name"] == "screenshot.png"
     assert len(parsed.context.images) == 1
 
@@ -76,6 +77,7 @@ def test_mixed_attachment_summaries_preserve_order_sizes_and_complete_context():
         caption,
     ]
     assert parsed.user_text == caption
+    assert parsed.context is not None
     assert len(parsed.context.images) == 2
     snapshot = json.loads(parsed.context.prompt.split("\n", 1)[1])
     assert snapshot["textResources"][0]["text"] == content
@@ -89,6 +91,7 @@ def test_image_summary_sizes_do_not_change_the_image_bytes(size, label):
     image.data = base64.b64encode(data).decode()
     parsed = parse_prompt([image], media_inputs=["image"])
     assert parsed.text == f"[Image] screenshot.png · PNG · {label}"
+    assert parsed.context is not None
     assert base64.b64decode(parsed.context.images[0]["image_url"]["url"].split(",", 1)[1]) == data
 
 
@@ -241,6 +244,7 @@ def test_attachment_content_survives_event_database_reopen(tmp_path):
     parsed = parse_prompt(
         [image_block(), resource_block("original snapshot")], media_inputs=["image"]
     )
+    assert parsed.context is not None
     with store.create() as handle:
         session_id = handle.id
         handle.record_user_message(parsed.text)

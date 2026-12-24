@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 from types import ModuleType
+from typing import Any
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,7 +18,7 @@ from click.testing import CliRunner
 
 @pytest.fixture
 def viewer_start(monkeypatch, tmp_path):
-    viewer_module = ModuleType("aster.viewer.main")
+    viewer_module: Any = ModuleType("aster.viewer.main")
     viewer_module.app = object()
     monkeypatch.setitem(sys.modules, "aster.viewer.main", viewer_module)
     run = Mock()

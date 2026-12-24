@@ -15,6 +15,7 @@ import socket
 import sys
 import urllib.error
 from pathlib import Path
+from typing import cast
 from unittest.mock import Mock
 
 import httpx
@@ -579,7 +580,8 @@ def test_connect_skill_loads_as_text_skill_and_links_resolve():
     skill = TextSkill(path=SKILL.parent)
     assert skill.id == "aster-connect"
     assert "with the user's permission" in skill.description
-    assert "--stage" in type(skill).__doc__
+    skill_doc = type(skill).__doc__
+    assert skill_doc is not None and "--stage" in skill_doc
     assert skill.read_file("SKILL.md") == SKILL.read_text(encoding="utf-8")
     paths = [
         SKILL,
@@ -644,11 +646,11 @@ def test_automatic_agent_trace_path_keeps_stage_stdout_quiet_json(offline):
     result = invoke([*BASE, "--stage", "routing"])
     report(result)
     assert agent_module._auto_tracing_attempted is True
-    tracing.resolve_otlp_endpoint.assert_called_once_with(
+    cast(Mock, tracing.resolve_otlp_endpoint).assert_called_once_with(
         "http://localhost:5001/v1/traces", timeout=0.1
     )
-    tracing.urllib.request.urlopen.assert_not_called()
-    tracing.exporters_mod.journal.assert_not_called()
+    cast(Mock, tracing.urllib.request.urlopen).assert_not_called()
+    cast(Mock, tracing.exporters_mod.journal).assert_not_called()
     assert result.stderr == ""
     assert tracing._enabled is False
 
@@ -672,15 +674,16 @@ def test_reachable_viewer_automatic_agent_path_is_quiet_with_in_memory_exporter(
     monkeypatch.setattr(
         tracing, "resolve_otlp_endpoint", Mock(return_value="http://localhost:5001/v1/traces")
     )
-    monkeypatch.setattr(tracing.exporters_mod, "journal", Mock(return_value=exporter))
+    journal = Mock(return_value=exporter)
+    monkeypatch.setattr(tracing.exporters_mod, "journal", journal)
     try:
         result = invoke([*BASE, "--stage", "routing"])
         report(result)
         assert result.stderr == ""
         assert tracing._enabled is True
         assert agent_module._auto_tracing_attempted is True
-        tracing.exporters_mod.journal.assert_called_once()
-        tracing.urllib.request.urlopen.assert_not_called()
+        journal.assert_called_once()
+        cast(Mock, tracing.urllib.request.urlopen).assert_not_called()
         provider.force_flush()
         assert not (tmp_path / ".aster/traces").exists()
     finally:

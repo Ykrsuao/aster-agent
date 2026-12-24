@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from aster_bench import runner
@@ -287,7 +288,7 @@ def test_real_export_preserves_only_metric_classification_metadata(tmp_path, mon
     from aster.context_blocks import ToolCallEvent
     from aster.events import PythonOutput, ResultStatus
 
-    events = [
+    events: list[ToolCallEvent | PythonOutput] = [
         ToolCallEvent(
             tool_call_id="prefill",
             name="python_cell",
@@ -356,15 +357,18 @@ def test_ordinary_output_does_not_count_as_a_framework_diagnostic(output):
 
 def test_malformed_events_do_not_discard_valid_cells():
     report = analyze_events(
-        [
-            None,
-            "broken",
-            [],
-            3,
-            {"event_type": "ToolCallEvent", "name": []},
-            {"event_type": "ToolCallEvent", "name": "python_cell", "arguments": [1]},
-            _cell("self.todo.status()"),
-        ]
+        cast(
+            Any,
+            [
+                None,
+                "broken",
+                [],
+                3,
+                {"event_type": "ToolCallEvent", "name": []},
+                {"event_type": "ToolCallEvent", "name": "python_cell", "arguments": [1]},
+                _cell("self.todo.status()"),
+            ],
+        )
     )
     assert report.signals["python_cells"] == 1
 
@@ -450,14 +454,17 @@ def test_export_counts_archived_events_and_preserves_real_ids(tmp_path, monkeypa
 
 
 def test_trajectory_serialization_failure_is_nonfatal(tmp_path, monkeypatch):
-    from aster.events import PythonOutput
+    from aster.events import PythonOutput, ResultStatus
 
     circular = []
     circular.append(circular)
     manager = EventManager()
     manager.add(
         PythonOutput(
-            tool_call_id="c", execution_count=1, execution_status="complete", value=circular
+            tool_call_id="c",
+            execution_count=1,
+            execution_status=ResultStatus.COMPLETE,
+            value=circular,
         )
     )
     monkeypatch.setattr(runner, "LOGS_DIR", tmp_path)

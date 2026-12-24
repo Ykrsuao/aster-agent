@@ -6,7 +6,7 @@ import asyncio
 import json
 from time import perf_counter
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from acp.schema import AgentMessageChunk, UsageUpdate
@@ -15,7 +15,7 @@ from aster_acp.dispatcher import InteractiveSessionDispatcher
 from aster_acp.event_bridge import ACPEventBridge
 from aster_cli.coding import CodingAgent
 
-from aster.interactive import AgentMessage, SummarizationConfig, install_summarizer
+from aster.interactive import AgentMessage, Done, SummarizationConfig, install_summarizer
 from aster.unifiedllm import CompletionClient, FakeLLMClient, ResponsesClient, RetryConfig
 from aster.unifiedllm.streaming import emit_stream, observe_stream
 
@@ -148,6 +148,11 @@ class RecordingClient:
             self.first_reply.set()
 
 
+def _aster_meta(update: AgentMessageChunk) -> dict[str, Any]:
+    assert update.field_meta is not None
+    return update.field_meta["aster"]
+
+
 @pytest.mark.parametrize("api", ["completion", "responses"])
 @pytest.mark.parametrize(
     "mode", ["complete", "retry", "invalid", "cancel", "legacy", "inline", "inline_cancel"]
@@ -156,6 +161,7 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
     tmp_path, monkeypatch, api, mode
 ):
     import litellm
+    from litellm.exceptions import BadGatewayError
     from litellm.types.utils import ModelResponseStream
 
     release = asyncio.Event()
@@ -180,51 +186,59 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
             yield ModelResponseStream(
                 id="reply1",
                 model="openai/test",
-                choices=[
-                    {
-                        "index": 0,
-                        "delta": {
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "id": "return1",
-                                    "type": "function",
-                                    "function": {
-                                        "name": self.name,
-                                        "arguments": prefix if self.name == "return_result" else "",
-                                    },
-                                }
-                            ]
-                        },
-                        "finish_reason": None,
-                    }
-                ],
+                choices=cast(
+                    Any,
+                    [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "return1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": self.name,
+                                            "arguments": prefix
+                                            if self.name == "return_result"
+                                            else "",
+                                        },
+                                    }
+                                ]
+                            },
+                            "finish_reason": None,
+                        }
+                    ],
+                ),
             )
             if self.name == "return_result":
                 await release.wait()
             if mode == "retry" and self.attempt == 1:
-                raise litellm.BadGatewayError("temporary", model="test", llm_provider="openai")
+                raise BadGatewayError("temporary", model="test", llm_provider="openai")
             yield ModelResponseStream(
                 id="reply1",
                 model="openai/test",
-                choices=[
-                    {
-                        "index": 0,
-                        "delta": {
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "function": {
-                                        "arguments": self.arguments[len(prefix) :]
-                                        if self.name == "return_result"
-                                        else self.arguments,
-                                    },
-                                }
-                            ]
-                        },
-                        "finish_reason": "tool_calls",
-                    }
-                ],
+                choices=cast(
+                    Any,
+                    [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {
+                                            "arguments": self.arguments[len(prefix) :]
+                                            if self.name == "return_result"
+                                            else self.arguments,
+                                        },
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                ),
             )
 
     async def responses(attempt, arguments, name="return_result"):
@@ -242,7 +256,7 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
         if name == "return_result":
             await release.wait()
         if mode == "retry" and attempt == 1:
-            raise litellm.BadGatewayError("temporary", model="test", llm_provider="openai")
+            raise BadGatewayError("temporary", model="test", llm_provider="openai")
         yield {
             "type": "response.function_call_arguments.delta",
             "output_index": 0,
@@ -305,7 +319,9 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
     )
     agent = CodingAgent(llm=llm, cwd=tmp_path)
     client = RecordingClient()
-    bridge = ACPEventBridge(agent, client, "test-session", stream_messages=mode != "legacy")
+    bridge = ACPEventBridge(
+        agent, cast(Any, client), "test-session", stream_messages=mode != "legacy"
+    )
     dispatcher = InteractiveSessionDispatcher(agent)
     persisted = []
     agent.event_manager.on("AgentMessage", persisted.append)
@@ -330,7 +346,7 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
             assert await dispatcher.cancel()
             assert await asyncio.wait_for(task, 10) is None
             partial = [u for u in client.updates if isinstance(u, AgentMessageChunk)]
-            assert [u.field_meta["aster"]["messageState"] for u in partial] == [
+            assert [_aster_meta(u)["messageState"] for u in partial] == [
                 "delta",
                 "interrupted",
             ]
@@ -342,10 +358,11 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
             return
         release.set()
         result = await asyncio.wait_for(task, 10)
+        assert isinstance(result, Done)
         assert result.message == text
         messages = [u for u in client.updates if isinstance(u, AgentMessageChunk)]
         assert messages[-1].content.text == text
-        metas = [u.field_meta["aster"] for u in messages]
+        metas = [_aster_meta(u) for u in messages]
         final_id = metas[-1]["messageId"]
         if mode == "legacy":
             assert len(messages) == 1
@@ -354,8 +371,8 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
             accepted_deltas = [
                 u.content.text
                 for u in messages
-                if u.field_meta["aster"]["messageId"] == final_id
-                and u.field_meta["aster"]["messageState"] == "delta"
+                if _aster_meta(u)["messageId"] == final_id
+                and _aster_meta(u)["messageState"] == "delta"
             ]
             assert "".join(accepted_deltas) == text
             assert persisted[0].metadata["stream_message_id"] == final_id
@@ -402,20 +419,21 @@ async def test_pending_verification_notice_commits_the_existing_reply_preview(tm
     agent = CodingAgent(llm=llm, cwd=tmp_path)
     target.write_text("pending change", encoding="utf-8")
     client = RecordingClient()
-    bridge = ACPEventBridge(agent, client, "pending-session", stream_messages=True)
+    bridge = ACPEventBridge(agent, cast(Any, client), "pending-session", stream_messages=True)
     dispatcher = InteractiveSessionDispatcher(agent)
     dispatcher.on_result = bridge.observe_result
     try:
         async with bridge.prompt(perf_counter(), "native"):
             result = await dispatcher.submit("What is the capital of France?")
         messages = [update for update in client.updates if isinstance(update, AgentMessageChunk)]
+        assert isinstance(result, Done) and result.message is not None
         assert messages[0].content.text == "Paris"
         assert messages[-1].content.text == result.message
         assert "still needs verification: tests" in result.message
-        assert {update.field_meta["aster"]["messageId"] for update in messages} == {
-            messages[0].field_meta["aster"]["messageId"]
+        assert {_aster_meta(update)["messageId"] for update in messages} == {
+            _aster_meta(messages[0])["messageId"]
         }
-        assert [update.field_meta["aster"]["messageState"] for update in messages] == [
+        assert [_aster_meta(update)["messageState"] for update in messages] == [
             "delta",
             "complete",
         ]
@@ -443,18 +461,19 @@ async def test_computed_python_reply_is_delivered_without_another_model_request(
     )
     agent = CodingAgent(llm=llm, cwd=tmp_path)
     client = RecordingClient()
-    bridge = ACPEventBridge(agent, client, "computed-session", stream_messages=True)
+    bridge = ACPEventBridge(agent, cast(Any, client), "computed-session", stream_messages=True)
     dispatcher = InteractiveSessionDispatcher(agent)
     try:
         async with bridge.prompt(perf_counter(), "native"):
             result = await dispatcher.submit("Return the computed file exactly")
+        assert isinstance(result, Done)
         assert result.message == "computed result"
         assert llm.call_count == 1
         messages = [u for u in client.updates if isinstance(u, AgentMessageChunk)]
         assert [u.content.text for u in messages] == (
             [progress, result.message] if with_progress else [result.message]
         )
-        assert messages[-1].field_meta["aster"]["messageState"] == "complete"
+        assert _aster_meta(messages[-1])["messageState"] == "complete"
     finally:
         await bridge.close()
         await dispatcher.close()
@@ -548,7 +567,7 @@ async def test_summary_fork_preserves_reply_identity_and_never_streams_private_c
         summarization=SummarizationConfig(policy="none") if bridge_first else config,
     )
     client = RecordingClient()
-    bridge = ACPEventBridge(agent, client, "test-session", stream_messages=True)
+    bridge = ACPEventBridge(agent, cast(Any, client), "test-session", stream_messages=True)
     if bridge_first:
         install_summarizer(config, agent)
     dispatcher = InteractiveSessionDispatcher(agent)
@@ -557,12 +576,13 @@ async def test_summary_fork_preserves_reply_identity_and_never_streams_private_c
     try:
         async with bridge.prompt(perf_counter(), "native"):
             result = await dispatcher.submit("Answer the synthetic request")
+        assert isinstance(result, Done)
         assert result.message == "VISIBLE_REPLY"
         assert len(requests) == 2
         assert bool(agent._summarizers[0]._pending_summary) is (summary_outcome == "complete")
         messages = [u for u in client.updates if isinstance(u, AgentMessageChunk)]
         assert [u.content.text for u in messages] == ["VISIBLE_REPLY", "VISIBLE_REPLY"]
-        metadata = [u.field_meta["aster"] for u in messages]
+        metadata = [_aster_meta(u) for u in messages]
         assert [m["messageState"] for m in metadata] == ["delta", "complete"]
         assert len({m["messageId"] for m in metadata}) == 1
         assert len(persisted) == 1

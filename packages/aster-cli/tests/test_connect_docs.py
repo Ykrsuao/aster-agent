@@ -18,15 +18,13 @@ ROOT = Path(__file__).parents[3]
 
 def test_documented_decision_catalogue_reuse_keeps_key_source(monkeypatch, tmp_path):
     text = (ROOT / "docs/model-connect.md").read_text(encoding="utf-8")
-    snippet = (
-        re.search(
-            r"uv run aster connect decision-model --stage plan --as decisions(.*?)(?:\n```)",
-            text,
-            re.S,
-        )
-        .group(0)
-        .removesuffix("\n```")
+    match = re.search(
+        r"uv run aster connect decision-model --stage plan --as decisions(.*?)(?:\n```)",
+        text,
+        re.S,
     )
+    assert match is not None
+    snippet = match.group(0).removesuffix("\n```")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HUB_KEY", "not-saved-secret")
     Path("models.json").write_text(

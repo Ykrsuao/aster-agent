@@ -5,7 +5,7 @@
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import litellm
@@ -17,6 +17,7 @@ from aster_cli.coding import CodingAgent
 from aster.unifiedllm import (
     AdmissionControl,
     AdmissionControlConfig,
+    AssistantText,
     CompletionClient,
     FakeLLMClient,
     LLMResponse,
@@ -63,7 +64,7 @@ def controls_for(agent, choices, **kwargs):
     updates = []
     controls = RuntimeControls(
         agent,
-        client,
+        cast(Any, client),
         "s1",
         publish=updates.append,
         model_names=lambda: ["alpha", "beta"],
@@ -106,7 +107,8 @@ async def test_approval_preview_shows_command_and_preserves_complete_python_cell
     agent = CodingAgent(llm=FakeLLMClient(), cwd=tmp_path)
     controls, client, _ = controls_for(agent, ["reject"])
     try:
-        assert "not run" in (await controls.authorize(code))
+        denial = await controls.authorize(code)
+        assert denial is not None and "not run" in denial
         tool = client.requests[0]["tool"]
         preview = tool.field_meta["aster"]["approvalPreview"]
         assert preview["summary"] == "Run shell command"
@@ -305,7 +307,8 @@ async def test_plan_mode_disables_code_without_asking_and_revokes_session_grant(
     try:
         await controls.configure(approval="session")
         await controls.configure(mode="plan")
-        assert "not run" in (await controls.authorize("open('x', 'w')"))
+        denial = await controls.authorize("open('x', 'w')")
+        assert denial is not None and "not run" in denial
         assert not client.requests
         assert controls.status()["executionEnabled"] is False
         await controls.configure(mode="code")
@@ -722,8 +725,10 @@ def test_model_picker_preserves_unknown_and_unsupported_capabilities(monkeypatch
 def _response(name, arguments, index):
     return LLMResponse(
         raw_response=None,
-        content="",
-        tool_calls=[ToolCall(id=f"call-{index}", name=name, arguments=json.dumps(arguments))],
+        parts=(
+            AssistantText(text=""),
+            ToolCall(id=f"call-{index}", name=name, arguments=json.dumps(arguments)),
+        ),
         finish_reason="tool_calls",
     )
 

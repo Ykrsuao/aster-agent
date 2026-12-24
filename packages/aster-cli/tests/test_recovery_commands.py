@@ -45,6 +45,7 @@ async def test_a_skill_cannot_replace_or_unload_the_host_review_command(tmp_path
             agent.skills.deactivate(["aster.recovery"])
             registry.refresh_skill_commands()
             result = await registry.invoke("recovery", f'{action} --note "Checked the file"')
+            assert result.text is not None
             assert "Recorded your review" in result.text
             assert not result.output_to_agent
             assert not handle.actions.pending()

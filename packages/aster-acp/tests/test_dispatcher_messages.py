@@ -20,7 +20,7 @@ from aster.errors import GenerationError
 from aster.interactive import AgentMessage, Done, NeedInput, SummarizationConfig, Waiting
 from aster.skill_registry import SkillRegistry
 from aster.strategies.codeact import CodeActStrategy
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 _TIMEOUT = 15
 
@@ -45,16 +45,15 @@ def _scripted_llm(codes: tuple[str, ...]) -> FakeLLMClient:
     responses = [
         LLMResponse(
             raw_response=None,
-            content="",
-            tool_calls=[
+            parts=(
+                AssistantText(text=""),
                 ToolCall(
                     id=f"message-test-{index}",
                     name="execute_python",
                     arguments=json.dumps({"code": code}),
-                )
-            ],
+                ),
+            ),
             finish_reason="tool_calls",
-            reasoning=None,
             usage=None,
         )
         for index, code in enumerate(codes)

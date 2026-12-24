@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -1719,7 +1720,7 @@ def test_connect_does_not_print_the_otel_tracing_line(tmp_path, monkeypatch, cap
     def enable_tracing(*args, **kwargs):
         # Stand-in for the auto-probe finding a viewer: print the real banner.
         announced.append(True)
-        aster.tracing._print_trace_target([Exporter()], None)
+        aster.tracing._print_trace_target([cast(Any, Exporter())], None)
 
     monkeypatch.setattr(aster.tracing, "enable_tracing", enable_tracing)
     monkeypatch.setattr(aster.agent, "_auto_tracing_attempted", False)
@@ -1758,7 +1759,7 @@ def test_connect_does_not_print_the_otel_tracing_line(tmp_path, monkeypatch, cap
     assert "OTel tracing enabled" not in result.output
     # Outside connect the banner is unchanged.
     capsys.readouterr()
-    aster.tracing._print_trace_target([Exporter()], None)
+    aster.tracing._print_trace_target([cast(Any, Exporter())], None)
     assert "OTel tracing enabled: journal:http://viewer.test:5001" in capsys.readouterr().out
 
 

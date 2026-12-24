@@ -13,7 +13,7 @@ from aster_bench import runner
 async def test_circular_debug_value_does_not_prevent_success_or_verifier_answer(
     monkeypatch, tmp_path
 ):
-    from aster.events import PythonOutput
+    from aster.events import PythonOutput, ResultStatus
     from aster.runtime.event_manager import EventManager
     from aster.unifiedllm import FakeLLMClient
 
@@ -26,7 +26,10 @@ async def test_circular_debug_value_does_not_prevent_success_or_verifier_answer(
             self.event_manager = EventManager()
             self.event_manager.add(
                 PythonOutput(
-                    tool_call_id="c", execution_count=1, execution_status="complete", value=circular
+                    tool_call_id="c",
+                    execution_count=1,
+                    execution_status=ResultStatus.COMPLETE,
+                    value=circular,
                 )
             )
 
@@ -211,9 +214,9 @@ async def test_runner_executes_delegation_and_preserves_provider_turns(
             self.requests = []
             self.close_count = 0
 
-        async def acall(self, messages, **kwargs):
+        async def acall(self, messages, tools=None, output_model=None, **kwargs):
             self.requests.append(list(messages))
-            return await super().acall(messages, **kwargs)
+            return await super().acall(messages, tools=tools, output_model=output_model, **kwargs)
 
         async def aclose(self):
             self.close_count += 1

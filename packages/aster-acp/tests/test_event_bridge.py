@@ -362,6 +362,7 @@ async def test_startup_usage_preserves_known_capacity_without_a_measurement(
         assert len(updates) == 1
         update = updates[0]
         assert (update.used, update.size) == (0, context_window or 0)
+        assert update.field_meta is not None
         assert update.field_meta["aster"]["usagePending"] is True
         assert update.field_meta["aster"]["usageAvailable"] is False
         assert "context" not in update.field_meta["aster"]
@@ -460,16 +461,20 @@ async def test_bridge_accumulates_known_cost_including_explicit_zero(tmp_path):
             0.25,
             0.75,
         ]
+        assert updates[-1].field_meta is not None
         last = updates[-1].field_meta["aster"]["hud"]
         bridge.refresh_usage()
         await bridge.flush()
         refreshed = client.updates[-1][1]
+        assert isinstance(refreshed, UsageUpdate)
+        assert refreshed.field_meta is not None
         hud = refreshed.field_meta["aster"]["hud"]
         assert hud["streamId"] == last["streamId"]
         assert hud["sequence"] > last["sequence"]
         assert hud["calls"] == 3
         assert hud["tokens"] == last["tokens"]
         assert hud["days"] == last["days"]
+        assert refreshed.cost is not None
         assert refreshed.cost.amount == 0.75
     finally:
         await bridge.close()

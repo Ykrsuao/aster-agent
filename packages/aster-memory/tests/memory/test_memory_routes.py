@@ -80,6 +80,7 @@ def memory_db(tmp_path):
     # Structured accesses on the referenced memory: one recall (with trace/session
     # refs + scoring), then a spontaneous injection with no deliberate use after.
     m = store.get("m-episode")
+    assert m is not None
     m.log_access(
         AccessRecord(
             ts=now,

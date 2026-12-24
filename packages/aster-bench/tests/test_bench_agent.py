@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from typing import cast
 
 import pytest
 from aster_bench import bench_agent as bench_agent_module
@@ -108,9 +109,10 @@ async def test_delegate_uses_framework_value_formatting(agent_type, monkeypatch,
     llm = FakeLLMClient(
         scripted_responses=[
             LLMResponse(
-                tool_calls=[
-                    ToolCall(id="cell", name="python_cell", arguments=json.dumps({"code": code}))
-                ],
+                parts=(
+                    AssistantText(text=""),
+                    ToolCall(id="cell", name="python_cell", arguments=json.dumps({"code": code})),
+                ),
                 finish_reason="tool_calls",
             )
         ]
@@ -154,7 +156,7 @@ def test_trajectory_preserves_nested_json_without_private_state(monkeypatch, tmp
     from pydantic import BaseModel, Field
 
     from aster.context_blocks.events import ToolCallEvent, ToolResult
-    from aster.events import PythonOutput
+    from aster.events import PythonOutput, ResultStatus
 
     class Payload(BaseModel):
         answer: str = "visible"
@@ -177,7 +179,7 @@ def test_trajectory_preserves_nested_json_without_private_state(monkeypatch, tmp
     )
     nested = PythonOutput(
         tool_call_id="c1",
-        execution_status="complete",
+        execution_status=ResultStatus.COMPLETE,
         execution_count=1,
         value={"responses": [response], "payload": Payload()},
     )
@@ -224,6 +226,7 @@ def test_bench_agent_close_is_hidden_from_model_docs():
 async def test_bench_agent_exposes_no_todo_interface(agent_class):
     """The todo tool is absent from attributes, prompts, live context and cell context."""
     from aster.strategies import CodeActV2
+    from aster.strategies.base import RuntimeServices
 
     agent = agent_class(llm=FakeLLMClient())
     runtime = type("Runtime", (), {"agent": agent})()
@@ -231,7 +234,7 @@ async def test_bench_agent_exposes_no_todo_interface(agent_class):
         assert not hasattr(agent, "todo")
         assert "todo_status" not in agent.context_manager.keys()
         assert "TodoManager" not in agent.context_manager["python_cell_tools"]
-        rendered = await CodeActV2().python_cell_context(runtime)
+        rendered = await CodeActV2().python_cell_context(cast(RuntimeServices, runtime))
         assert "TaskResult" in rendered
         for text in (rendered, doc(agent_class), agent_class._solve_task.__doc__ or ""):
             assert "todo" not in text.lower()
@@ -526,9 +529,12 @@ def test_rlm_identity_is_normalized_independently_of_python_docstring_dedent():
     import inspect
 
     prompt = RLMBenchAgent.__doc__
+    base_doc = BenchAgent.__doc__
+    assert prompt is not None
+    assert base_doc is not None
     assert prompt == inspect.cleandoc(prompt)
     assert "\nUse context-isolated subagents" in prompt
-    assert prompt.startswith(inspect.cleandoc(BenchAgent.__doc__))
+    assert prompt.startswith(inspect.cleandoc(base_doc))
 
 
 @pytest.mark.asyncio
@@ -643,6 +649,8 @@ def test_problem_statement_skips_blank_primary_field():
 def test_capability_and_delegation_examples_are_host_independent():
     from aster.tools.method_writing_lib import MethodWriting
 
+    assert MethodWriting.__doc__ is not None
+    assert RLMBenchAgent._solve_task.__doc__ is not None
     assert "doc(self.methodwriting)" not in MethodWriting.__doc__
     assert "await self.delegate(objective, supplied_context)" in RLMBenchAgent._solve_task.__doc__
 
@@ -665,12 +673,11 @@ async def test_solve_task_uses_v2_single_tool_contract(agent_type, tmp_path):
         scripted_responses=[
             LLMResponse(
                 raw_response=None,
-                content="",
-                tool_calls=[
-                    ToolCall(id="call_1", name="python_cell", arguments=json.dumps({"code": code}))
-                ],
+                parts=(
+                    AssistantText(text=""),
+                    ToolCall(id="call_1", name="python_cell", arguments=json.dumps({"code": code})),
+                ),
                 finish_reason="tool_calls",
-                assistant_message={"role": "assistant", "content": ""},
             )
         ]
     )
@@ -691,7 +698,8 @@ async def test_solve_task_uses_v2_single_tool_contract(agent_type, tmp_path):
         result = await agent._solve_task("solve the supplied task")
         assert result.solution_description == "done"
 
-        assert [tool.name for tool in llm.last_tools or []] == ["python_cell"]
+        assert llm.last_tools is not None
+        assert [tool.name for tool in llm.last_tools] == ["python_cell"]
         assert "doc(self.delegate)" in llm.last_tools[0].description
         assert "asyncio.gather" in llm.last_tools[0].description
         assert "PredictStrategy" in llm.last_tools[0].description
@@ -753,12 +761,12 @@ for name in ('agent', 'activity', 'slash_commands', 'settings'):
 @pytest.mark.parametrize("agent_type", [BenchAgent, RLMBenchAgent])
 async def test_original_task_remains_after_prefill_compaction(agent_type, tmp_path):
     class CompactingLLM(FakeLLMClient):
-        async def acall(self, messages, **kwargs):
+        async def acall(self, messages, tools=None, output_model=None, **kwargs):
             if not self.compacted:
                 tags = list(agent.event_manager.keys())
                 agent.event_manager.collapse(tags[0], tags[-1], summary_text="no task text here")
                 self.compacted = True
-            return await super().acall(messages, **kwargs)
+            return await super().acall(messages, tools=tools, output_model=output_model, **kwargs)
 
     def response(code, call_id):
         return LLMResponse(

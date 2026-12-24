@@ -178,20 +178,21 @@ def test_search_menu_opens_and_arrow_enter_selects_without_typing(monkeypatch, u
             return original(*args, pre_run=ready, **kwargs)
 
         monkeypatch.setattr(prompt_toolkit, "prompt", run)
-        options = (
-            {"suggestions": ("https://first.example/v1", "https://second.example/v1")}
-            if urls
-            else {
-                "choices": ("nvidia", "custom"),
-                "labels": {"nvidia": "NVIDIA · build.nvidia.com", "custom": "Custom endpoint"},
-            }
-        )
-        value = prompts.prompt(
-            "Model server URL" if urls else "Provider",
-            **options,
-            open_menu=True,
-            searchable=True,
-        )
+        if urls:
+            value = prompts.prompt(
+                "Model server URL",
+                suggestions=("https://first.example/v1", "https://second.example/v1"),
+                open_menu=True,
+                searchable=True,
+            )
+        else:
+            value = prompts.prompt(
+                "Provider",
+                choices=("nvidia", "custom"),
+                labels={"nvidia": "NVIDIA · build.nvidia.com", "custom": "Custom endpoint"},
+                open_menu=True,
+                searchable=True,
+            )
     assert value == ("https://first.example/v1" if urls else "nvidia")
 
 
