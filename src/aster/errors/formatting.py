@@ -563,7 +563,7 @@ class IPythonErrorFormatter:
         Returns:
             Formatted error string with adjusted line numbers.
         """
-        from aster.runtime.sandbox.errors import SandboxExecutionError
+        from aster.errors.sandbox import SandboxExecutionError
 
         if isinstance(error, SandboxExecutionError):
             limit, _ = _diagnostic_budget(max_error, tail_chars)

@@ -333,7 +333,7 @@ async def with_retry(
             )
 
             # Log retry (scrub exception text so credentials/signed URLs never leak)
-            from aster.tracing._secret_scrubber import scrub_value
+            from aster._redaction import scrub_value
 
             safe_err = scrub_value(str(e)[:100])
             logger.warning(
@@ -424,7 +424,7 @@ def sync_retry(
             )
 
             # Log retry (scrub exception text so credentials/signed URLs never leak)
-            from aster.tracing._secret_scrubber import scrub_value
+            from aster._redaction import scrub_value
 
             safe_err = scrub_value(str(e)[:100])
             logger.warning(
