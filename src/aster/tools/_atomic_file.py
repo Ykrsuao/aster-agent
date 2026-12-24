@@ -55,8 +55,24 @@ def _copy_posix_permissions(source: Path, original: os.stat_result, fd: int) -> 
         os.setxattr(fd, attribute, acl)
 
 
-def _windows_open(path: Path, *, share: int = 3) -> int:
-    """Pin a named object against replacement, including directory junctions."""
+def open_pinned_windows(path: Path, *, share: int = 3) -> int:
+    """Open a Windows file or directory handle pinned against deletion/replacement.
+
+    Returns a raw C runtime file descriptor (``int``) that the caller owns and
+    must release with ``os.close(fd)``.
+
+    Args:
+        path: Target file or directory path.
+        share: Win32 ``dwShareMode`` bitmask (default ``3`` =
+            ``FILE_SHARE_READ | FILE_SHARE_WRITE``, denying ``FILE_SHARE_DELETE``).
+
+    Notes:
+        - Opens reparse points themselves (``FILE_FLAG_OPEN_REPARSE_POINT |
+          FILE_FLAG_BACKUP_SEMANTICS``) without rejecting junctions or symlinks;
+          callers must inspect ``os.fstat(fd).st_file_attributes & 0x400`` and
+          verify the opened path themselves.
+        - Raises ``NotImplementedError`` on non-Windows hosts (``os.name != "nt"``).
+    """
     if os.name != "nt":
         raise NotImplementedError("Windows file handles require native Windows.")
 
@@ -79,7 +95,7 @@ def _windows_open(path: Path, *, share: int = 3) -> int:
     close = kernel.CloseHandle
     close.argtypes = [wintypes.HANDLE]
     close.restype = wintypes.BOOL
-    # Deny DELETE sharing; open reparse points themselves and inspect them below.
+    # Deny DELETE sharing; open reparse points themselves so callers can inspect them.
     handle = create(str(path), 0x80000000, share, None, 3, 0x02200000, None)
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -88,6 +104,9 @@ def _windows_open(path: Path, *, share: int = 3) -> int:
     except BaseException:
         close(handle)
         raise
+
+
+_windows_open = open_pinned_windows
 
 
 @contextmanager

@@ -12,7 +12,7 @@ Middleware types are imported directly from ``aster.runtime.middleware``::
 
 from aster.agentdoc import FileBackedTruncatingStringIO, TruncatingStringIO
 from aster.config.truncation_config import TruncationConfig
-from aster.runtime.actor import ActorRuntime
+from aster.runtime.actor import ActorRuntime, bypass_stderr_capture
 from aster.runtime.event_manager import EventManager
 from aster.runtime.event_query import EventQuery
 from aster.runtime.events import EventsApi
@@ -29,6 +29,7 @@ from aster.runtime.pprint import pprint
 
 __all__ = [
     "ActorRuntime",
+    "bypass_stderr_capture",
     # Event system
     "EventManager",
     "EventQuery",

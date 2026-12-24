@@ -123,7 +123,7 @@ def read_discovery_listing(path, endpoint, *, models_url=None, api_style=None):
         or connect.normalize_endpoint(data["api_base"]) + "/models"
     )
     source = connect.validate_models_url(source)
-    from aster.unifiedllm.connect._server_details import listing_facts, openrouter_facts
+    from aster.unifiedllm.connect import listing_facts, openrouter_facts
 
     records = [
         {
@@ -209,7 +209,7 @@ def read_catalogue(path, model, *, catalogue_model=None):
         raise ValueError(
             "Catalogue model must match exactly once; supply --catalogue-model for an explicit OpenRouter ID mapping"
         )
-    from aster.unifiedllm.connect._server_details import openrouter_facts
+    from aster.unifiedllm.connect import openrouter_facts
 
     efforts = (
         (matches[0].get("reasoning") or {}).get("supported_efforts")
@@ -469,7 +469,7 @@ def run_stage(
                 )
             except ValueError as exc:
                 raise click.UsageError(str(exc)) from None
-            from aster.unifiedllm.connect._verification import save_verification
+            from aster.unifiedllm.connect import save_verification
 
             verification, current_checks = save_verification(entry)
             checks = {
@@ -793,8 +793,7 @@ def run_stage(
         stage=stage,
         discovery_succeeded=ok if stage == "discover" else None,
     )
-    from aster.unifiedllm.connect._diagnostics import scrub_report
-    from aster.unifiedllm.connect._records import public_record
+    from aster.unifiedllm.connect import public_record, scrub_report
 
     # Remove the request bodies of media test calls from the report: they hold
     # the generated sample files. The plan stage keeps them on purpose, since

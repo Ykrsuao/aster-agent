@@ -46,7 +46,7 @@ def validate_endpoint(endpoint: str) -> None:
 
 def _viewer_headers(headers: dict[str, str]) -> dict[str, str]:
     """Apply viewer authentication without slowing unrelated CLI commands."""
-    from aster.tracing._viewer_auth import apply_viewer_auth
+    from aster.tracing import apply_viewer_auth
 
     return apply_viewer_auth(headers)
 

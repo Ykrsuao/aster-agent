@@ -21,8 +21,7 @@ from aster.context_blocks import EventBase
 from aster.context_blocks.roles import Role
 from aster.runtime.event_manager import EventManager
 from aster.skill import Skill
-from aster.tools._bash_session import BashSession
-from aster.tools._results import StreamDone, StreamEvent
+from aster.tools import BashSession, StreamDone, StreamEvent
 from aster.tools.shell_tools import FileWrite, Match, ShellResult, ShellTools
 from aster_cli.coding.recovery import finish_action, record_action
 

@@ -12,7 +12,7 @@ import httpx
 import yaml
 
 from aster import paths
-from aster._platform import PosixOnlyFeatureError
+from aster.platform import PosixOnlyFeatureError
 from aster.unifiedllm import connect
 
 from . import _connect_prompts as prompts

@@ -157,7 +157,7 @@ def connection_detail(record):
     cut off, no final answer, wrong format, wrong answer), in plain words
     rather than the record's field names.
     """
-    from aster.unifiedllm.connect._records import TYPED_TEXT_BASELINE, text_baseline_passed
+    from aster.unifiedllm.connect import TYPED_TEXT_BASELINE, text_baseline_passed
 
     if text_baseline_passed(record):
         return "Passed"
@@ -327,7 +327,7 @@ def local_failure(exc, *, api_key=None, api_key_env=None):
     """
     import yaml
 
-    from aster._platform import PosixOnlyFeatureError
+    from aster.platform import PosixOnlyFeatureError
 
     if isinstance(exc, yaml.YAMLError):
         mark = getattr(exc, "problem_mark", None)
@@ -660,7 +660,7 @@ class CheckProgress:
             detail = "Preserved in the next request"
         elif name == "explicit_cache":
             detail = "Not supported by this server; turned off for this model."
-        from aster.unifiedllm.connect._records import check_status
+        from aster.unifiedllm.connect import check_status
 
         status = (
             "skipped"

@@ -135,7 +135,7 @@ def choose_reasoning(state: WizardState, *, deferred=False, edit=False) -> bool:
     if deferred:
         view.note("Reasoning: choose after the request interface is known.")
         return True
-    from aster.unifiedllm.connect._reasoning import native_levels
+    from aster.unifiedllm.connect import native_levels
 
     route = (state.model, state.api_style, state.endpoint)
     if (
@@ -1132,7 +1132,7 @@ def save_model(state: WizardState) -> bool:
     ):
         view.fields([("Caching", "Off")])
     view.fields(scrub_setup(state, structured_output_rows(state.result.entry)))
-    from aster.unifiedllm.connect._verification import save_verification
+    from aster.unifiedllm.connect import save_verification
 
     confidence, _ = save_verification(state.result.entry)
     view.fields([("Verification", confidence["state"] + " (recorded checks only)")])

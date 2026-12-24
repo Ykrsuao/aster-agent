@@ -85,14 +85,11 @@ class PromptProgress:
         # Nested native generations run inside CodeAct's stderr capture. Like
         # runtime diagnostics, timings belong on the host stream, never in the
         # cell output returned to the model. Keep any caller/pytest redirection.
-        from aster.runtime.actor import _stderr_buffer_var
+        from aster.runtime import bypass_stderr_capture
 
-        token = _stderr_buffer_var.set(None)
-        try:
+        with bypass_stderr_capture():
             with suppress(OSError, ValueError):
                 print("[aster-prompt] " + json.dumps(record), file=sys.stderr, flush=True)
-        finally:
-            _stderr_buffer_var.reset(token)
 
     def _mark_first(self, stage: str) -> None:
         if stage not in self._first:

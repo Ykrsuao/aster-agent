@@ -152,7 +152,7 @@ def scrub_setup(state: WizardState, value):
     Used on any text or data shown to the user, such as previews and
     troubleshooting output.
     """
-    from aster.unifiedllm.connect._diagnostics import scrub_report
+    from aster.unifiedllm.connect import scrub_report
 
     value = scrub_report(value, api_key=state.api_key, api_key_env=state.api_key_env)
     return scrub_report(

@@ -59,6 +59,7 @@ from aster.tracing._otlp_file_exporter import OtlpJsonFileExporter
 from aster.tracing._otlp_http_exporter import OtlpJsonHttpExporter
 from aster.tracing._session import get_session, session_scope, set_session
 from aster.tracing._session_processor import SessionSpanProcessor
+from aster.tracing._viewer_auth import apply_viewer_auth
 
 logger = logging.getLogger(__name__)
 
@@ -228,8 +229,6 @@ def _probe(endpoint: str, timeout: float | None) -> Literal["up", "https_only", 
     base = endpoint.rstrip("/").removesuffix("/v1/traces").removesuffix("/v1")
     health_url = f"{base}/api/eval/health"
     try:
-        from aster.tracing._viewer_auth import apply_viewer_auth
-
         req = urllib.request.Request(health_url, headers=apply_viewer_auth({}), method="GET")
         with urllib.request.urlopen(req, timeout=timeout):
             pass
@@ -626,6 +625,7 @@ __all__ = [
     "AsterInstrumentor",
     "OtlpJsonFileExporter",
     "OtlpJsonHttpExporter",
+    "apply_viewer_auth",
     "enable_tracing",
     "end_active_spans",
     "exporters",
