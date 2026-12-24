@@ -53,7 +53,7 @@ def _restore_agent_class(cls: Any, state: Any) -> Any:
 
 
 def dumps_namespace(value: Any, *, modules: Any = (), path_map: Any = None) -> bytes:
-    import cloudpickle
+    import cloudpickle  # type: ignore[import-not-found]
 
     class NamespacePickler(cloudpickle.CloudPickler):
         dispatch_table: MutableMapping[type, Any] = cast(

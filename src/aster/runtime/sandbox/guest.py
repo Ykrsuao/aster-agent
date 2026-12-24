@@ -35,7 +35,7 @@ class Connection:
         _OUTPUT.write(frame(data))
 
     def recv(self):
-        import cloudpickle
+        import cloudpickle  # type: ignore[import-not-found]
 
         assert _INPUT is not None
         header = _INPUT.read(4)

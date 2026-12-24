@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import httpx
 from mcp.types import PaginatedRequestParams
@@ -865,11 +865,8 @@ class MCPTool:
             # back to the 60s factory default, so a server deliberately given a
             # longer one starts failing after its first token refresh.
             timeout = ctx.get("tool_call_timeout")
-            transport = ctx.get("transport")
-            if transport not in ("stdio", "sse", "streamable-http"):
-                return False
             self._client = create_mcp_client(
-                transport=transport,
+                transport=cast(Any, ctx.get("transport")),
                 url=server_url,
                 command=ctx.get("command"),
                 args=ctx.get("args"),
