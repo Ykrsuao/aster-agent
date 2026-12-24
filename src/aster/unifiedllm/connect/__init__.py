@@ -52,6 +52,12 @@ from ._context_limits import (
 from ._context_limits import (
     scoped_endpoint_limits as scoped_endpoint_limits,
 )
+from ._diagnostics import (
+    installation_context as installation_context,
+)
+from ._diagnostics import (
+    scrub_report as scrub_report,
+)
 from ._discovery import (
     _FUZZY_MATCH_CUTOFF as _FUZZY_MATCH_CUTOFF,
 )
@@ -148,6 +154,9 @@ from ._probes import (
 from ._probes import (
     run_steps as run_steps,
 )
+from ._reasoning import (
+    native_levels as native_levels,
+)
 from ._records import (
     TYPED_TEXT_BASELINE as TYPED_TEXT_BASELINE,
 )
@@ -191,7 +200,13 @@ from ._server_details import (
     bounded_json as bounded_json,
 )
 from ._server_details import (
+    listing_facts as listing_facts,
+)
+from ._server_details import (
     openrouter_facts as openrouter_facts,
+)
+from ._server_details import (
+    positive_integer as positive_integer,
 )
 from ._server_details import (
     server_details as server_details,
@@ -297,6 +312,9 @@ from ._verification import (
 )
 from ._verification import (
     routing_allows_save as routing_allows_save,
+)
+from ._verification import (
+    save_verification as save_verification,
 )
 from ._verification import (
     stamp_verification as stamp_verification,

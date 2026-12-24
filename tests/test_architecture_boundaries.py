@@ -86,35 +86,11 @@ _LEGACY_SUBPACKAGE_CYCLES: frozenset[tuple[str, str]] = frozenset(
 
 # Existing private aster imports from workspace packages (ratchet: shrink only).
 # Tuple format: (workspace_pkg_name, imported_module, imported_symbol)
+# Note: L2 product packages (`aster-acp`, `aster-cli`) are now at 0 private imports.
 _LEGACY_WORKSPACE_PRIVATE_IMPORTS: frozenset[tuple[str, str, str]] = frozenset(
     {
-        ("aster-acp", "aster.runtime.actor", "_stderr_buffer_var"),
-        ("aster-acp", "aster.tools._atomic_file", "atomic_write_text"),
-        ("aster-acp", "aster.tools._bounded_io", "FileTooLargeError"),
-        ("aster-acp", "aster.tools._bounded_io", "read_line_range"),
-        ("aster-acp", "aster.tools._bounded_io", "read_whole_file_checked"),
         ("aster-bench", "aster._platform", "is_native_windows"),
         ("aster-bench", "aster.agentdoc._visibility", "is_hidden_field"),
-        ("aster-cli", "aster._platform", "PosixOnlyFeatureError"),
-        ("aster-cli", "aster._platform", "is_native_windows"),
-        ("aster-cli", "aster._version", "__version__"),
-        ("aster-cli", "aster.agentdoc._truncating_stream", "TruncatingStringIO"),
-        ("aster-cli", "aster.tools._atomic_file", "_windows_open"),
-        ("aster-cli", "aster.tools._bash_session", "BashSession"),
-        ("aster-cli", "aster.tools._results", "StreamDone"),
-        ("aster-cli", "aster.tools._results", "StreamEvent"),
-        ("aster-cli", "aster.tracing._viewer_auth", "apply_viewer_auth"),
-        ("aster-cli", "aster.unifiedllm.connect._diagnostics", "installation_context"),
-        ("aster-cli", "aster.unifiedllm.connect._diagnostics", "scrub_report"),
-        ("aster-cli", "aster.unifiedllm.connect._reasoning", "native_levels"),
-        ("aster-cli", "aster.unifiedllm.connect._records", "TYPED_TEXT_BASELINE"),
-        ("aster-cli", "aster.unifiedllm.connect._records", "check_status"),
-        ("aster-cli", "aster.unifiedllm.connect._records", "public_record"),
-        ("aster-cli", "aster.unifiedllm.connect._records", "text_baseline_passed"),
-        ("aster-cli", "aster.unifiedllm.connect._server_details", "listing_facts"),
-        ("aster-cli", "aster.unifiedllm.connect._server_details", "openrouter_facts"),
-        ("aster-cli", "aster.unifiedllm.connect._server_details", "positive_integer"),
-        ("aster-cli", "aster.unifiedllm.connect._verification", "save_verification"),
         ("aster-memory", "aster.runtime.middleware", "_AGENT_RESULT_NOT_SET"),
         ("eval_pipeline", "aster.tracing._hooks_impl", "_get_active_spans"),
         ("eval_pipeline", "aster.tracing._viewer_auth", "apply_viewer_auth"),

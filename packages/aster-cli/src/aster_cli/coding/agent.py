@@ -41,7 +41,7 @@ with hidden:
     import logging
     import os
 
-    from aster._platform import is_native_windows
+    from aster.platform import is_native_windows
 
     # Snapshot exclusions are evaluated at runtime. Keep this type resolvable
     # with postponed annotations so the channel's nosnapshot marker is honored.

@@ -48,7 +48,7 @@ def public_models_for_setup(state: WizardState):
             for record in (state.server_details.records if state.server_details else ())
         )
     ):
-        from aster.unifiedllm.connect._server_details import openrouter_facts
+        from aster.unifiedllm.connect import openrouter_facts
 
         return [openrouter_facts(item.get("public_model", item)) for item in state.endpoint_models]
     if state.server_details is not None and any(
@@ -69,7 +69,7 @@ def usable_server_metadata(state: WizardState) -> bool:
     other models do not count. When this is True, the user is not asked to
     pick an OpenRouter catalogue match.
     """
-    from aster.unifiedllm.connect._server_details import listing_facts, positive_integer
+    from aster.unifiedllm.connect import listing_facts, positive_integer
 
     selected = state.selected_endpoint_model or {}
     if state.model and selected.get("id") == state.model:

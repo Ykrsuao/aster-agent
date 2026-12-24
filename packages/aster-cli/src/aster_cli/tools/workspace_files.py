@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from aster.tools._atomic_file import _windows_open
+from aster.tools import open_pinned_windows
 
 _FILE_BYTES = 2 * 1024 * 1024
 _SEARCH_BYTES = 16 * 1024 * 1024
@@ -94,7 +94,7 @@ class WorkspaceFiles:
                     path = path / part
                 is_directory = index < len(parts) - 1 or directory or part is None
                 if sys.platform == "win32":
-                    fd = _windows_open(path)
+                    fd = open_pinned_windows(path)
                 else:
                     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
                     if is_directory:

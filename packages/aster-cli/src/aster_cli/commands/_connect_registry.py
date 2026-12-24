@@ -146,10 +146,13 @@ def diagnostic_context(
 
     import yaml
 
-    from aster._version import __version__
+    from aster import __version__
     from aster.llm_config import llm_config_chain
-    from aster.unifiedllm.connect import DECISION_API_STYLES, normalize_endpoint
-    from aster.unifiedllm.connect._diagnostics import installation_context
+    from aster.unifiedllm.connect import (
+        DECISION_API_STYLES,
+        installation_context,
+        normalize_endpoint,
+    )
 
     context = {
         **installation_context(),

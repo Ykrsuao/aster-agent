@@ -15,10 +15,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
 
-from aster._platform import is_native_windows
 from aster.agentdoc import hidden, spec
+from aster.platform import is_native_windows
 from aster.skill import Skill
-from aster.tools._bash_session import BashSession
+from aster.tools import BashSession
 from aster.tools.shell_tools import Match
 
 logger = logging.getLogger(__name__)

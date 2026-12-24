@@ -18,7 +18,7 @@ import math
 import re as _re
 import types
 import warnings
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
@@ -485,6 +485,21 @@ _stdout_buffer_var: contextvars.ContextVar[io.StringIO | TruncatingStringIO | No
 _stderr_buffer_var: contextvars.ContextVar[io.StringIO | TruncatingStringIO | None] = (
     contextvars.ContextVar("stderr_buffer", default=None)
 )
+
+
+@contextmanager
+def bypass_stderr_capture() -> Iterator[None]:
+    """Temporarily route ``sys.stderr`` directly to the host stream.
+
+    Nested generations run inside CodeAct's cell stderr capture; host-level
+    diagnostics use this so they never leak into cell output returned to the LLM.
+    """
+    token = _stderr_buffer_var.set(None)
+    try:
+        yield
+    finally:
+        _stderr_buffer_var.reset(token)
+
 
 # Re-export image buffer ContextVar so it's set alongside stdout/stderr
 # Agent call stack - defined in context_vars.py to avoid circular imports.

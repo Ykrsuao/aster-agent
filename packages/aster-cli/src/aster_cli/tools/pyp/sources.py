@@ -14,8 +14,8 @@ from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import aclosing
 from pathlib import Path
 
-from aster.agentdoc._truncating_stream import TruncatingStringIO
-from aster.tools._bash_session import BashSession
+from aster.agentdoc import TruncatingStringIO
+from aster.tools import BashSession
 from aster_cli.tools.pyp.errors import make_pipe_error
 from aster_cli.tools.pyp.stream import Stream
 
