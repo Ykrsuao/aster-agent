@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from aster.tracing._secret_scrubber import REDACTED, _is_sensitive_key, scrub_value
+from aster._redaction import REDACTED, _is_sensitive_key, scrub_value
 
 
 def _redact_url(url) -> str:
