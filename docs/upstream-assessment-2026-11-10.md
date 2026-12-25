@@ -44,7 +44,7 @@
 
 [#560](https://github.com/NVIDIA-NeMo/labs-OO-Agents/pull/560) 当前开放、非 draft，固定头为 `5c4d067ee1cf6191858a9fb02c253f7215b8bf21`，14 文件、1,821 行新增、42 行删除。它给共享模型等待队列增加 `max_pending`，在 HTTP 调用及调用预算消耗之前拒绝超额排队；`None` 保留无上限行为，`0` 表示不等待。对多代理高并发时限制等待任务堆积有实际价值。[固定补丁](https://github.com/cpakkamisaac-sae/labs-OO-Agents/commit/5c4d067ee1cf6191858a9fb02c253f7215b8bf21)
 
-但补丁将 broker 协议从 v3 改为 v4，需要 owner 与所有 worker 同步升级；其异常和 token 运输仍修改旧 fork sandbox 的 executor/worker。本地已替换为 microsandbox，需把对应契约移到 `microsandbox_executor` 和 wire 协议，不能直接 cherry-pick 全 PR。与 #563 相交的 catch/import 应保留 `AdmissionError` 基类捕获，同时保留 #560 对 cell/prefill 队列满错误的终止传播。建议作为独立并发稳定性项目后置；本轮未运行其测试。[本地 microsandbox 执行器](../src/aster/runtime/sandbox/microsandbox_executor.py)
+但补丁将 broker 协议从 v3 改为 v4，需要 owner 与所有 worker 同步升级；其异常和 token 运输仍修改旧 fork sandbox 的 executor/worker。本地已替换为 microsandbox，需把对应契约移到 `microsandbox_executor` 和 wire 协议，不能直接 cherry-pick 全 PR。与 #563 相交的 catch/import 应保留 `AdmissionError` 基类捕获，同时保留 #560 对 cell/prefill 队列满错误的终止传播。建议作为独立并发稳定性项目后置；本轮未运行其测试。[当时的本地 Microsandbox 执行器](https://github.com/Ykrsuao/aster-agent/blob/2b4078b758959e4763fd4f266421dd33ed375bbf/src/aster/runtime/sandbox/microsandbox_executor.py)
 
 ### Atom #558：借鉴会话机制，暂缓整体迁移
 
@@ -60,7 +60,7 @@
 
 [#572](https://github.com/NVIDIA-NeMo/labs-OO-Agents/pull/572) 当前开放，头提交 `d96f9347`，目标分支是 Atom 集成分支，**不是 main**。功能增量为 8 文件、1,394 行新增、4 行删除。可保存普通变量、符合现有 snapshot 白名单的对象、受限的 cell 函数/类及实例；会报告跳过项，并设置每变量 1 MiB、总计 8 MiB 上限。[cell_state.py](https://github.com/NVIDIA-NeMo/labs-OO-Agents/blob/d96f9347/src/nooa/runtime/cell_state.py)
 
-实现依赖 `ExecutionNamespace` 的源码元数据、Atom `before_checkpoint()`/`after_restore()`、Session checkpoint。当前 microsandbox 的运行环境快照主要用于准备环境复用，与保存 Python 会话 namespace 不是同一层。若要实现 VM 重启后的变量恢复，还需在 guest 与 host 之间提供状态导出/恢复通路。建议先确定期望保留的数据范围，再单独适配；不建议直接 cherry-pick 两个提交即视为功能完成。[Atom 接入](https://github.com/NVIDIA-NeMo/labs-OO-Agents/blob/d96f9347/packages/nooa-atom/src/nooa_atom/agent/agent.py#L787)、[Session 接入](https://github.com/NVIDIA-NeMo/labs-OO-Agents/blob/d96f9347/packages/nooa-atom/src/nooa_atom/session/session.py#L1061)、[本地 microsandbox 执行器](../src/aster/runtime/sandbox/microsandbox_executor.py)。
+实现依赖 `ExecutionNamespace` 的源码元数据、Atom `before_checkpoint()`/`after_restore()`、Session checkpoint。当前 microsandbox 的运行环境快照主要用于准备环境复用，与保存 Python 会话 namespace 不是同一层。若要实现 VM 重启后的变量恢复，还需在 guest 与 host 之间提供状态导出/恢复通路。建议先确定期望保留的数据范围，再单独适配；不建议直接 cherry-pick 两个提交即视为功能完成。[Atom 接入](https://github.com/NVIDIA-NeMo/labs-OO-Agents/blob/d96f9347/packages/nooa-atom/src/nooa_atom/agent/agent.py#L787)、[Session 接入](https://github.com/NVIDIA-NeMo/labs-OO-Agents/blob/d96f9347/packages/nooa-atom/src/nooa_atom/session/session.py#L1061)、[当时的本地 Microsandbox 执行器](https://github.com/Ykrsuao/aster-agent/blob/2b4078b758959e4763fd4f266421dd33ed375bbf/src/aster/runtime/sandbox/microsandbox_executor.py)。
 
 ### Reflection #573：等基础会话层稳定后再试
 

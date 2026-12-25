@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """End-to-end tests for the sandboxed process executor.
 
-These start a real microVM and exercise the full pipeline: persistent namespace,
+These start a real OS sandbox and exercise the full pipeline: persistent namespace,
 ``self.*`` tool brokering (sync + async), ``return_result`` signal marshaling,
 the serialization boundary, and each guardrail enforced *inside a real cell*
 (the paired leak is shown at the guard level in ``test_guards.py``).

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Long-lived Python interpreter inside a microsandbox microVM."""
+"""Long-lived Python interpreter inside the MXC OS sandbox."""
 
 from __future__ import annotations
 

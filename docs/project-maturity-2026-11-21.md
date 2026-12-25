@@ -21,7 +21,7 @@
 | Agent 框架 | 类型合同、Predict/CodeAct、普通 Python 编排、子代理、上下文与事件 | 不需要另造图式工作流框架 |
 | 持久化 | SQLite 会话、快照、检查点、分支、显式恢复示例 | 已有持久化基础，但不等于任意副作用后都能自动续跑 |
 | 终端 | 会话、草稿、附件、暂停队列、steering、任务和后台 job、工具输出、Git diff、文件回退 | 基础交互并非空白；仍需验证完整用户旅程 |
-| 权限与执行 | 工作区信任、权限模式、宿主工具审批、可选 microVM | Python sandbox 与宿主工具权限是不同边界 |
+| 权限与执行 | 工作区信任、权限模式、宿主工具审批、可选 MXC OS sandbox | Python sandbox 与宿主工具权限是不同边界 |
 | 扩展 | 文本/Python 技能、激活和热重载、MCP stdio/HTTP/SSE | 底层支持不代表原生终端已有正常配置和调用入口 |
 | 记忆 | remember/recall/search/forget、反思、SQLite 与多种向量后端 | 终端目前没有挂载这套长期记忆；HUD memory 是主机 RAM |
 | 质量工具 | Python/Rust 测试、CI、安全检查、安装包构建、eval_pipeline、真实任务试运行 | 测试数量不能代替同版本端到端成功率 |
@@ -41,7 +41,7 @@
 - 类型：确认的测试范围缺口；优先级 P0。
 - 初评现状：根 `testpaths` 包含 CLI/ACP/bench，但没有 `packages/aster-memory/tests`；常规根目录 pytest 因此不能作为记忆包回归的证明。持续 CI 的 Rust terminal fmt/clippy/test/build 位于 Windows job；Linux Python 与 sandbox 成功不能证明 Linux 原生终端成功。
 - 复核补充：WSL full 脚本排除 sandbox extra 后仍执行 sandbox 测试，quick 分支还引用已删除的 `tests/test_windows_platform.py`。旧基线 `ca768beb` 的 WSL run `44896837576` 中，宿主组 15,842 passed，sandbox 组 283 failed；代表性原因是缺少 `cloudpickle`。该配置到评估基线未变，但这些数量不能解释为当前 HEAD 的 283 个逻辑缺陷。
-- 完成标准：记忆包测试进入一个明确、安装了对应依赖的 CI job；Linux 原生终端执行 Rust 检查与必要的启动/关闭回归；WSL 的宿主覆盖合同、安装依赖和实际执行命令一致，真实 microVM 由独立 Linux sandbox job 验证；记录实际收集的测试范围。
+- 完成标准：记忆包测试进入一个明确、安装了对应依赖的 CI job；Linux 原生终端执行 Rust 检查与必要的启动/关闭回归；WSL 的宿主覆盖合同、安装依赖和实际执行命令一致，真实 MXC OS sandbox 由独立 Linux sandbox job 验证；记录实际收集的测试范围。
 - 依据：[pytest 配置](../pyproject.toml)、[CI](../.github/workflows/ci.yml)、[WSL CI](../.github/workflows/wsl.yml)。
 
 ### U1：让文本技能从“可浏览”变成“可明确使用”
@@ -148,7 +148,7 @@
 
 - 检查了当前源码、关键调用关系、文档、CI 配置、远端当前提交的 CI 状态及已有真实任务/安装/恢复记录。
 - 子代理执行了文本技能离线注册自检、记忆入口导入和内存向量维度自检；未调用真实模型或付费服务。
-- 本轮没有重跑全仓测试、真实终端/microVM 或新的供应商任务；没有将历史测试数量当作当前 HEAD 已通过的证明。
+- 本轮没有重跑全仓测试、真实终端/MXC sandbox 或新的供应商任务；没有将历史测试数量当作当前 HEAD 已通过的证明。
 - 本轮产物是评估与推进清单，尚未实施以上功能。不能保证此清单穷尽所有缺陷；设计项需要以最小原型与独立验收进一步收敛。
 
 ## 复核与推进（2026-11-22）

@@ -1,14 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""VM teardown must let concurrent sessions keep making progress.
+"""Sandbox teardown must let concurrent sessions keep making progress.
 
-The asynchronous runtime destroy may take time to finish. A simulated slow VM
-checks event-loop progress and both public close entry points without booting a VM.
+Asynchronous backend cleanup may take time to finish. Simulated slow handles
+check event-loop progress, retry semantics, and both public close entry points.
 """
 
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
@@ -22,23 +23,22 @@ class _Agent(Agent, llm=FakeLLMClient()):
     pass
 
 
-class _SlowVM:
-    """Stands in for a runtime whose asynchronous cleanup takes time."""
+class _SlowHandle:
+    """Stands in for a backend resource whose asynchronous cleanup takes time."""
 
-    DESTROY_S = 0.5
+    DESTROY_S = 0.2
 
     def __init__(self) -> None:
         self.destroyed = False
         self.calls = 0
 
-    async def destroy(self, *, force: bool, timeout: float) -> None:
-        assert force and timeout > 0
+    async def destroy(self) -> None:
         self.calls += 1
         await asyncio.sleep(self.DESTROY_S)
         self.destroyed = True
 
 
-class _GatedVM(_SlowVM):
+class _GatedHandle(_SlowHandle):
     """Cleanup can finish only after another coroutine releases it."""
 
     def __init__(self) -> None:
@@ -46,85 +46,91 @@ class _GatedVM(_SlowVM):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def destroy(self, *, force: bool, timeout: float) -> None:
-        assert force and timeout > 0
+    async def destroy(self) -> None:
         self.calls += 1
         self.entered.set()
         await self.release.wait()
         self.destroyed = True
 
 
+class _StubExecutor(SandboxedExecutor):
+    def _init_backend(self) -> None:
+        self._handle: _SlowHandle | None = None
+
+    def _is_started(self) -> bool:
+        return self._handle is not None
+
+    async def _destroy(self) -> None:
+        if self._handle is not None:
+            await self._handle.destroy()
+            self._handle = None
+
+
 @pytest.mark.asyncio
 async def test_async_teardown_does_not_block_the_event_loop():
-    ex = SandboxedExecutor(
-        _Agent(), SandboxConfig(backend="microsandbox", require=False), cell_timeout=10.0
-    )
-    vm = _GatedVM()
-    ex._vm = vm
+    ex = _StubExecutor(_Agent(), SandboxConfig(require=False), cell_timeout=10.0)
+    handle = _GatedHandle()
+    ex._handle = handle
     closing = asyncio.create_task(ex.aclose())
     try:
-        await asyncio.wait_for(vm.entered.wait(), timeout=10)
+        await asyncio.wait_for(handle.entered.wait(), timeout=10)
         # This coroutine must run while destruction is still waiting for us.
-        assert not vm.destroyed, "cleanup blocked the event loop until destruction finished"
-        assert not closing.done(), "close returned before VM destruction finished"
-        assert ex._vm is vm
+        assert not handle.destroyed, "cleanup blocked the event loop until destruction finished"
+        assert not closing.done(), "close returned before destruction finished"
+        assert ex._handle is handle
     finally:
-        vm.release.set()
+        handle.release.set()
         await asyncio.wait_for(closing, timeout=10)
 
-    assert vm.calls == 1 and vm.destroyed
-    assert ex._vm is None and ex._closed
+    assert handle.calls == 1 and handle.destroyed
+    assert ex._handle is None and ex._closed
 
 
-def test_close_sync_waits_for_vm_cleanup_without_a_running_loop():
+def test_close_sync_waits_for_cleanup_without_a_running_loop():
     """The synchronous public entry point completes the asynchronous cleanup."""
-    ex = SandboxedExecutor(
-        _Agent(), SandboxConfig(backend="microsandbox", require=False), cell_timeout=10.0
-    )
-    vm = _SlowVM()
-    ex._vm = vm
+    ex = _StubExecutor(_Agent(), SandboxConfig(require=False), cell_timeout=10.0)
+    handle = _SlowHandle()
+    ex._handle = handle
     ex.close_sync()
-    assert vm.calls == 1 and vm.destroyed
-    assert ex._vm is None and ex._closed
+    assert handle.calls == 1 and handle.destroyed
+    assert ex._handle is None and ex._closed
 
 
 async def test_failed_destroy_can_be_retried():
-    class FlakyVM(_SlowVM):
-        async def destroy(self, *, force, timeout):
+    class FlakyHandle(_SlowHandle):
+        async def destroy(self) -> None:
             self.calls += 1
             if self.calls == 1:
                 raise TimeoutError("temporary runtime failure")
             self.destroyed = True
 
-    ex = SandboxedExecutor(_Agent(), SandboxConfig(backend="microsandbox"), cell_timeout=10)
-    vm = FlakyVM()
-    ex._vm = vm
+    ex = _StubExecutor(_Agent(), SandboxConfig(), cell_timeout=10)
+    handle = FlakyHandle()
+    ex._handle = handle
     with pytest.raises(TimeoutError):
         await ex.aclose()
-    assert ex._vm is vm
+    assert ex._handle is handle
     await ex.aclose()
-    assert vm.calls == 2 and vm.destroyed
-    assert ex._vm is None
+    assert handle.calls == 2 and handle.destroyed
+    assert ex._handle is None
 
 
 async def test_cancelled_close_shares_inflight_cleanup_with_next_close():
-    ex = SandboxedExecutor(_Agent(), SandboxConfig(backend="microsandbox"), cell_timeout=10)
-    vm = _SlowVM()
-    ex._vm = vm
+    ex = _StubExecutor(_Agent(), SandboxConfig(), cell_timeout=10)
+    handle = _SlowHandle()
+    ex._handle = handle
     closing = asyncio.create_task(ex.aclose())
-    while vm.calls == 0:
+    while handle.calls == 0:
         await asyncio.sleep(0)
     closing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await closing
     await ex.aclose()
-    assert vm.destroyed and vm.calls == 1
+    assert handle.destroyed and handle.calls == 1
 
 
 @pytest.mark.asyncio
 async def test_mxc_teardown_does_not_block_the_event_loop():
-    import threading
-
     entered = threading.Event()
     release = threading.Event()
 

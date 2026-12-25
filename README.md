@@ -114,7 +114,7 @@ See the [terminal guide](packages/aster-tui/README.md) for controls and sandbox 
 
 Python packages and imports use the `aster` namespace. Project configuration and
 sessions live in `.aster/`; user configuration lives in `~/.config/aster/`.
-Microsandbox is an optional execution dependency.
+MXC OS-native sandboxing (`aster-mxc`) is an optional execution dependency.
 
 ## Aster framework
 
@@ -167,8 +167,8 @@ uv sync --extra cli --extra memory   # combine optional components
 ```
 
 Supported platforms are Linux and native Windows. Host tools use PowerShell on
-Windows and bash on Linux. Sandbox execution uses the optional microsandbox
-runtime; enable it with `uv sync --extra tui --extra sandbox`. macOS is outside
+Windows and bash on Linux. Sandbox execution uses the optional MXC runtime
+(`aster-mxc`); enable it with `uv sync --extra tui --extra sandbox`. macOS is outside
 the current support scope.
 
 | Package | Core extra | What it adds |

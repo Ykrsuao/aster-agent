@@ -21,7 +21,7 @@ The `aster-cli` package depends on `aster` (the core framework). To add the data
 science libraries available to generated code, run
 `uv sync --package aster-cli --extra datascience` from the workspace root.
 
-> **Windows:** the CLI runs natively. Host shell commands use PowerShell; sandbox execution uses the optional microsandbox runtime. See the [main README](../../README.md#installation).
+> **Windows:** the CLI runs natively. Host shell commands use PowerShell; sandbox execution uses the optional MXC OS sandbox runtime (`aster-mxc`). See the [main README](../../README.md#installation).
 
 ## Usage
 
@@ -214,7 +214,7 @@ The `.aster` data locations and the `aster`, `aster_cli`, and `aster_acp` Python
 imports are unchanged. See [the Aster terminal README](../aster-tui/README.md) for
 architecture and tests.
 
-Native execution is the default. To use microsandbox, enable the checkout's
+Native execution is the default. To use the MXC OS sandbox, enable the checkout's
 `tui` and `sandbox` extras and add `--sandbox` (or set `ASTER_SANDBOX=true`, with
 `ASTER_SANDBOX` as a fallback):
 
@@ -229,7 +229,7 @@ see [sandbox execution](../aster-acp/README.md#sandbox-execution) for its scope.
 
 Inside the terminal, `/sandbox` opens the Python execution picker;
 `/sandbox on` and `/sandbox off` switch directly while the session is idle.
-Enabling validates a temporary microVM first. Press Esc to cancel preparation;
+Enabling validates a temporary sandbox worker first. Press Esc to cancel;
 failure or cancellation keeps the previous setting. This controls generated
 Python only: shell commands and brokered tools still run on the host.
 

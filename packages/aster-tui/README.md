@@ -728,7 +728,7 @@ to finish or stop. Permission modes can change during a running task.
 
 `/sandbox` selects **Native** or **Python sandbox** for the current session;
 `/sandbox on` and `/sandbox off` apply either choice directly. Enabling runs a
-readiness check before confirming the microVM. Esc cancels preparation, and a
+readiness check before confirming the OS sandbox. Esc cancels preparation, and a
 failure or cancellation keeps the previous execution environment. Finish or
 stop background jobs first. Chat history and saved agent state remain available;
 temporary Python objects are not migrated between environments. The setting

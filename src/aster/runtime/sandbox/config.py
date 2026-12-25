@@ -3,31 +3,27 @@
 """Configuration surface for the sandboxed cell-execution backend.
 
 ``SandboxConfig`` declares *intent* — which guardrails to enforce and how.
-Two backends are supported via ``SandboxConfig.backend``:
-
-* ``"mxc"`` (default): OS-native process sandbox via Microsoft eXecution
-  Container (Windows ProcessContainer, Linux Bubblewrap, macOS Seatbelt).
-  Runs the host's Python directly with kernel-enforced filesystem and network
-  policies plus process resource limits.
-* ``"microsandbox"`` (optional): hardware-virtualized Linux microVM via
-  Microsandbox. Maps authorized host paths into the Linux guest and applies
-  guest filesystem/network/rlimit containment.
+Execution uses the MXC OS-native process sandbox (``backend="mxc"``: Windows
+ProcessContainer, Linux Bubblewrap, macOS Seatbelt), running the host's Python
+directly with kernel-enforced filesystem and network policies plus process
+resource limits.
 
 Every guardrail is independently configurable:
 
 * timeout  -> parent hard-kill (reuses ``CodeActConfig.cell_timeout``)
 * memory   -> Windows Job Object / Linux ``RLIMIT_AS`` (``max_memory_mb``)
 * cpu      -> Windows Job Object / Linux ``RLIMIT_CPU`` (``max_cpu_seconds``)
-* files    -> MXC filesystem policy / guest mount jail (``filesystem``/``workspace``/``allow``)
-* network  -> MXC network policy / guest seccomp (``network``)
+* files    -> MXC filesystem policy (``filesystem``/``workspace``/``allow``)
+* network  -> MXC network policy (``network``)
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 FileAccess = Literal["read", "read_write"]
 
@@ -51,6 +47,17 @@ class SandboxConfig(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_microsandbox_backend(cls, value: Any) -> Any:
+        """Give saved configurations an actionable migration error."""
+        if isinstance(value, Mapping) and value.get("backend") == "microsandbox":
+            raise ValueError(
+                "SandboxConfig backend='microsandbox' was removed. "
+                "Set backend='mxc' and review filesystem, network, memory, and CPU limits."
+            )
+        return value
 
     # --- guardrail 3: filesystem ------------------------------------------
     filesystem: bool = Field(
@@ -108,34 +115,12 @@ class SandboxConfig(BaseModel):
     )
 
     # --- process / lifecycle ----------------------------------------------
-    backend: Literal["mxc", "microsandbox"] = Field(
+    backend: Literal["mxc"] = Field(
         default="mxc",
-        description=(
-            "Sandbox isolation backend: 'mxc' (OS-native process sandbox, default) or "
-            "'microsandbox' (Linux microVM)."
-        ),
-    )
-    # Keep the old spelling readable in saved configurations. Execution backend
-    # is selected by ``backend``; this field never selects a multiprocessing fork worker.
-    start_method: Literal["microsandbox", "fork"] = Field(
-        default="microsandbox",
-        description="Legacy configuration field retained for saved-config compatibility.",
-    )
-    image: str | None = Field(
-        default=None,
-        description="Guest OCI image for microsandbox; defaults to the host's exact Python version.",
-    )
-    vm_memory_mb: int = Field(
-        default=1024,
-        ge=128,
-        description="MicroVM RAM in MiB, distinct from worker allocation headroom.",
-    )
-    cpus: int = Field(default=1, ge=1, description="MicroVM virtual CPU count.")
-    prepare_environment: bool = Field(
-        default=True, description="Prepare and cache guest dependencies before executing any cells."
+        description="Sandbox isolation backend: 'mxc' (OS-native process sandbox).",
     )
     startup_timeout_s: float = Field(
-        default=300.0, gt=0, description="Bound for image preparation and guest initialization."
+        default=300.0, gt=0, description="Bound for sandbox worker initialization."
     )
     recovery: Literal["restart_empty", "disabled"] = Field(
         default="restart_empty",

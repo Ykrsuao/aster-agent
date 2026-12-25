@@ -4,7 +4,7 @@
 
 The SDK reports signal exits as -1. This small parent stays outside the worker's
 limits and samples the kernel CPU clock before reaping it. It runs only
-inside the microVM and imports no framework code before starting the worker.
+inside the MXC OS sandbox and imports no framework code before starting the worker.
 """
 
 from __future__ import annotations

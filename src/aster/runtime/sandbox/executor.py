@@ -57,22 +57,15 @@ def check_enforceable(config: Any, caps: Any = None) -> list[str]:
         from aster.runtime.sandbox.mxc_executor import check_enforceable as check_mxc
 
         return check_mxc(config, caps)
-    if backend == "microsandbox":
-        from aster.runtime.sandbox.microsandbox_executor import (
-            check_enforceable as check_microsandbox,
-        )
-
-        return check_microsandbox(config, caps)
     return [f"unknown sandbox backend: {backend!r}"]
 
 
 class SandboxedExecutor:
-    """Persistent sandboxed interpreter with pluggable isolation backends.
+    """Persistent sandboxed interpreter backed by MXC OS-native isolation.
 
     Instantiating ``SandboxedExecutor(agent, config, ...)`` dispatches to the
-    backend selected by ``config.backend`` (``"mxc"`` by default, or
-    ``"microsandbox"``). Shared broker, wire serialization, and cell-execution
-    protocol logic lives here so both backends have identical semantics.
+    configured backend (``"mxc"``). Shared broker, wire serialization, and
+    cell-execution protocol logic lives here.
     """
 
     _backend_name: str = "sandbox"
@@ -90,10 +83,6 @@ class SandboxedExecutor:
                 from aster.runtime.sandbox.mxc_executor import MxcExecutor
 
                 return object.__new__(MxcExecutor)
-            if backend == "microsandbox":
-                from aster.runtime.sandbox.microsandbox_executor import MicrosandboxExecutor
-
-                return object.__new__(MicrosandboxExecutor)
             raise SandboxUnavailable(f"unknown sandbox backend: {backend!r}")
         return super().__new__(cls)
 
@@ -127,7 +116,6 @@ class SandboxedExecutor:
         self._codec = wire.Codec(wire.agent_types(agent), path_transform=self.host_path)
         self._lock = asyncio.Lock()
         self._closed = self._disabled = False
-        self._vm: Any = None
         self._messages: Any = None
         self._req_id = 0
         self._worker_pid: int | None = None

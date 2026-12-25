@@ -109,10 +109,7 @@ def check_enforceable(config: Any, caps: Any = None) -> list[str]:
         and getattr(config, "max_memory_mb", 0)
         and getattr(config, "require", True)
     ):
-        missing.append(
-            "MXC memory limit enforcement is not supported on macOS "
-            "(set require=False or use backend='microsandbox')"
-        )
+        missing.append("MXC memory limit enforcement is not supported on macOS (set require=False)")
     return missing
 
 

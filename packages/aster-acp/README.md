@@ -285,7 +285,8 @@ without it, the initial client's wire ID is used for display only and is not sav
 
 ## Sandbox execution
 
-Pass `--sandbox` to run CodeAct's generated Python in a microsandbox microVM.
+Pass `--sandbox` to run CodeAct's generated Python in an MXC OS-native sandbox
+(`aster-mxc`: Windows ProcessContainer, Linux Bubblewrap, macOS Seatbelt).
 From the repository root, install both extras with `uv sync --extra acp --extra sandbox`.
 On Windows, launch the ACP server with:
 
@@ -303,32 +304,25 @@ Clients can change the current session through
 Runtime status advertises these choices in `executionBackends`. Send this change
 separately from model, reasoning, mode, and approval settings, while the session
 is idle and has no background jobs or pending approval. Enabling runs a test cell
-in a temporary microVM before confirming the change; startup failure or
+in a temporary sandbox worker before confirming the change; startup failure or
 `session/cancel` keeps the previous backend. The next task creates its own worker.
 Conversation history and `self.vars` remain available; ordinary REPL locals are
 scoped to each task. The backend choice is live-session only; new and reloaded
 sessions use the server's startup setting. Approvals remain a separate setting.
 
 The adapter creates a separate strategy for each ACP session and sets
-`SandboxConfig.workspace` to that session's repository root. On Windows, the
-guest sees this root at `/workspace`. Default guest permissions allow read-write
-access to the workspace and read-only access to interpreter files, with internet
-sockets blocked. Framework callers can customize image, resources, network and
-extra file rules through
+`SandboxConfig.workspace` to that session's repository root. Default permissions
+allow read-write access to the workspace and read-only access to interpreter
+files, with internet sockets blocked. Framework callers can customize resources,
+network and extra file rules through
 `CodingACPAdapter(llm_factory, sandbox=True, sandbox_config=SandboxConfig(...))`;
 the workspace is always resolved from the ACP session.
 
 ACP transport, model requests, workspace skill imports and brokered `self.*`
-tools run on the host. The microVM isolates generated Python's direct
-operations. Cancelling a running cell or closing its session tears down the VM.
-The real stdio tests cover guest execution and cancellation using simulated
-model responses.
-
-Prepared dependency snapshots are shared across workspaces using the same image
-and dependency versions. They live under `MSB_HOME` (default `~/.microsandbox`),
-survive process restarts, and use a process lock to prevent duplicate preparation.
-Snapshots from older Aster versions are reused when their environment matches.
-Changing the image or dependencies creates a separate cached environment.
+tools run on the host. The OS sandbox isolates generated Python's direct
+operations. Cancelling a running cell or closing its session tears down the
+sandbox process. The real stdio tests cover sandbox execution and cancellation
+using simulated model responses.
 
 ## Workspace trust
 
@@ -368,7 +362,7 @@ workspaces need independent dependencies or credentials.
 ACP uses standard input and output for JSON-RPC. Diagnostics are written to
 standard error. Without `--sandbox`, generated Python shares the agent's process
 environment, including model credentials. With `--sandbox`, generated Python
-runs in the microVM under the configured guest permissions. Shell commands and
+runs in the MXC OS sandbox under the configured permissions. Shell commands and
 other brokered tools still execute on the host under the agent's permissions;
 launch the server with credentials and host access scoped to the session.
 Cancellation stops cooperative local work immediately. An in-flight provider

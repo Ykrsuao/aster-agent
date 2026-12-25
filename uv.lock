@@ -269,10 +269,6 @@ mcp = [
 memory = [
     { name = "aster-memory" },
 ]
-microsandbox = [
-    { name = "cloudpickle" },
-    { name = "microsandbox" },
-]
 nemo-relay = [
     { name = "nemo-relay" },
 ]
@@ -343,7 +339,6 @@ requires-dist = [
     { name = "aster-cli", extras = ["tui"], marker = "extra == 'tui'", editable = "packages/aster-cli" },
     { name = "aster-memory", marker = "extra == 'memory'", editable = "packages/aster-memory" },
     { name = "aster-mxc", marker = "extra == 'sandbox'", editable = "packages/aster-mxc" },
-    { name = "cloudpickle", marker = "extra == 'microsandbox'", specifier = ">=3.1,<4" },
     { name = "cloudpickle", marker = "extra == 'sandbox'", specifier = ">=3.1,<4" },
     { name = "cryptography", marker = "extra == 'mcp'", specifier = ">=50.0.2" },
     { name = "fastapi", marker = "extra == 'viewer'", specifier = ">=0.123.4" },
@@ -351,7 +346,6 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "litellm", specifier = ">=1.112.2" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.30,<2" },
-    { name = "microsandbox", marker = "extra == 'microsandbox'", specifier = "==0.7.15" },
     { name = "msgpack", specifier = ">=1.2.1" },
     { name = "nemo-relay", marker = "extra == 'nemo-relay'", specifier = ">=0.6,<0.7" },
     { name = "openinference-instrumentation", marker = "extra == 'tracing'", specifier = ">=0.1.42" },
@@ -369,7 +363,7 @@ requires-dist = [
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'viewer'", specifier = ">=0.38.0" },
 ]
-provides-extras = ["acp", "arc", "bench", "cli", "mcp", "memory", "microsandbox", "nemo-relay", "sandbox", "tracing", "tui", "viewer"]
+provides-extras = ["acp", "arc", "bench", "cli", "mcp", "memory", "nemo-relay", "sandbox", "tracing", "tui", "viewer"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1554,18 +1548,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz", hash = "sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba", size = 8729, upload-time = "2022-08-14T12:40:10.846Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl", hash = "sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8", size = 9979, upload-time = "2022-08-14T12:40:09.779Z" },
-]
-
-[[package]]
-name = "microsandbox"
-version = "0.7.15"
-source = { registry = "https://pypi.org/simple" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1e/a3/8f3443da404f0a4011b030d1fc78af700fde337989b3a6936f12dbd8761a/microsandbox-0.7.15-cp310-abi3-macosx_14_0_arm64.whl", hash = "sha256:efb56b0d8ea98cd05b77a13e20855f79e30a91b7648f87be43e1adb18190a42f", size = 48696938, upload-time = "2026-11-12T17:58:53.37Z" },
-    { url = "https://files.pythonhosted.org/packages/be/f3/35755343c0a5903d16b2f3a562b83ee51a9f5dfda711ce5904400accd32e/microsandbox-0.7.15-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:a1309f14508f7145879b7888ac80db9debf41f5305d61790bc54e9b566f2bf13", size = 51912856, upload-time = "2026-11-12T17:58:58.513Z" },
-    { url = "https://files.pythonhosted.org/packages/e5/1c/d8d9730f60da27cd8b2f2a940f669b0c3ece6d11bab46c962a4a4fbf1a29/microsandbox-0.7.15-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:c682405c4a9ae3c669a1615d626c1769168142be513cd29c3dc00d567f7873f6", size = 50337685, upload-time = "2026-11-12T17:59:03.303Z" },
-    { url = "https://files.pythonhosted.org/packages/dd/e1/c7fde453881b22070023f30c2179f509feb7db43480d91b9a3e1056f4130/microsandbox-0.7.15-cp310-abi3-win_amd64.whl", hash = "sha256:2ca30c24dde251109691e7366812296d2904a4c2d529eef109d202144ebc6433", size = 46930533, upload-time = "2026-11-12T17:59:08.011Z" },
-    { url = "https://files.pythonhosted.org/packages/66/a4/6d5a45dd4a6f68d854cd1b56641139712b6b7db72a032f09929d87575bc9/microsandbox-0.7.15-cp310-abi3-win_arm64.whl", hash = "sha256:2d36f1af52ed1b80b332b3ac1800b0093e8f4961a5e69582eaaa9e9eb9c34cbc", size = 48632605, upload-time = "2026-11-12T17:59:13.022Z" },
 ]
 
 [[package]]

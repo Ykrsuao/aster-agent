@@ -1,29 +1,25 @@
 # Saved model + real sandbox regression
 
 `test_model_sandbox_live.py` contains offline guard checks and one opt-in test
-using a saved model alias with a real microsandbox VM. The live test has both
+using a saved model alias with a real MXC OS sandbox. The live test has both
 `integration` and `sandbox` markers and is skipped unless
 `ASTER_RUN_MODEL_SANDBOX_LIVE=1`.
 
-Use an environment with Aster's sandbox dependencies and supported virtualization.
+Use an environment with Aster's sandbox dependencies (`uv sync --extra sandbox`).
 Set `ASTER_MODEL_SANDBOX_ALIAS` to an existing alias declaring `api_key_env`.
 Its key may already be in the host environment or Aster's layered secrets file;
 the test passes it directly to the host client and never exports it into guest
 configuration. `ASTER_LLM_CONFIG` and `ASTER_SECRETS` can select existing files,
 including Windows files accessible from WSL. Do not put key values in commands.
 
-Set `MSB_HOME` to a dedicated, short runtime path, such as
-`$env:TEMP\aster-model-live` on native Windows or `/tmp/aster-model-live` on Linux.
-Long derived Unix socket paths can prevent VM startup.
-Dependency preparation may use the network; the execution VM has networking
-disabled and only an empty temporary workspace in addition to framework mounts.
+The sandbox worker has networking disabled and only an empty temporary workspace
+in addition to read-only system/framework paths.
 
 Native Windows PowerShell:
 
 ```powershell
 $env:ASTER_RUN_MODEL_SANDBOX_LIVE = "1"
 $env:ASTER_MODEL_SANDBOX_ALIAS = "my-saved-alias"
-$env:MSB_HOME = "$env:TEMP\aster-model-live"
 uv run pytest tests/integration/test_model_sandbox_live.py -m "integration and sandbox" --junitxml=model-sandbox-live.xml
 ```
 
@@ -31,7 +27,7 @@ Linux or WSL:
 
 ```sh
 ASTER_RUN_MODEL_SANDBOX_LIVE=1 ASTER_MODEL_SANDBOX_ALIAS=my-saved-alias \
-MSB_HOME=/tmp/aster-model-live uv run pytest \
+uv run pytest \
   tests/integration/test_model_sandbox_live.py -m 'integration and sandbox' \
   --junitxml=model-sandbox-live.xml
 ```

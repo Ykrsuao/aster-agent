@@ -2,19 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main, microsandbox-platform-tests]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
     inputs:
-      windows_sandbox:
-        description: Run native microVM tests on a Windows runner with WHP enabled
-        type: boolean
-        default: false
-      macos_sandbox:
-        description: Run experimental microVM tests on a self-hosted Apple Silicon Mac
-        type: boolean
-        default: false
       release_candidate:
         description: Seal a release candidate (dispatch on its final vX.Y.Z tag)
         type: boolean
@@ -49,7 +41,7 @@ jobs:
         with:
           python-version: "3.15"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
+        run: uv sync --all-extras --no-extra sandbox
       - name: Ruff lint
         run: uv run ruff check .
       - name: Ruff format check
@@ -69,7 +61,7 @@ jobs:
         with:
           python-version: "3.15"
       - name: Sync
-        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
+        run: uv sync --all-extras --no-extra sandbox
       # tests/tools/test_shell_tools_modern.py skipif-drops 145 tests when `rg`
       # is not on PATH. ubuntu-latest does not ship ripgrep, so without this
       # step those tests silently skip and the job passes vacuously. See #65.
@@ -157,20 +149,17 @@ jobs:
         run: |
           cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
           uv run --no-sync cargo clippy --locked --manifest-path packages/aster-mxc/Cargo.toml --all-targets -- -D warnings
-      - name: Check Linux sandbox runtimes
+      - name: Check Linux sandbox runtime
         run: |
-          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
           # Ubuntu 24.04 restricts unprivileged user namespaces by default, which blocks Bubblewrap/slirp4netns.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          uv run --no-sync msb doctor
           uv run --no-sync python -c "import aster_mxc; info = aster_mxc.platform_support(); print(info); assert info['is_supported']"
-      # The executor tests use real microVMs; legacy guard-helper tests remain
-      # separate checks of the compatibility utilities. No provider keys are used.
+      # The executor tests use real MXC OS-native sandboxes; no provider keys are used.
       - name: Sandbox containment tests
         run: >-
           uv run --no-sync pytest -v -m "sandbox and not integration and not stress" --maxfail=3
           --durations=20 --junitxml=artifacts/linux-sandbox.xml
-      - name: Concurrent microVM isolation
+      - name: Concurrent sandbox isolation
         run: >-
           uv run --no-sync pytest -v -m "sandbox and stress and not integration"
           tests/runtime/sandbox --junitxml=artifacts/linux-sandbox-stress.xml
@@ -209,7 +198,7 @@ jobs:
         with:
           components: clippy, rustfmt
       - name: Install MXC sandbox runtime
-        run: uv sync --all-extras --no-extra microsandbox
+        run: uv sync --all-extras
       - name: Check aster-mxc Rust crate
         run: |
           cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
@@ -260,63 +249,6 @@ jobs:
           name: windows-mxc-sandbox
           path: artifacts/
 
-  windows-sandbox:
-    name: Windows native sandbox
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_sandbox
-    runs-on: [self-hosted, Windows, X64, microsandbox-whp]
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: pwsh
-    permissions:
-      contents: read
-    env:
-      ASTER_MODEL_METADATA_REFRESH: "False"
-      LITELLM_LOCAL_MODEL_COST_MAP: "True"
-    steps:
-      - name: Isolate microsandbox runtime
-        run: '"MSB_HOME=$env:RUNNER_TEMP/aster-msb-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.15"
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-      - name: Install sandbox runtimes
-        run: uv sync --locked --all-extras
-      - name: Check native Windows microVM runtime
-        run: |
-          New-Item -ItemType Directory -Force artifacts | Out-Null
-          uv run --no-sync python -c "import sys; assert sys.platform == 'win32', sys.platform"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-sync msb doctor 2>&1 | Tee-Object artifacts/windows-doctor.log
-          exit $LASTEXITCODE
-      - name: Native sandbox containment tests
-        run: >-
-          uv run --no-sync pytest -v -m "sandbox and not integration and not stress"
-          --maxfail=3 --durations=20 --junitxml=artifacts/windows-sandbox.xml
-      - name: Concurrent microVM isolation
-        run: >-
-          uv run --no-sync pytest -v -m "sandbox and stress and not integration"
-          tests/runtime/sandbox --junitxml=artifacts/windows-sandbox-stress.xml
-      - name: Verify sandbox cleanup
-        if: always()
-        run: |
-          New-Item -ItemType Directory -Force artifacts | Out-Null
-          $remaining = uv run --no-sync msb ls --format json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $remaining | Set-Content -Encoding utf8 artifacts/windows-cleanup.json
-          if (@($remaining | ConvertFrom-Json).Count -ne 0) {
-            throw 'The test runtime still contains sandboxes; see windows-cleanup.json'
-          }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-sandbox
-          path: artifacts/
-
   macos-native:
     name: macOS native Python ${{ matrix.python-version }}
     # Exercise retained macOS compatibility on every run.
@@ -346,7 +278,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Sync without sandbox
-        run: uv sync --all-extras --no-extra sandbox --no-extra microsandbox
+        run: uv sync --all-extras --no-extra sandbox
       - name: Install ripgrep
         run: brew install ripgrep
       - name: Native CodeAct, shell, storage and ACP
@@ -399,7 +331,7 @@ jobs:
         with:
           components: clippy, rustfmt
       - name: Install MXC sandbox runtime
-        run: uv sync --all-extras --no-extra microsandbox
+        run: uv sync --all-extras
       - name: Check aster-mxc Rust crate
         run: |
           cargo fmt --manifest-path packages/aster-mxc/Cargo.toml -- --check
@@ -428,61 +360,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-mxc-sandbox
-          path: artifacts/
-
-  macos-sandbox-ipc:
-    name: macOS microsandbox and ACP
-    # GitHub-hosted macOS cannot expose nested virtualization. Real VM tests
-    # run only when explicitly dispatched to a capable self-hosted ARM64 Mac.
-    if: github.event_name == 'workflow_dispatch' && inputs.macos_sandbox
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.15"
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-      - name: Sync
-        run: uv sync --all-extras
-      - name: Check Apple Silicon and microVM runtime
-        run: |
-          mkdir -p artifacts
-          test "$(uname -m)" = arm64
-          uv run --no-sync msb doctor 2>&1 | tee artifacts/microsandbox-doctor.log
-      # These tests execute Python in Linux guests and check state, file/network
-      # permissions, resources, error transport, cancellation and ACP stdio.
-      # A runner without usable virtualization fails instead of skipping them.
-      - name: Real macOS microVM and ACP tests
-        run: |
-          uv run --no-sync pytest -q -m "sandbox and not integration and not stress" --maxfail=1 \
-            tests/runtime/sandbox/test_bootstrap.py \
-            tests/runtime/sandbox/test_microsandbox_backend.py \
-            tests/runtime/sandbox/test_codeact_sandbox.py \
-            tests/runtime/sandbox/test_executor.py::test_declared_data_types_cross_the_boundary_both_ways \
-            tests/runtime/sandbox/test_executor.py::test_numpy_values_cross_the_boundary_both_ways \
-            packages/aster-acp/tests/test_protocol.py \
-            --junitxml=artifacts/macos-sandbox.xml
-      - name: Report remaining sandboxes
-        if: always()
-        run: |
-          mkdir -p artifacts
-          uv run --no-sync msb ls 2>&1 | tee artifacts/microsandbox-cleanup.log
-      - name: Upload macOS sandbox results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-microsandbox
           path: artifacts/
 
   build:

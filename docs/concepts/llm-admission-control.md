@@ -95,7 +95,7 @@ except AdmissionQueueFullError:
   automatic retries. Failed cells retain their captured output and error status
   in the trace.
   Cell code may explicitly catch a queue-full error and choose its own recovery.
-- In microsandbox, only queue-full errors returned by a host tool call in the
+- In sandboxed execution, only queue-full errors returned by a host tool call in the
   current cell are restored as terminal admission errors. Their origin is
   authenticated across the guest boundary; a guest-created exception with the
   same name or a token from an earlier cell remains an ordinary execution error.

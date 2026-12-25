@@ -7,7 +7,6 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from aster._platform import is_native_windows
 from aster.config import CodeActConfig
 from aster.runtime.sandbox.config import (
     FileRule,
@@ -104,19 +103,6 @@ def test_context_block_includes_active_guards():
     assert "30s of CPU" in block
     assert "/w" in block
     assert "Network: disabled" in block
-
-    vm_block = render_sandbox_block(
-        SandboxConfig(
-            backend="microsandbox",
-            workspace="/w",
-            network=False,
-            max_memory_mb=512,
-            max_cpu_seconds=30,
-        ),
-        cell_timeout=60.0,
-    )
-    assert "microVM" in vm_block
-    assert ("/workspace" if is_native_windows() else "/w") in vm_block
 
 
 def test_merge_with_preserves_sandbox_fields():

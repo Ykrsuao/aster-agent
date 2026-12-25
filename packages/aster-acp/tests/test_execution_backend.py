@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import platform
+import os
 import shlex
 import sys
 from contextlib import asynccontextmanager
@@ -20,7 +20,7 @@ from acp import RequestError, text_block
 from aster_acp.server import CodingACPAdapter
 
 from aster.events import ExecutionResult, PythonOutput
-from aster.runtime.sandbox.config import SandboxConfig
+from aster.runtime.restrictions import RestrictionsConfig
 from aster.skill_registry import SkillRegistry
 from aster.strategies.codeact import CodeActStrategy
 from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall, registry
@@ -165,7 +165,7 @@ async def test_failed_preparation_keeps_previous_backend(tmp_path, monkeypatch, 
     executor = SimpleNamespace(
         run_cell=AsyncMock(return_value=ExecutionResult()), aclose=AsyncMock()
     )
-    error = RuntimeError("microVM unavailable")
+    error = RuntimeError("sandbox unavailable")
     if failure == "result":
         executor.run_cell.return_value = ExecutionResult(error=error)
     elif failure == "raise":
@@ -175,7 +175,7 @@ async def test_failed_preparation_keeps_previous_backend(tmp_path, monkeypatch, 
 
     def create(*args, **kwargs):
         if failure == "construct":
-            raise OSError("microVM unavailable")
+            raise OSError("sandbox unavailable")
         return executor
 
     monkeypatch.setattr("aster.runtime.sandbox.executor.SandboxedExecutor", create)
@@ -184,7 +184,7 @@ async def test_failed_preparation_keeps_previous_backend(tmp_path, monkeypatch, 
         with pytest.raises(RequestError) as caught:
             await _configure(adapter, session, executionBackend="sandbox")
         assert caught.value.data is not None
-        assert "microVM unavailable" in caught.value.data["reason"]
+        assert "sandbox unavailable" in caught.value.data["reason"]
         assert session.dispatcher._strategy is previous
         assert session.controls is not None
         assert session.controls.status()["executionBackend"] == "native"
@@ -328,12 +328,10 @@ async def test_session_has_execution_controls_without_negotiation(tmp_path, exec
 
 
 @pytest.mark.sandbox
-async def test_real_microvm_switch_roundtrip(tmp_path):
-    guest = "import platform\nassert platform.system() == 'Linux'\nprint('sandbox verified')"
-    host = (
-        f"import platform\nassert platform.system() == {platform.system()!r}\n"
-        "print('native verified')"
-    )
+async def test_real_sandbox_switch_roundtrip(tmp_path):
+    host_pid = os.getpid()
+    guest = f"import os\nassert os.getpid() != {host_pid}\nprint('sandbox verified')"
+    host = f"import os\nassert os.getpid() == {host_pid}\nprint('native verified')"
     async with _session(
         tmp_path,
         _reply(guest),
@@ -341,7 +339,6 @@ async def test_real_microvm_switch_roundtrip(tmp_path):
         _reply(host),
         _reply(),
         timeout=240,
-        sandbox_config=SandboxConfig(backend="microsandbox"),
     ) as (
         adapter,
         session,
@@ -351,7 +348,7 @@ async def test_real_microvm_switch_roundtrip(tmp_path):
         state = await _configure(adapter, session, executionBackend="sandbox")
         assert state["executionBackend"] == "sandbox"
         assert (
-            await adapter.prompt(session.handle.id, [text_block("Verify Linux")])
+            await adapter.prompt(session.handle.id, [text_block("Verify sandbox")])
         ).stop_reason == ("end_turn")
         state = await _configure(adapter, session, executionBackend="native")
         assert state["executionBackend"] == "native"
@@ -372,7 +369,7 @@ async def test_real_microvm_switch_roundtrip(tmp_path):
 
 
 @pytest.mark.sandbox
-async def test_real_microvm_isolates_cells_but_host_tools_keep_host_access(tmp_path, monkeypatch):
+async def test_real_sandbox_isolates_cells_but_host_tools_keep_host_access(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "host-only.txt"
@@ -404,23 +401,20 @@ async def test_real_microvm_isolates_cells_but_host_tools_keep_host_access(tmp_p
             )
         else:
             command = shlex.join((sys.executable, "-c", network_probe))
-        child_probe = dedent("""\
+        child_probe = dedent(f"""\
             import socket
-            for family in (socket.AF_INET, socket.AF_INET6):
-                for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
-                    try:
-                        with socket.socket(family, kind):
-                            pass
-                    except PermissionError as error:
-                        assert error.errno == 13
-                    else:
-                        raise AssertionError('child process opened an internet socket')
-            print('blocked')
+            try:
+                with socket.create_connection(('127.0.0.1', {port}), timeout=2):
+                    pass
+            except OSError:
+                print('blocked')
+            else:
+                raise AssertionError('child process connected to host localhost')
             """)
         code = dedent(f"""\
-            import asyncio, errno, json, os, platform, sys
+            import asyncio, json, os, socket, sys
             from pathlib import Path
-            report = {{'platform': platform.system(), 'uid': os.getuid()}}
+            report = {{'isolated_pid': os.getpid() != {os.getpid()}}}
             report['host_environment_hidden'] = 'ASTER_SANDBOX_TEST_CANARY' not in os.environ
             Path('guest-output.txt').write_text('guest write', encoding='utf-8')
             report['workspace_write'] = Path('guest-output.txt').read_text() == 'guest write'
@@ -434,17 +428,25 @@ async def test_real_microvm_isolates_cells_but_host_tools_keep_host_access(tmp_p
                     report[name] = True
                 else:
                     report[name] = False
+            system_probe = Path('/etc/hosts') if os.name != 'nt' else Path(sys.executable)
             try:
-                with open('/etc/hosts', 'r+b'):
+                with system_probe.open('r+b'):
                     pass
-            except OSError as error:
-                report['system_write_blocked'] = error.errno in (errno.EACCES, errno.EROFS)
+            except OSError:
+                report['system_file_write_blocked'] = True
             else:
-                report['system_write_blocked'] = False
+                report['system_file_write_blocked'] = False
+            try:
+                with socket.create_connection(('1.1.1.1', 80), timeout=2):
+                    pass
+            except OSError:
+                report['internet_egress_blocked'] = True
+            else:
+                report['internet_egress_blocked'] = False
             try:
                 reader, writer = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', {port}), timeout=5)
-            except PermissionError as error:
-                report['direct_network_blocked'] = error.errno == errno.EACCES
+            except OSError:
+                report['direct_network_blocked'] = True
             else:
                 writer.close()
                 await writer.wait_closed()
@@ -464,14 +466,24 @@ async def test_real_microvm_isolates_cells_but_host_tools_keep_host_access(tmp_p
             _reply(code),
             _reply(),
             timeout=240,
-            sandbox_config=SandboxConfig(backend="microsandbox"),
         ) as (
             adapter,
             session,
             client,
         ):
             assert isinstance(session.dispatcher._strategy, CodeActStrategy)
-            assert session.dispatcher._strategy.config.sandbox.network is False
+            strategy = session.dispatcher._strategy
+            assert strategy.config.sandbox.network is False
+            restrictions = strategy.config.restrictions
+            strategy.config = strategy.config.model_copy(
+                update={
+                    "restrictions": RestrictionsConfig(
+                        blocked_modules=restrictions.blocked_modules - {"socket", "subprocess"},
+                        blocked_calls=restrictions.blocked_calls,
+                        restricted_imports=restrictions.restricted_imports,
+                    )
+                }
+            )
             await _configure(adapter, session, permissionMode="auto")
             await _configure(adapter, session, executionBackend="sandbox")
             result = await adapter.prompt(
@@ -486,8 +498,6 @@ async def test_real_microvm_isolates_cells_but_host_tools_keep_host_access(tmp_p
             assert len(outputs) == 1
             assert not outputs[0].error, outputs[0].error
             report = json.loads(outputs[0].stdout.split("SANDBOX_REPORT ", 1)[1])
-            assert report.pop("platform") == "Linux"
-            assert report.pop("uid") == 1000
             assert all(value is True for value in report.values()), report
             assert (workspace / "guest-output.txt").read_text() == "guest write"
             assert outside.read_text() == "test canary"

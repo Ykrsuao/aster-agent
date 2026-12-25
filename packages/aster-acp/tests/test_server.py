@@ -2475,7 +2475,7 @@ async def test_adapter_propagates_generation_error_message_to_acp_client(
     [
         pytest.param(
             SandboxUnavailable,
-            "microsandbox initialization failed: execution stdin closed",
+            "mxc initialization failed: execution stdin closed",
             id="startup",
         ),
         pytest.param(WorkerDiedError, "sandbox executor is closed", id="closed-worker"),

@@ -86,7 +86,7 @@ bundle against a clean rebuild, audits its full dependency tree and the TUI's
 `Cargo.lock`, scans
 Git history for secrets, and runs the security regressions on Linux and Windows.
 Configure these as required branch checks in the repository host before
-releasing. Real microVM containment tests remain a separate CI job and must pass
+releasing. Real OS sandbox containment tests remain a separate CI job and must pass
 for deployments relying on that boundary.
 
 As of 2026-11-19, the Viewer build dependency `picomatch` advisory

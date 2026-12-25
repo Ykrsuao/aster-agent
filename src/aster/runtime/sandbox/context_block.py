@@ -18,7 +18,7 @@ def render_sandbox_block(config: SandboxConfig, *, cell_timeout: float | None, d
     The context formatter wraps this in a ``<sandbox>...</sandbox>`` envelope, so
     this returns just the inner text.
     """
-    isolation_label = "microVM" if config.backend == "microsandbox" else "OS sandbox"
+    isolation_label = "OS sandbox"
     lines: list[str] = [
         f"Your code runs in a persistent Python interpreter inside an isolated {isolation_label}.",
     ]
@@ -38,22 +38,9 @@ def render_sandbox_block(config: SandboxConfig, *, cell_timeout: float | None, d
             f"- Memory: {config.max_memory_mb} MiB of allocation headroom above initialization; allocating past it raises MemoryError."
         )
     if config.filesystem and "filesystem" not in degraded:
-        from aster._platform import is_native_windows
-
-        remap_windows = config.backend == "microsandbox" and is_native_windows()
-        writable = (
-            ("/workspace" if remap_windows else config.workspace) if config.workspace else "(none)"
-        )
-        rw = [
-            (f"/allowed/{i}" if remap_windows else r.path)
-            for i, r in enumerate(config.allow)
-            if r.access == "read_write"
-        ]
-        ro = [
-            (f"/allowed/{i}" if remap_windows else r.path)
-            for i, r in enumerate(config.allow)
-            if r.access == "read"
-        ]
+        writable = config.workspace if config.workspace else "(none)"
+        rw = [r.path for r in config.allow if r.access == "read_write"]
+        ro = [r.path for r in config.allow if r.access == "read"]
         lines.append(
             f"- Filesystem: writable path(s): {writable}"
             + (f", {', '.join(rw)}" if rw else "")

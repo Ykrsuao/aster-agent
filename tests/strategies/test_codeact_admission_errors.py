@@ -261,7 +261,7 @@ async def test_real_controller_failures_escape_without_strategy_retries(strategy
 async def test_exhausted_cap_after_executed_cell_preserves_output_and_final_turn(
     strategy_type, execution
 ):
-    """A later model rejection stays terminal after a real in-process or microsandbox cell."""
+    """A later model rejection stays terminal after a real in-process or sandbox cell."""
     broker = AdmissionBroker(max_in_flight=1, max_calls=1).start()
     controller = broker.controller()
     llm = AdmissionControl(

@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import secrets
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 
@@ -122,17 +121,31 @@ async def test_path_mapping_keeps_authenticated_error_text(monkeypatch, windows,
     """Real send/read framing preserves signatures while ordinary paths still map."""
     import pickle
 
-    executor = _executor(backend="microsandbox")
+    executor = _executor()
     executor._agent.custom_message = message
     executor._paths = PathMap([(host, "/workspace")], windows=windows)
     executor._codec.path_transform = executor._paths.to_host
     executor._messages = asyncio.Queue()
-    sent = []
+    sent: list[bytes] = []
+    chunks = iter([])
 
-    async def write(data):
-        sent.append(data)
+    class _FakeProc:
+        def write_stdin(self, data: bytes) -> None:
+            sent.append(data)
 
-    executor._sink = SimpleNamespace(write=write)
+        def read_stdout(self) -> bytes:
+            return next(chunks, b"")
+
+        def wait(self) -> dict[str, int]:
+            return {"code": 0}
+
+        def resource_usage(self, pid=None):
+            return {}
+
+        def close(self) -> None:
+            pass
+
+    executor._proc = _FakeProc()
     monkeypatch.setattr(executor, "_modules", lambda: [])
     key = secrets.token_bytes(32)
     try:
@@ -149,16 +162,14 @@ async def test_path_mapping_keeps_authenticated_error_text(monkeypatch, windows,
         dto = _worker_failure(received)
         dto.stdout = "/workspace/output"
 
-        async def events():
-            yield SimpleNamespace(
-                event_type="stdout",
-                data=frame(
+        chunks = iter(
+            [
+                frame(
                     wire.Codec().dumps({"type": "response", "id": 1, "result": dto_to_wire(dto)})
                 ),
-            )
-
-        executor._stream = events()
-        await executor._read_events()
+            ]
+        )
+        await executor._read_stdout()
         reply = await executor._messages.get()
         result = dto_to_result(dto_from_wire(reply["result"]), parent_error_key=key)
         assert isinstance(result.error.original_error, AdmissionQueueFullError)
@@ -261,22 +272,22 @@ def test_hostile_error_token_attribute_does_not_break_result_transport():
 @pytest.mark.parametrize("retire", ["completion", "cancellation", "timeout", "worker-failure"])
 async def test_cell_keys_rotate_after_completion_or_recovery(monkeypatch, retire):
     """Real async dispatch binds each response to its cell and keeps keys host-side."""
-    executor = _executor(backend="microsandbox")
+    executor = _executor()
     started = asyncio.Event()
     keys = []
     replies = []
     random_bytes = secrets.token_bytes
 
     async def start_worker():
-        executor._vm = object()
+        executor._proc = object()
         executor._messages = asyncio.Queue()
         executor._worker_failure = None
 
     async def dispose(**kwargs):
-        executor._vm = None
+        executor._proc = None
 
     def create_key(size):
-        assert executor._vm is not None
+        assert executor._proc is not None
         key = random_bytes(size)
         keys.append(key)
         return key
@@ -341,7 +352,7 @@ async def test_cell_keys_rotate_after_completion_or_recovery(monkeypatch, retire
 
 
 def _executor(workspace=None, **kwargs):
-    """Use the microsandbox backend with a per-test writable workspace."""
+    """Use the MXC sandbox backend with a per-test writable workspace."""
     return SandboxedExecutor(
         _AdmissionAgent(llm=FakeLLMClient()),
         SandboxConfig(workspace=str(workspace) if workspace else None, **kwargs),

@@ -20,7 +20,7 @@
 
 最终候选包：`dist/terminal-windows-ready/aster-terminal-0.0.13.dev15-windows-x64.zip`，SHA256 `530566d9d4cba532d76959ff147a3619a5924b4158316da511f844472c6d0bbb`。详细记录在 `results/terminal-e2e-20261120/README.md`、`terminal-evidence.json` 和 `diag-startup-*.json`；早先候选包保留用于对照。
 
-未验证长期连续使用、用户实际大型仓库、历史发布版升级或 microVM。首次超过两分钟的等待未在独立对照中完整复现，不能全部归因于缓存；后台准备线程不能被协程取消强制终止，进程退出仍由现有 supervisor／Windows Job 管理。
+未验证长期连续使用、用户实际大型仓库、历史发布版升级或 OS 沙箱。首次超过两分钟的等待未在独立对照中完整复现，不能全部归因于缓存；后台准备线程不能被协程取消强制终止，进程退出仍由现有 supervisor／Windows Job 管理。
 
 ## 2026-11-20：Windows 安装交付与编码任务验收
 
@@ -38,7 +38,7 @@
 
 随后在同一模型、同一冻结任务集和每任务 12 次调用／180 秒／每次 4,096 输出 token 条件下完整重跑，10/10 正常完成且独立代码验收全部通过。总耗时 511.254 秒、80 次调用、输入 732,686 token、输出 42,406 token，费用仍为未知；没有人工修改任务产出。结果在 `results/terminal-acceptance-20261120-candidate12/report.json`。这证明该预算下本次小型任务基线通过，未修改保存模型配置或产品提示，也不代表 8 次调用预算的问题已经消失。
 
-这套任务只衡量小型编程工作，不代表真实大仓库、完整终端操作或沙箱隔离。Live runner 当前限原生 Windows，由 Job Object 在截止时清理 worker 及其子进程；离线任务自检可跨平台执行。历史版本升级、真实 microVM、长期连续使用及真实任务中断恢复尚未验证。
+这套任务只衡量小型编程工作，不代表真实大仓库、完整终端操作或沙箱隔离。Live runner 当前限原生 Windows，由 Job Object 在截止时清理 worker 及其子进程；离线任务自检可跨平台执行。历史版本升级、真实 OS 沙箱、长期连续使用及真实任务中断恢复尚未验证。
 
 ## 2026-11-20：Windows 定向验收基线
 
@@ -49,7 +49,7 @@
 - Rust 库中 `cancel` 筛选：19 passed，包含真实 Python ACP 后端配合 FakeLLM 的取消与后续请求。
 - Rust 主程序中 `draft` 筛选：8 passed，包含退出保存失败及并发草稿冲突保护。
 
-执行使用现有依赖与离线模式；Python 每项测试设置 60 秒超时，Rust ACP 测试使用仓库虚拟环境。未调用真实模型、启动 microVM、验证新机器安装或升级，也未重跑全量检查。本轮结果只建立当前工作区的定向基线，不能代替指定提交和构建产物的候选版本验收。
+执行使用现有依赖与离线模式；Python 每项测试设置 60 秒超时，Rust ACP 测试使用仓库虚拟环境。未调用真实模型、启动 OS 沙箱、验证新机器安装或升级，也未重跑全量检查。本轮结果只建立当前工作区的定向基线，不能代替指定提交和构建产物的候选版本验收。
 
 ## 2026-11-10：审查问题修复
 
@@ -62,7 +62,7 @@ Windows 终端多行粘贴现在完整进入草稿，只有显式 Enter 才会�
 - Windows Rust 全组 197 passed、2 ignored；Linux Rust 全组 182 passed、2 ignored。ignored 仍为已有手动性能测试。新增 8 项 Windows 输入边界测试。
 - 存储及 ACP 回退测试 298 passed；实时事件和历史回放测试 48 passed。新增检查点回归在修复前出现 11 项预期失败，修复后通过。
 - Windows ConPTY 17 个场景通过：7 项输入专项和原有 10 项双 Esc／会话回退场景。旧 release 的多行粘贴复现先失败；新 release 验证粘贴时零请求、显式 Enter 后完整发送一次。输入专项还核对退出前后控制台输入模式一致。首次缩放检查未同步调整测试屏幕尺寸，修正测试工具后该场景通过。
-- Clippy、Ruff、格式及 diff 检查通过。release 已重建，Python 启动器确认选择新版。本轮终端使用确定性协议后端，Rust 另含真实 Python/FakeLLM 链路，未调用真实模型或重跑 microVM。
+- Clippy、Ruff、格式及 diff 检查通过。release 已重建，Python 启动器确认选择新版。本轮终端使用确定性协议后端，Rust 另含真实 Python/FakeLLM 链路，未调用真实模型或重跑 OS 沙箱。
 
 终端证据与 Linux 日志：`E:\aster\.codex-debug\review-fixes-20261110`。Python JUnit：`review-fix-checkpoint-green-20261110.xml`、`review-terminal-format-20261110.xml`，位于 `E:\aster\.codex-debug\connect-investigation-20261110`。release SHA256：`a3c175b6940cb261f1421d99fb97f4bed4831758f5e5a0a984e77d2722ce5946`。
 

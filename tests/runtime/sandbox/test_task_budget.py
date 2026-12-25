@@ -50,7 +50,7 @@ async def executor(tmp_path):
     agent._owner = TaskBudget(TaskBudgetLimits(calls=1))
     result = SandboxedExecutor(
         agent,
-        SandboxConfig(backend="microsandbox", workspace=str(tmp_path)),
+        SandboxConfig(workspace=str(tmp_path)),
         cell_timeout=1,
     )
     result._guest_allow = []
@@ -78,7 +78,7 @@ async def test_run_cell_waits_for_disposal_then_propagates_budget_error(
     executor, budget_error, method, monkeypatch
 ):
     executor._agent._budget_error = budget_error
-    executor._vm = object()
+    executor._proc = object()
     executor._messages = asyncio.Queue()
     executor._messages.put_nowait(
         {
@@ -95,7 +95,7 @@ async def test_run_cell_waits_for_disposal_then_propagates_budget_error(
     async def dispose(*, after_cancel=False):
         cleanup_started.set()
         await allow_cleanup.wait()
-        executor._vm = None
+        executor._proc = None
 
     cleanup = AsyncMock(side_effect=dispose)
     send = AsyncMock()
@@ -115,7 +115,7 @@ async def test_run_cell_waits_for_disposal_then_propagates_budget_error(
             await asyncio.wait_for(cleanup_started.wait(), timeout=5)
             cleanup.assert_awaited_once_with(after_cancel=True)
             assert not cell.done()
-            assert executor._vm is not None
+            assert executor._proc is not None
             allow_cleanup.set()
             with pytest.raises(TaskBudgetError) as raised:
                 await asyncio.wait_for(cell, timeout=5)
@@ -126,7 +126,7 @@ async def test_run_cell_waits_for_disposal_then_propagates_budget_error(
                 cell.cancel()
             await asyncio.gather(cell, return_exceptions=True)
 
-    assert executor._vm is None
+    assert executor._proc is None
     assert executor._broker_task is None
     send.assert_awaited_once_with({"op": "run", "id": 1, "code": code, "execution_count": 1})
     recover.assert_not_awaited()

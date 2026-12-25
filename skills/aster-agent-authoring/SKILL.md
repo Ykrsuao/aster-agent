@@ -50,7 +50,7 @@ interactive wizard. For registry semantics, reply budgets, reasoning-level
 configuration and caching, use
 [aster-model-configuration](../aster-model-configuration/SKILL.md).
 Native Windows runs directly. Shell commands use PowerShell on Windows and
-bash on Linux/macOS; microsandbox is initialized only for sandbox execution.
+bash on Linux/macOS; MXC sandboxing is initialized only for sandbox execution.
 For images, audio, video, PDFs, and CodeAct `show()`, use
 [aster-media](../aster-media/SKILL.md). Configure each model's `media_inputs`
 with the formats your provider accepts.

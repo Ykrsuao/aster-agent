@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Fine-grained guest permissions; the microVM owns host isolation."""
+"""Fine-grained POSIX permissions used by the sandbox worker."""
 
 from __future__ import annotations
 
@@ -206,7 +206,7 @@ def apply_permissions(settings):
         except OSError:
             if settings["require"]:
                 raise
-            degraded.append("socket creation (microVM network remains disabled)")
+            degraded.append("socket creation (sandbox network remains disabled)")
     os.setgroups([])
     os.setgid(1000)
     os.setuid(1000)

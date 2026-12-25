@@ -17,7 +17,7 @@ Aster 当前同时包含终端工作区和 Python agent framework。对照时应
 | 记忆与上下文 | Claude Code 有 `CLAUDE.md`、auto memory、规则文件、自动压缩和按路径作用域加载。文档明确这些指令属于上下文，不等于强制执行的配置或安全边界。[C5] | 有持久记忆、上下文压缩、项目说明本身不是 Aster 的独有优势。 |
 | 技能、MCP、子代理 | SDK 官方能力表包含 MCP、skills、subagents、hooks、sessions；skills 通过文件系统设置加载，子代理可程序化定义。[C1] | 不宜把这些通用能力列作“别人没有”。需要比较调度、状态、恢复、可观测性等具体语义。 |
 | 用代码组织工具 | Claude Code 已提供实验性 Code Mode：JavaScript 在一次调用中串联或并行调用工具，控制进入上下文的输出。当前默认关闭，有终端交互、模型、账号或部署、最低版本等适用限制。[C6] | “模型写代码作为 action”以及“只让必要中间结果进入上下文”均不能泛称 Aster 独有。Code Mode 是 JavaScript 工具组合；不能据此直接等同 Aster 的 Python 活对象执行模型。 |
-| 沙箱与 Windows | Claude Code 内置 shell sandbox 使用 OS 机制限制文件系统和网络，目前文档支持 macOS、Linux、WSL2，明确不支持 WSL1 和原生 Windows。部分命令可按配置在沙箱外执行，因此也不能称全部执行始终被隔离。[C7] | Aster 若有实际验收过的原生 Windows microVM 路径，可针对这一具体执行边界比较；不能由此推导 Claude Code 完全不能在 Windows 使用。 |
+| 沙箱与 Windows | Claude Code 内置 shell sandbox 使用 OS 机制限制文件系统和网络，目前文档支持 macOS、Linux、WSL2，明确不支持 WSL1 和原生 Windows。部分命令可按配置在沙箱外执行，因此也不能称全部执行始终被隔离。[C7] | Aster 的 MXC OS sandbox 也应按实际验收过的原生 Windows、Linux 和 macOS 边界比较，不能据此推导 Claude Code 完全不能在 Windows 使用。 |
 
 ## OpenCode
 
@@ -47,7 +47,7 @@ Aster 当前同时包含终端工作区和 Python agent framework。对照时应
 | 共享任务预算与恢复规则 | [Task budgets](task-budget.md)、[recovery](../packages/aster-cli/src/aster_cli/coding/recovery.py) | 能围绕子代理、摘要、重试、恢复建立累计调用/token/时间合同；预算需启用，token 在响应后结算，不是供应商硬消费上限。未知副作用需要核对，不承诺 exactly-once。 |
 | 方法级调用树和上下文诊断 | [Tracing](concepts/tracing.md)、[终端上下文检查器](../packages/aster-tui/README.md) | 能连接普通 Python 方法、生成调用、代码 cell、工具调用，适合定位失败、重复请求和状态问题。分类 token 是按文本大小分摊的估计，矩阵格数是近似可视化。 |
 | 模型与宿主集成 | [Model configuration](model-configuration.md)、[local models](local-models.md)、[ACP](../packages/aster-acp/README.md) | 可复用已配置模型与工具于终端、编辑器和 Python 应用。多模型也存在于 OpenCode/Codex，价值需要结合具体工作流展示。 |
-| 可选 Windows microVM | [Microsandbox assessment](microsandbox-assessment.md) | Aster 已有原生 Windows / WHP 下执行生成 Python 的 microVM 路径，区别于 Claude Code 当前原生 Windows 内置 shell sandbox 边界。模型请求与代理到宿主的 `self.*` 工具仍在宿主执行，不应宣传所有动作都在 VM 中。 |
+| 可选 MXC OS sandbox | [ACP sandbox guide](../packages/aster-acp/README.md#sandbox-execution) | Aster 在 MXC OS sandbox 中执行生成 Python，使用对应平台的进程、文件系统、网络和资源限制。模型请求与代理到宿主的 `self.*` 工具仍在宿主执行，不应宣传所有动作都在 sandbox 中。 |
 
 上述路径来自当前本地文档和源码核对。会话早先跑过 Windows 非压力沙箱套件（313 passed、9 skipped）及 DeepSeek 两次调用的 VM 合成回环；这些证明相应路径可运行，不能代替真实编码任务或竞品对照验收。仓库也已有[小任务验收](../results/terminal-acceptance-20261120-candidate12/report.md)和[三项真实任务试运行](../results/real-work-trial-20261120/README.md)，但日期、模型、任务与完成判据不同，不能据此声称优于 Claude Code。
 

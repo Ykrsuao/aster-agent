@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A sandboxed cell may reach only what the agent publishes to generated code.
 
-These drive the host-side broker dispatcher directly, so they need no microVM.
+These drive the host-side broker dispatcher directly, so they need no OS sandbox.
 """
 
 from __future__ import annotations

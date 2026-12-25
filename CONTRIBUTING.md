@@ -78,34 +78,27 @@ in a large PR.
 
 ## Platform support
 
-Aster currently supports Linux and native Windows. Host features must provide native implementations; Windows shell commands use PowerShell and process-tree cleanup uses Job Objects. Sandbox execution uses microsandbox, with fine-grained permissions applied inside its Linux guest. macOS is outside the current support scope: existing compatibility code is retained and checked on Python 3.15 in every CI run. Real macOS microVM checks require an explicitly requested `workflow_dispatch` run with `macos_sandbox` and a capable self-hosted runner.
+Aster currently supports Linux and native Windows. Host features must provide native implementations; Windows shell commands use PowerShell and process-tree cleanup uses Job Objects. Sandbox execution uses MXC (`aster-mxc`), enforcing OS-native filesystem, network, and resource limits (Linux Bubblewrap, Windows ProcessContainer + Job Objects, macOS Seatbelt). macOS is outside the current support scope: existing compatibility code is retained and checked on Python 3.15 in every CI run alongside `macOS MXC sandbox`.
 
 - Import platform-specific modules inside the implementation that uses them.
-- Keep microsandbox initialization and virtualization requirements confined to sandbox execution; in-process execution must work without its runtime.
+- Keep sandbox runtime initialization confined to sandbox execution; in-process execution must work without `aster[sandbox]`.
 
 The default root `uv run pytest` collection includes the CLI, ACP, bench and memory packages. Linux unit CI runs this offline suite; `windows-core-smoke` also runs the memory package explicitly and keeps its JUnit results. Optional vector backends and live provider tests remain separate from that offline baseline.
 
 `linux-terminal` and `windows-core-smoke` run Rust formatting, Clippy, tests and a release build. The Linux job also runs the Python terminal launcher and real ACP subprocess protocol regressions; Rust transport tests cover backend startup and process-tree cleanup using the synced Python environment. Windows additionally checks installed wheels and the complete terminal bundle. Tests in `tests/test_native_windows.py` exercise public interfaces on Windows, and WSL supplies additional Linux coverage.
 
-Real microVM tests must also run on native Windows. Dispatch CI with
-`windows_sandbox` on a dedicated runner labelled `self-hosted`, `Windows`, `X64`
-and `microsandbox-whp`, with Windows Hypervisor Platform enabled. The job checks
-the host platform and `msb doctor` before executing the sandbox suite; an unusable
-runtime fails the job. The runner should be disposable and run trusted refs only.
-To run the same checks locally in PowerShell:
+To run the full offline + MXC sandbox checks locally in PowerShell:
 
 ```powershell
 uv sync --locked --all-extras
-uv run --no-sync msb doctor
 uv run --no-sync pytest -m "not integration and not stress and not sandbox"
 uv run --no-sync pytest -m "sandbox and not integration and not stress" --durations=20
 uv run --no-sync pytest -m "sandbox and stress and not integration" tests/runtime/sandbox
 uv run --no-sync pytest -m stress tests/viewer
-uv run --no-sync msb ls
 ```
 
-The sandbox suite covers Linux guests on each host, including broker calls,
-permissions, path translation, resource limits, cancellation and cleanup. A WSL
+The sandbox suite covers OS-native MXC isolation on each host, including broker calls,
+permissions, resource limits, cancellation and cleanup. A WSL
 run is Linux coverage; record it separately from Windows. Live provider calls
 remain opt-in and are not part of these commands.
 The Linux unit and Windows core CI jobs also run the viewer pressure tests with

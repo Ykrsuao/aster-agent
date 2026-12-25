@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Opt-in saved-model + real microVM regression; see MODEL_SANDBOX_LIVE.md.
+"""Opt-in saved-model + real MXC sandbox regression; see MODEL_SANDBOX_LIVE.md.
 
 PYTEST_DONT_REWRITE keeps pytest assertion helpers out of the guest namespace.
 """
@@ -27,7 +27,7 @@ with hidden:
     from aster.layered_config import load_layered_yaml
     from aster.runtime.hooks import hooks_scope
     from aster.runtime.sandbox import SandboxConfig
-    from aster.runtime.sandbox.microsandbox_executor import SandboxedExecutor
+    from aster.runtime.sandbox.mxc_executor import MxcExecutor
     from aster.strategies import CodeActStrategy
     from aster.task_budget import TaskBudget, TaskBudgetLimits, task_budget_scope
     from aster.unifiedllm import HttpConfig, LLMResponse, RetryConfig, ToolCall
@@ -126,7 +126,6 @@ async def _exercise(client, workspace, monkeypatch, progress):
         config=CodeActConfig(
             execution_backend="sandbox",
             sandbox=SandboxConfig(
-                backend="microsandbox",
                 workspace=str(workspace),
                 network=False,
                 require=True,
@@ -173,14 +172,14 @@ async def _exercise(client, workspace, monkeypatch, progress):
         progress["stage"] = "execute_cell"
         assert calls == 1 and cells == 0
         executor = ctx.params.get("sandbox_executor")
-        assert type(executor) is SandboxedExecutor
+        assert type(executor) is MxcExecutor
         _guard(_response("execute_python", {"code": ctx.code}), 0)
         executors.append(executor)
         ctx = await nxt(ctx)
         assert ctx.result is not None and ctx.result.success
         assert ctx.result.stdout.strip() == "42" and not ctx.result.stderr
         assert agent._helper_calls == 1 and not executor.degraded_guards
-        assert executor._vm is not None and isinstance(executor._worker_pid, int)
+        assert executor._proc is not None and isinstance(executor._worker_pid, int)
         assert executor._worker_pid > 0
         cells += 1
         return ctx
@@ -201,7 +200,7 @@ async def _exercise(client, workspace, monkeypatch, progress):
         assert usage["calls"] == 2 and usage["unknown_usage"] == 0
         assert usage["input_tokens"] + usage["output_tokens"] <= 20_000
         progress["stage"] = "cleanup"
-        assert len(executors) == 1 and executors[0]._closed and executors[0]._vm is None
+        assert len(executors) == 1 and executors[0]._closed and executors[0]._proc is None
         return {
             key: usage[key] for key in ("calls", "input_tokens", "output_tokens", "unknown_usage")
         }
@@ -227,7 +226,7 @@ async def _exercise(client, workspace, monkeypatch, progress):
 @pytest.mark.timeout(_TIMEOUT + 60)
 @pytest.mark.skipif(
     os.getenv("ASTER_RUN_MODEL_SANDBOX_LIVE") != "1",
-    reason="set ASTER_RUN_MODEL_SANDBOX_LIVE=1 to spend inference tokens and start a microVM",
+    reason="set ASTER_RUN_MODEL_SANDBOX_LIVE=1 to spend inference tokens and start an MXC sandbox",
 )
 async def test_saved_model_executes_in_real_sandbox(
     tmp_path, monkeypatch, capsys, caplog, record_property
@@ -236,7 +235,6 @@ async def test_saved_model_executes_in_real_sandbox(
         pytest.fail("Optimization mode disables required guards", pytrace=False)
     alias = os.getenv("ASTER_MODEL_SANDBOX_ALIAS")
     assert alias, "Set ASTER_MODEL_SANDBOX_ALIAS to a saved registry alias"
-    assert os.getenv("MSB_HOME"), "Set MSB_HOME to a dedicated short runtime directory"
     monkeypatch.setenv("ASTER_MODEL_METADATA_REFRESH", "False")
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     monkeypatch.setattr(agent_module, "_auto_tracing_attempted", True)

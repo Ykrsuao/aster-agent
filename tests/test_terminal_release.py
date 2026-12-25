@@ -306,15 +306,12 @@ def test_installer_preserves_sandbox_with_new_dependency_bounds(bundle, tmp_path
     _wheel(
         bundle / "wheels",
         "aster",
-        extras=("sandbox", "microsandbox", "arc"),
+        extras=("sandbox", "arc"),
         requirements=(
             "cloudpickle>=2,<3; extra == 'sandbox'",
             "aster-mxc>=2,<3; extra == 'sandbox'",
-            "cloudpickle>=2,<3; extra == 'microsandbox'",
-            "microsandbox>=1,<3; extra == 'microsandbox'",
             "cloudpickle>=5; python_version < '3.12' and extra == 'sandbox'",
             "aster-mxc>=5; sys_platform == 'not-windows' and extra == 'sandbox'",
-            "microsandbox>=5; sys_platform == 'not-windows' and extra == 'microsandbox'",
             "rich>=1; extra == 'arc'",
             "arc-agi>=1; extra == 'arc'",
         ),
@@ -324,7 +321,7 @@ def test_installer_preserves_sandbox_with_new_dependency_bounds(bundle, tmp_path
     dependencies.mkdir()
     old_dependencies = [
         _wheel(dependencies, name)
-        for name in ("cloudpickle", "aster-mxc", "microsandbox", "unrelated-probe", "rich")
+        for name in ("cloudpickle", "aster-mxc", "unrelated-probe", "rich")
     ]
     _wheel(dependencies, "cloudpickle", version="2.0.0")
     _wheel(dependencies, "aster-mxc", version="2.0.0")
@@ -382,7 +379,6 @@ def test_installer_preserves_sandbox_with_new_dependency_bounds(bundle, tmp_path
     assert Path(after["python"]) == Path(before["python"])
     assert after["packages"]["cloudpickle"] == "2.0.0"
     assert after["packages"]["aster-mxc"] == "2.0.0"
-    assert after["packages"]["microsandbox"] == "1.2.3"
     assert "unrelated-probe" not in after["packages"]
     assert "arc-agi" not in after["packages"]
     assert set(release.PACKAGES) <= after["packages"].keys()

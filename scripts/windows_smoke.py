@@ -114,7 +114,6 @@ async def check_host(directory):
         await shell.close()
     command = "Write-Output 'line'" if sys.platform == "win32" else "printf 'line\\n'"
     assert [line async for line in monitor(command)] == ["line"]
-    assert "microsandbox" not in sys.modules
 
 
 def main():

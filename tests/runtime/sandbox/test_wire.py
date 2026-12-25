@@ -348,25 +348,30 @@ class _Target:
 
 
 def _bare_executor() -> SandboxedExecutor:
-    ex = SandboxedExecutor(
-        _Target(), SandboxConfig(backend="microsandbox", require=False), cell_timeout=None
-    )
+    ex = SandboxedExecutor(_Target(), SandboxConfig(require=False), cell_timeout=None)
     ex._codec = wire.Codec()
     return ex
+
+
+def _fake_proc(*chunks: bytes):
+    iterator = iter(chunks)
+    return types.SimpleNamespace(
+        read_stdout=lambda: next(iterator, b""),
+        wait=lambda: {"code": -1},
+        resource_usage=lambda pid=None: {},
+        close=lambda: None,
+    )
 
 
 @pytest.mark.parametrize("raw", [b"\xc1", CODEC.dumps([1, 2])], ids=["corrupt", "non-dict"])
 async def test_recv_retires_worker_on_malformed_message(raw):
     from aster.runtime.sandbox.protocol import frame
 
-    async def events():
-        yield types.SimpleNamespace(event_type="stdout", data=frame(raw))
-
     ex = _bare_executor()
-    ex._stream = events()
+    ex._proc = _fake_proc(frame(raw))
     ex._messages = asyncio.Queue()
     try:
-        await ex._read_events()
+        await ex._read_stdout()
         failure = await ex._messages.get()
         assert isinstance(failure, WorkerDiedError)
         assert "malformed message" in str(failure)
@@ -379,26 +384,19 @@ async def test_recv_retires_worker_on_malformed_message(raw):
     "signum, cpu, exceeded",
     [(9, 3.0, True), (24, 3.0, True), (9, 2.5, False), (11, 3.0, False)],
 )
-async def test_kernel_cpu_limit_uses_final_guest_usage(signum, cpu, exceeded):
+async def test_kernel_cpu_limit_uses_final_guest_usage(monkeypatch, signum, cpu, exceeded):
     from aster.runtime.sandbox.errors import CellTimeoutError
     from aster.runtime.sandbox.protocol import frame
 
-    async def events():
-        yield types.SimpleNamespace(
-            event_type="stdout", data=frame(CODEC.dumps({"type": "ready", "cpu_limit": 3}))
-        )
-        yield types.SimpleNamespace(
-            event_type="stdout",
-            data=frame(CODEC.dumps({"type": "worker_exit", "signal": signum, "cpu_seconds": cpu})),
-        )
-
-    ex = SandboxedExecutor(
-        _Target(), SandboxConfig(backend="microsandbox", max_cpu_seconds=1), cell_timeout=None
+    ex = SandboxedExecutor(_Target(), SandboxConfig(max_cpu_seconds=1), cell_timeout=None)
+    monkeypatch.setattr(ex, "_expect_guest_cpu_limit", lambda: True)
+    ex._proc = _fake_proc(
+        frame(CODEC.dumps({"type": "ready", "cpu_limit": 3})),
+        frame(CODEC.dumps({"type": "worker_exit", "signal": signum, "cpu_seconds": cpu})),
     )
-    ex._stream = events()
     ex._messages = asyncio.Queue()
     try:
-        await ex._read_events()
+        await ex._read_stdout()
         assert (await ex._messages.get())["type"] == "ready"
         failure = await ex._messages.get()
         assert isinstance(failure, CellTimeoutError if exceeded else WorkerDiedError)

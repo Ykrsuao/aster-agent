@@ -174,7 +174,7 @@ Record the following evidence against one candidate commit and its artifacts:
 The optional `make_release.py` checks described below remain separate evidence.
 The publication workflow does not invoke that script. In-process cancellation is
 cooperative and cannot promise to interrupt arbitrary blocking Python code.
-Any claim about sandbox containment needs the separate real-microVM checks.
+Any claim about sandbox containment needs the separate real OS sandbox checks.
 
 ## Candidate evidence required for publication
 

@@ -48,7 +48,7 @@
 
 | 变化 | Aster 使用位置 | 迁移要求 |
 | --- | --- | --- |
-| 旧单件快照类型改为 `Checkpoint`；新 `Snapshot` 表示分组 | `src/aster/runtime/sandbox/microsandbox_executor.py:238,250,257,307` 的 `Snapshot.open/list`、恢复和快照创建 | 根据新版对象模型适配准备环境快照的创建、枚举、打开与恢复，不能只保持原 import 名称。[M4] |
+| 旧单件快照类型改为 `Checkpoint`；新 `Snapshot` 表示分组 | 当时 `src/aster/runtime/sandbox/microsandbox_executor.py:238,250,257,307` 的 `Snapshot.open/list`、恢复和快照创建 | 根据新版对象模型适配准备环境快照的创建、枚举、打开与恢复，不能只保持原 import 名称。[M4] |
 | `name` 变为同步属性 | 同文件第 308 行仍 `await vm.name` | 迁移该调用，并检查 mock 是否仍模拟旧的异步属性。[M9] |
 | 0.8.3 引入 configured contexts / retained metadata | 准备环境创建、缓存查找和恢复 | 将这些操作绑定到一致的本地存储上下文，使 SDK 的存储位置与 Aster 依照 `MSB_HOME` 获取的文件锁一致；验证旧缓存迁移或可控重建。[M1] [M10] |
 | Python wheel 新增 `microsandbox-core==0.8.3` 依赖 | 根依赖声明、单包截止策略、锁文件及发行安装链路 | 同时处理 `<0.8`、`microsandbox` 的 11 月 13 日截止及 **新增 core 包**的放行。只放行 microsandbox 仍会被全局 10 月 21 日截止阻断。[M2] [M6] |
@@ -70,8 +70,8 @@
 - 在独立环境与独立 `MSB_HOME` 中验证，保留原来的用户运行环境和数据；覆盖冷启动、环境缓存命中，以及从 0.7.15 缓存迁移或重建的路径。
 - Windows x64 WHP 与 Linux KVM 均跑真实 VM：长期 Python 状态、stdin/输出背压、路径与挂载、网络/文件权限、超时、取消、异常清理、进程退出后的 VM 残留。
 - 回归 guest → host 方法调用、数据类型传输、admission/任务预算错误传播，以及真实 ACP stdio 的启动、取消与恢复。
-- 更新旧 SDK doubles，使测试能发现 `Checkpoint` 和同步 `name` 的契约变化；现有测试入口包括 `tests/runtime/sandbox/test_sandbox_acquisition_cancellation.py`、`test_microsandbox_backend.py`、`test_codeact_sandbox.py`。
-- 保留 `tests/runtime/sandbox/test_environment_cache.py` 中并发创建、删除、权限和损坏处理的语义；缓存 miss 仍只接受真正不存在的资源。
+- 更新旧 SDK doubles，使测试能发现 `Checkpoint` 和同步 `name` 的契约变化；当时测试入口包括[沙箱获取取消测试](https://github.com/Ykrsuao/aster-agent/blob/bf244dbeba3711968cc5b2d5ad9963d9063fec8f/tests/runtime/sandbox/test_sandbox_acquisition_cancellation.py)、[Microsandbox 后端测试](https://github.com/Ykrsuao/aster-agent/blob/d803234a12275016df27c458262c9418ca04057d/tests/runtime/sandbox/test_microsandbox_backend.py)和 `test_codeact_sandbox.py`。
+- 保留[环境缓存测试](https://github.com/Ykrsuao/aster-agent/blob/7d0bd4a2342cc12609034de42e8ffee73a5ea1e3/tests/runtime/sandbox/test_environment_cache.py)中并发创建、删除、权限和损坏处理的语义；缓存 miss 仍只接受真正不存在的资源。
 - 检查 Windows 发行包升级：`scripts/install_terminal.ps1:69` 会保留已安装的沙箱依赖并采用新 wheel 的支持范围。新版 SDK 的解析与安装也需要覆盖该路径。
 
 当前 CI 的 Linux `sandbox` 作业运行真实 VM，而 Windows 常规 smoke/security 作业明确排除 sandbox。因此普通 Windows CI 通过不能替代这次 WHP 验收；对应定义见 `.github/workflows/ci.yml:124,435`。

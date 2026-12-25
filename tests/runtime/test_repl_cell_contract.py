@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Behavior shared by host cells and the guest's local execution entry point.
 
-These tests use the real execution paths without starting a microVM. The host
+These tests use the real execution paths without starting an OS sandbox. The host
 adapter only carries returned REPL locals into the next call, as CodeAct does;
 the guest persists those locals in its namespace directly.
 """

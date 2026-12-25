@@ -86,9 +86,9 @@ for wheel in sys.argv[1:]:
     for raw in metadata.get_all("Requires-Dist", []):
         requirement, _, marker = raw.partition(";")
         name = re.match(r"[A-Za-z0-9_.-]+", requirement).group()
-        if metadata["Name"] != "aster" or normalize(name) not in {"cloudpickle", "aster-mxc", "microsandbox"}:
+        if metadata["Name"] != "aster" or normalize(name) not in {"cloudpickle", "aster-mxc"}:
             continue
-        sandbox = r"""\bextra\s*==\s*(['"])(sandbox|microsandbox)\1"""
+        sandbox = r"""\bextra\s*==\s*(['"])sandbox\1"""
         if normalize(name) in installed and re.search(sandbox, marker):
             marker = re.sub(sandbox, "'sandbox' == 'sandbox'", marker)
             requirements.append(f"{requirement.strip()}; {marker.strip()}")

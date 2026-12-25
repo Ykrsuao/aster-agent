@@ -29,7 +29,7 @@ def test_package_import_does_not_load_the_llm_stack(statement):
     ],
 )
 def test_execution_imports_do_not_load_model_transport(statement):
-    # Each microVM starts a fresh interpreter. Importing the execution types
+    # Each sandbox worker starts a fresh interpreter. Importing the execution types
     # must not initialize the provider SDK before any generated code can run.
     code = f"{statement}\nimport sys\nassert 'litellm' not in sys.modules\n"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

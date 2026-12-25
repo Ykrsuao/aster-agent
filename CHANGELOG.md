@@ -16,11 +16,6 @@ to follow semantic versioning.
   failures and cancellation timeouts still pause it. The cancelled prompt's text
   remains available through input history.
 
-- Keep Microsandbox pinned to 0.7.15 with its matching adapter and bundled runtime.
-  The 0.8.3 migration is deferred until the Linux/KVM bind-mounted ELF regression
-  (upstream #2121) is fixed and passes the workspace-executable regression on both
-  Linux and Windows. See `docs/microsandbox-assessment.md` before upgrading.
-
 - **Security:** require Pydantic 2.14.2 or newer and lock Pydantic 2.14.3 /
   pydantic-core 2.50.4 in the workspace and CyberGym example. These versions
   include upstream validation fixes; JSON inputs that match a disabled alias
@@ -141,7 +136,8 @@ to follow semantic versioning.
 - Windows: native Windows is supported without `ASTER_SKIP_PLATFORM_CHECK`.
   Host commands use PowerShell, file-backed storage uses native locking, and
   process-tree cleanup uses Job Objects. In-process execution does not require
-  microsandbox; sandbox execution uses the optional microsandbox runtime.
+  the optional sandbox dependency; sandbox execution uses the optional MXC OS
+  sandbox runtime.
   CI checks built wheels, CLI startup, host behavior, security regressions and
   the Rust terminal on native Windows. WSL 2 supplies additional Linux coverage.
 - CodeAct and PurePython `max_retries` now count only consecutive LLM API

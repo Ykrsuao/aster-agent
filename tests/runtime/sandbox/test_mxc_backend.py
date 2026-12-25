@@ -19,7 +19,6 @@ from aster.runtime.sandbox.errors import (
     SandboxUnavailable,
 )
 from aster.runtime.sandbox.executor import SandboxedExecutor, check_enforceable
-from aster.runtime.sandbox.microsandbox_executor import MicrosandboxExecutor
 from aster.runtime.sandbox.mxc_executor import MxcExecutor
 
 
@@ -28,14 +27,11 @@ def test_default_backend_dispatches_to_mxc():
     assert isinstance(ex, MxcExecutor)
 
 
-def test_microsandbox_backend_dispatches_to_microsandbox():
-    ex = SandboxedExecutor(object(), SandboxConfig(backend="microsandbox"), cell_timeout=5.0)
-    assert isinstance(ex, MicrosandboxExecutor)
-
-
 def test_unknown_backend_rejected():
     with pytest.raises(ValidationError):
         SandboxConfig(backend="unknown")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="backend='microsandbox' was removed"):
+        SandboxConfig(backend="microsandbox")  # type: ignore[arg-type]
 
 
 def test_homebrew_shared_lib_paths_includes_opt_cellar_and_lib(tmp_path):

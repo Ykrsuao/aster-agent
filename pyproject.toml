@@ -134,11 +134,6 @@ sandbox = [
     "cloudpickle>=3.1,<4",
     "aster-mxc",
 ]
-microsandbox = [
-    "cloudpickle>=3.1,<4",
-    # Hold until the Linux bind-mount ELF regression (#2121) is fixed and verified.
-    "microsandbox==0.7.15",
-]
 # mcp lives at aster.mcp; install with `uv sync --extra mcp`
 # (kept optional so glibc<2.28 hosts can `uv sync` without pulling
 # pydantic-core wheels that only target manylinux_2_28). See issue 189.
@@ -292,7 +287,7 @@ markers = [
     "integration: marks tests as integration tests that make real API calls (run with '-m integration')",
     "provider_compat_ollama: marks live Ollama provider compatibility tests",
     "provider_compat_vllm: marks live vLLM provider compatibility tests",
-    "sandbox: marks real microVM and native guard-helper containment tests (run with '-m sandbox'); no credentials needed, but heavier than unit tests",
+    "sandbox: marks real OS sandbox and native guard-helper containment tests (run with '-m sandbox'); no credentials needed, but heavier than unit tests",
     "stress: marks tests as stress/load tests that simulate high concurrency (run with '-m stress')",
 ]
 filterwarnings = [

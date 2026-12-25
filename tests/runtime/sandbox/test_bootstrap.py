@@ -57,7 +57,7 @@ def test_user_model_is_reconstructed_with_its_validation(monkeypatch):
         executor.close_sync()
 
 
-@pytest.mark.parametrize("transport", ["interpreter", "microvm"])
+@pytest.mark.parametrize("transport", ["interpreter", "sandbox"])
 async def test_local_helper_dependency_loads_in_fresh_interpreter(tmp_path, monkeypatch, transport):
     from aster.runtime.sandbox.paths import PathMap
 
@@ -77,7 +77,7 @@ async def test_local_helper_dependency_loads_in_fresh_interpreter(tmp_path, monk
         module.Service(), SandboxConfig(workspace=str(tmp_path / "workspace")), cell_timeout=5
     )
     try:
-        if transport == "microvm":
+        if transport == "sandbox":
             result = await executor.run_cell("helper()")
             assert result.error is None, result.error
             assert result.returned_value == 42
@@ -102,7 +102,7 @@ async def test_local_helper_dependency_loads_in_fresh_interpreter(tmp_path, monk
             sys.modules.pop(name, None)
 
 
-@pytest.mark.parametrize("transport", ["interpreter", "microvm"])
+@pytest.mark.parametrize("transport", ["interpreter", "sandbox"])
 async def test_dynamic_tool_class_loads_from_codeact_builtins(tmp_path, monkeypatch, transport):
     from types import SimpleNamespace
 
@@ -135,7 +135,7 @@ async def test_dynamic_tool_class_loads_from_codeact_builtins(tmp_path, monkeypa
         framework_builtins=builtins,
     )
     try:
-        if transport == "microvm":
+        if transport == "sandbox":
             result = await executor.run_cell("DynamicTool().double(21)")
             assert result.error is None, result.error
             assert result.returned_value == 42

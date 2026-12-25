@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Run inside WSL 2 by .github/workflows/wsl.yml, from the Windows checkout.
-# Host coverage only; real microVM tests run in ci.yml's Linux sandbox job.
+# Host coverage only; real OS sandbox tests run in ci.yml's sandbox job.
 # As root it installs system packages, copies the checkout to a normal user's
 # home and re-runs itself as that user; the tests never run as root (root
 # bypasses file-permission checks).
-# This covers host behavior; real microVM tests run in ci.yml's Linux sandbox job.
+# This covers host behavior; real OS sandbox tests run in ci.yml's sandbox job.
 # Usage: bash scripts/wsl_ci.sh quick|full
 set -euo pipefail
 mode="${1:?usage: wsl_ci.sh quick|full}"
@@ -46,7 +46,7 @@ uname -a
 id
 uv --version
 
-uv sync --frozen --all-extras --no-extra sandbox --no-extra microsandbox
+uv sync --frozen --all-extras --no-extra sandbox
 uv run --frozen --no-sync python scripts/windows_smoke.py
 if [ "$mode" = quick ]; then
   uv run --frozen --no-sync pytest -q tests/test_native_windows.py tests/tools/test_bash_session.py \

@@ -5,7 +5,7 @@
 ### Root-level tests
 Broad framework tests: metaclass behavior, event system, sandbox, error formatting, actor, decorator/strategy wiring, method definition, media handling, storage compatibility, skill registry, visibility, and module imports.
 
-`test_native_windows.py` covers host imports and CLI startup without a platform override, scripted agent execution, file-backed storage locking, and native PowerShell behavior. PowerShell-specific tests run only on Windows. The `windows-core-smoke` job in `.github/workflows/ci.yml` installs built wheels into a clean environment and runs `scripts/windows_smoke.py` plus targeted regressions. The separate `.github/workflows/wsl.yml` workflow provides additional Linux host coverage inside WSL 2: focused regressions in quick mode and the full non-integration, non-stress, non-sandbox suite in full mode. Real microVM containment is verified by the `Linux sandbox` job in `.github/workflows/ci.yml`, which installs the sandbox runtime and checks virtualization before running sandbox tests.
+`test_native_windows.py` covers host imports and CLI startup without a platform override, scripted agent execution, file-backed storage locking, and native PowerShell behavior. PowerShell-specific tests run only on Windows. The `windows-core-smoke` job in `.github/workflows/ci.yml` installs built wheels into a clean environment and runs `scripts/windows_smoke.py` plus targeted regressions. The separate `.github/workflows/wsl.yml` workflow provides additional Linux host coverage inside WSL 2: focused regressions in quick mode and the full non-integration, non-stress, non-sandbox suite in full mode. Real OS sandbox containment is verified by the sandbox jobs in `.github/workflows/ci.yml`, which install the runtime before running sandbox tests.
 
 ### `agentdoc/` - Agent documentation and visibility
 `doc(self)` rendering, visibility rules, referenced types, annotated parameters and fields, truncating `pformat`/`pprint`, metadata, protocols, and fixture modules under `agentdoc/fixtures/`.
@@ -95,7 +95,7 @@ Viewer main routes, journal and OTLP stores, OTLP ingest, stress coverage, image
 The default Python collection includes the core framework, all five workspace
 packages, regression tests alongside library code, and the ARC/CyberGym example
 tests. It excludes tests marked `integration`, `stress`, or `sandbox`. Live model
-calls and real microVM checks must be selected explicitly.
+calls and real sandbox checks must be selected explicitly.
 
 Use `monkeypatch.setenv()` and `monkeypatch.delenv()` for environment overrides.
 Restoring the whole `os.environ` can drop inherited empty values from Windows
@@ -140,6 +140,6 @@ conversion and tree ordering, API error and authorization handling, evaluation
 filters, and time formatting without a server or browser.
 
 Run viewer ingestion pressure separately with
-`uv run pytest -m stress tests/viewer`. Real provider and microVM instructions
+`uv run pytest -m stress tests/viewer`. Real provider and sandbox instructions
 are in [CONTRIBUTING.md](../CONTRIBUTING.md). Skips reflect optional services,
 dependencies, and platform requirements; they are not executed coverage.

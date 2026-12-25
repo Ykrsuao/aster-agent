@@ -154,8 +154,7 @@ self.context["project_state"] = Context(expr="self.format_project_state()")
   Registry semantics and offline setup also belong in
   `skills/aster-model-configuration/SKILL.md` and `docs/model-connect.md`.
   Native Windows runs directly. Shell commands use PowerShell there; use bash
-  on Linux/macOS. Sandbox execution defaults to MXC (`uv sync --extra sandbox`);
-  Microsandbox microVM is optional (`uv sync --extra microsandbox`).
+  on Linux/macOS. Sandbox execution uses MXC (`uv sync --extra sandbox`).
 - Import `Image`, `Audio`, `Video`, and `File` from `aster.media`. Pass them as
   method arguments or use `show()` while CodeAct runs. Configure `media_inputs`
   for each model; formats left out are replaced with text notices. `File`
@@ -255,8 +254,8 @@ For deeper authoring guidance, see `skills/aster-agent-authoring/SKILL.md`.
 - Run tests: `uv run pytest`
 - **Platform-specific code** (`fcntl`, `resource`, `termios`, POSIX signals,
   `os.killpg`, `/bin/bash`): import those modules inside the implementation that
-  uses them. Provide a native Windows implementation for host features. Guest
-  Linux permissions belong to the microsandbox adapter, not a host fork worker.
+  uses them. Provide a native Windows implementation for host features. OS
+  sandbox isolation belongs to the MXC adapter, not a host fork worker.
   See CONTRIBUTING.md, "Platform support".
 
 ## Experiments

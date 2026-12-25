@@ -6,19 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import types
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from opentelemetry.sdk.trace.export import SpanExportResult
 from starlette.testclient import TestClient
 
-from aster.runtime.sandbox.microsandbox_executor import (
-    _UV_TARBALL_SHA256,
-    _build_install_uv_script,
-)
 from aster.secrets import load_secrets_into_env, sanitize_subprocess_env
 from aster.tools.shell_tools import ShellTools
 from aster.tracing._journal_file_exporter import JournalFileWriter
@@ -278,37 +272,3 @@ class TestViewerProductionHardening:
         monkeypatch.setattr(otlp_mod, "build_resource_spans", lambda _spans: [{"scopeSpans": []}])
         assert exporter.export([bad_span, good_span]) == SpanExportResult.FAILURE
         assert (tmp_path / "good_session.jsonl").exists()
-
-
-class TestMicrosandboxUvChecksumVerification:
-    def test_install_uv_script_compiles_and_rejects_tampered_tarball(self, tmp_path):
-        script = _build_install_uv_script()
-        code = compile(script, "<install_uv>", "exec")
-        for arch in ("x86_64", "aarch64"):
-            digest = _UV_TARBALL_SHA256[arch]
-            assert len(digest) == 64
-            assert digest in script
-
-        tmp_tar = tmp_path / "aster-uv.tar.gz"
-        patched_script = script.replace("'/tmp/aster-uv.tar.gz'", repr(str(tmp_tar)))
-
-        fake_urllib_req = types.SimpleNamespace(
-            urlretrieve=lambda _url, dest: Path(dest).write_bytes(b"tampered-payload")
-        )
-        fake_urllib = types.SimpleNamespace(request=fake_urllib_req)
-        fake_platform = types.SimpleNamespace(machine=lambda: "x86_64")
-
-        orig_import = __import__
-
-        def guarded_import(name, *args, **kwargs):
-            if name == "urllib.request":
-                return fake_urllib
-            if name == "platform":
-                return fake_platform
-            return orig_import(name, *args, **kwargs)
-
-        ns = {"__builtins__": {**__builtins__, "__import__": guarded_import}}
-        with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
-            exec(compile(patched_script, "<install_uv_test>", "exec"), ns)
-        assert not tmp_tar.exists()
-        assert code is not None
