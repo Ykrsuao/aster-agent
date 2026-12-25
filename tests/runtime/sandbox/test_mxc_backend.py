@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 
@@ -228,6 +229,49 @@ async def test_mxc_isolates_workspace_env_and_network(tmp_path, monkeypatch):
             assert isinstance(r3.error.original_error, PermissionError)
     finally:
         await ex.aclose()
+
+
+@pytest.mark.sandbox
+@pytest.mark.stress
+async def test_mxc_concurrent_executors_keep_workspace_isolation(tmp_path):
+    first_workspace = tmp_path / "first"
+    second_workspace = tmp_path / "second"
+    first_workspace.mkdir()
+    second_workspace.mkdir()
+
+    async def run(workspace, marker, other_workspace):
+        executor = SandboxedExecutor(
+            object(),
+            SandboxConfig(backend="mxc", workspace=str(workspace), network=False),
+            cell_timeout=15.0,
+        )
+        try:
+            code = (
+                "from pathlib import Path\n"
+                f"Path('marker.txt').write_text({marker!r}, encoding='utf-8')\n"
+                f"other = Path({str(other_workspace / 'marker.txt')!r})\n"
+                "try:\n"
+                "    other.read_text(encoding='utf-8')\n"
+                "except OSError:\n"
+                "    other_isolated = True\n"
+                "else:\n"
+                "    other_isolated = False\n"
+                "(Path('marker.txt').read_text(encoding='utf-8'), other_isolated)"
+            )
+            result = await executor.run_cell(code)
+            assert result.error is None, result.error
+            return result.returned_value
+        finally:
+            await executor.aclose()
+
+    first, second = await asyncio.gather(
+        run(first_workspace, "first", second_workspace),
+        run(second_workspace, "second", first_workspace),
+    )
+    assert first == ("first", True)
+    assert second == ("second", True)
+    assert (first_workspace / "marker.txt").read_text(encoding="utf-8") == "first"
+    assert (second_workspace / "marker.txt").read_text(encoding="utf-8") == "second"
 
 
 @pytest.mark.sandbox

@@ -160,21 +160,9 @@ jobs:
           uv run --no-sync pytest -v -m "sandbox and not integration and not stress" --maxfail=3
           --durations=20 --junitxml=artifacts/linux-sandbox.xml
       - name: Concurrent sandbox isolation
-        run: |
-          set +e
-          uv run --no-sync pytest --collect-only -q \
-            -m "sandbox and stress and not integration" tests/runtime/sandbox
-          collect_status=$?
-          set -e
-          if [ "$collect_status" -eq 5 ]; then
-            echo "No sandbox stress tests are currently defined. Skipping concurrent isolation."
-            exit 0
-          fi
-          if [ "$collect_status" -ne 0 ]; then
-            exit "$collect_status"
-          fi
-          uv run --no-sync pytest -v -m "sandbox and stress and not integration" \
-            tests/runtime/sandbox --junitxml=artifacts/linux-sandbox-stress.xml
+        run: >-
+          uv run --no-sync pytest -v -m "sandbox and stress and not integration"
+          tests/runtime/sandbox --junitxml=artifacts/linux-sandbox-stress.xml
       - name: Upload Linux sandbox results
         if: always()
         uses: actions/upload-artifact@v4
