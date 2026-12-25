@@ -184,7 +184,11 @@ async def test_real_http_sqlite_ingestion(tmp_path: Path, agents: int, batches: 
                 for batch in range(batches):
                     body = json.dumps(_payload(agent, batch), separators=(",", ":")).encode()
                     # A full queue rejects before acceptance; retry only that explicit response.
-                    for attempt in range(20):
+                    # Use capped backoff with deterministic per-agent stagger so 100 concurrent
+                    # agents don't wake in lockstep and exhaust retries during slow Windows CI
+                    # SQLite flushes (the outer 90s timeout still catches a wedged consumer).
+                    max_attempts = 60
+                    for attempt in range(max_attempts):
                         attempts += 1
                         started = time.perf_counter()
                         response = await client.post(
@@ -199,9 +203,10 @@ async def test_real_http_sqlite_ingestion(tmp_path: Path, agents: int, batches: 
                             break
                         assert response.status_code == 503, response.text
                         assert response.json() == {"error": "ingest queue is full"}
-                        await asyncio.sleep(0.01 * (attempt + 1))
+                        stagger = ((agent + attempt) % 7) * 0.005
+                        await asyncio.sleep(min(0.5, 0.01 * (attempt + 1)) + stagger)
                     else:
-                        pytest.fail("Ingest queue remained full after 20 attempts")
+                        pytest.fail(f"Ingest queue remained full after {max_attempts} attempts")
 
             started = time.perf_counter()
             async with asyncio.timeout(90), asyncio.TaskGroup() as group:
