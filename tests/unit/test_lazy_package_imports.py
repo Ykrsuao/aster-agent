@@ -176,7 +176,7 @@ def test_interactive_handles_synthetic_stub_in_sys_modules():
 
 def test_interactive_sandbox_bootstrap_and_blocked_modules_resolve_lazy_imports():
     code = (
-        "import asyncio, importlib.util, sys\n"
+        "import asyncio, importlib.util, sys, types\n"
         "if importlib.util.find_spec('pandas') is None:\n"
         "    raise SystemExit(0)\n"
         "from aster.interactive import InteractiveAgent\n"
@@ -186,7 +186,12 @@ def test_interactive_sandbox_bootstrap_and_blocked_modules_resolve_lazy_imports(
         "from aster.unifiedllm import FakeLLMClient\n"
         "agent = InteractiveAgent(llm=FakeLLMClient())\n"
         "ex = SandboxedExecutor(agent, SandboxConfig(), cell_timeout=10)\n"
-        "ex._pack_namespace(ex._bootstrap())\n"
+        "bootstrap = ex._bootstrap()\n"
+        "lazy_type = getattr(types, 'LazyImportType', None)\n"
+        "if lazy_type is not None:\n"
+        "    assert not any(isinstance(v, lazy_type) for v in bootstrap['globals'].values())\n"
+        "if importlib.util.find_spec('cloudpickle') is not None:\n"
+        "    ex._pack_namespace(bootstrap)\n"
         "res = asyncio.run(agent.runtime.execute_code(\n"
         "    'print(pd.__name__)',\n"
         "    restrictions=RestrictionsConfig(blocked_modules=frozenset({'pandas'})),\n"
