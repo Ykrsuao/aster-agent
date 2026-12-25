@@ -52,38 +52,41 @@ import re  # noqa: F401
 from aster.runtime import producers  # noqa: F401
 from aster.runtime.producers import after, cron, monitor, run_job, tail  # noqa: F401
 
-# os is used by this module (ASTER_RICH_URL check) but not useful to expose to
-# the agent's REPL — hide it so doc(self) / exec_globals don't advertise it.
+# os, sys, and importlib.util are used by this module but not useful to expose to
+# the agent's REPL — hide them so doc(self) / exec_globals don't advertise them.
 with hidden:
+    import importlib.util as _importlib_util
     import os
+    import sys as _sys
 
-# Optional third-party libraries — visible in REPL (use np, pd, px, go directly)
-try:
-    import numpy as np  # noqa: F401  # type: ignore[import-untyped]
-except ImportError:
-    pass
+    def _has_module(name: str) -> bool:
+        if name in _sys.modules:
+            return _sys.modules[name] is not None
+        try:
+            return _importlib_util.find_spec(name) is not None
+        except ImportError, ValueError:
+            return False
 
-try:
-    import pandas as pd  # noqa: F401  # type: ignore[import-untyped]
-except ImportError:
-    pass
 
-try:
-    import plotly.express as px  # noqa: F401  # type: ignore[import-untyped]
-    import plotly.graph_objects as go  # noqa: F401  # type: ignore[import-untyped]
-    from plotly.subplots import make_subplots  # noqa: F401  # type: ignore[import-untyped]
-except ImportError:
-    pass
+# Optional third-party libraries — visible in REPL (use np, pd, px, go directly).
+# Use PEP 810 lazy imports guarded by _has_module() so importing InteractiveAgent
+# (and subclasses such as CodingAgent) does not eagerly load pandas/numpy/etc.
+if _has_module("numpy"):
+    lazy import numpy as np  # noqa: F401  # type: ignore[import-untyped]
 
-try:
-    import scipy  # noqa: F401  # type: ignore[import-untyped]
-except ImportError:
-    pass
+if _has_module("pandas"):
+    lazy import pandas as pd  # noqa: F401  # type: ignore[import-untyped]
 
-try:
-    import sklearn  # noqa: F401  # type: ignore[import-untyped]
-except ImportError:
-    pass
+if _has_module("plotly"):
+    lazy import plotly.express as px  # noqa: F401  # type: ignore[import-untyped]
+    lazy import plotly.graph_objects as go  # noqa: F401  # type: ignore[import-untyped]
+    lazy from plotly.subplots import make_subplots  # noqa: F401  # type: ignore[import-untyped]
+
+if _has_module("scipy"):
+    lazy import scipy  # noqa: F401  # type: ignore[import-untyped]
+
+if _has_module("sklearn"):
+    lazy import sklearn  # noqa: F401  # type: ignore[import-untyped]
 
 with hidden:
     from aster.unifiedllm import UnifiedLLM

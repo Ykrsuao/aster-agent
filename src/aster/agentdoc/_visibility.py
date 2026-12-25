@@ -280,6 +280,9 @@ def is_hidden_module_variable(module: types.ModuleType, name: str) -> bool:
     return any(arg is hidden for arg in args[1:])
 
 
+_LAZY_IMPORT_TYPE: type[Any] | None = getattr(types, "LazyImportType", None)
+
+
 def filter_module_globals(module: types.ModuleType) -> dict[str, Any]:
     """Return the module's globals filtered to names visible in documentation.
 
@@ -288,7 +291,9 @@ def filter_module_globals(module: types.ModuleType) -> dict[str, Any]:
 
     Excludes names added to ``_agentdoc_hidden_names`` (via ``with hidden:``),
     callables marked ``@hidden``, variables annotated ``Annotated[T, hidden]``,
-    and internal agentdoc/dunder names.
+    and internal agentdoc/dunder names. Visible PEP 810 ``lazy`` imports are
+    reified here so downstream consumers (sandbox pickling, ``blocked_modules``
+    checks, prompt context extraction) never see raw ``LazyImportType`` proxies.
     """
     hidden_names: set[str] = getattr(module, "_agentdoc_hidden_names", set())
     result: dict[str, Any] = {}
@@ -299,9 +304,14 @@ def filter_module_globals(module: types.ModuleType) -> dict[str, Any]:
             continue
         if _is_dunder(k) or k.startswith("_agentdoc_"):
             continue
-        if callable(v) and getattr(v, "_agentdoc_hidden", False) is True:
-            continue
         if is_hidden_module_variable(module, k):
+            continue
+        if _LAZY_IMPORT_TYPE is not None and isinstance(v, _LAZY_IMPORT_TYPE):
+            try:
+                v = getattr(module, k)
+            except ImportError:
+                continue
+        if callable(v) and getattr(v, "_agentdoc_hidden", False) is True:
             continue
         result[k] = v
     return result

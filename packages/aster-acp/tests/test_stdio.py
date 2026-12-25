@@ -125,3 +125,48 @@ async def test_windows_protocol_writer_keeps_original_binary_output_after_redire
         writer.close()
     assert writer.is_closing()
     assert not output.closed
+
+
+def test_protocol_streams_allow_late_numpy_import_while_stdin_pipe_is_blocked():
+    """On Windows, detaching piped stdin off fd 0 prevents numpy DllMain deadlock."""
+    import importlib.util
+    import subprocess
+
+    if importlib.util.find_spec("numpy") is None:
+        pytest.skip("numpy not installed")
+
+    child = (
+        "import asyncio, sys\n"
+        "from aster_acp._stdio import protocol_streams\n"
+        "async def main():\n"
+        "    reader, writer = await protocol_streams()\n"
+        "    await asyncio.sleep(0.05)\n"
+        "    import numpy\n"
+        "    writer.write((numpy.__name__ + '\\n').encode())\n"
+        "    await writer.drain()\n"
+        "    line = await asyncio.wait_for(reader.readline(), timeout=5)\n"
+        "    writer.write(line)\n"
+        "    await writer.drain()\n"
+        "asyncio.run(main())\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        first = proc.stdout.readline().strip()
+        assert first == "numpy", f"stderr: {proc.stderr.read() if proc.stderr else ''}"
+        proc.stdin.write("ping\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        out, err = proc.communicate(timeout=15)
+        assert proc.returncode == 0, err
+        assert out.strip() == "ping"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

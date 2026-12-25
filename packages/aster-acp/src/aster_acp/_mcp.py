@@ -14,12 +14,16 @@ from typing import TYPE_CHECKING, Any, cast
 from acp.schema import HttpMcpServer, McpServerStdio, SseMcpServer
 
 from aster import workspace_trust
-from aster.mcp import MCPManager, MCPTool
 from aster.mcp.config import MCPConfigResult, MCPServerConfig, load_mcp_config
-from aster.mcp.tool import MCPCallEvent, safe_mcp_error
+lazy from aster.mcp import MCPManager, MCPTool
+lazy from aster.mcp.tool import MCPCallEvent, safe_mcp_error
 
 if TYPE_CHECKING:
     from aster_cli.coding.agent import CodingAgent
+
+    # Alias for _Server.tool so dataclasses' module-global lookup does not
+    # resolve the lazy aster.mcp import at import time.
+    from aster.mcp.tool import MCPTool as _MCPTool
 
 _DISCOVERY_TIMEOUT = 30.0
 
@@ -29,7 +33,7 @@ class _Server:
     definition: MCPServerConfig
     state: str = "connecting"
     error: str | None = None
-    tool: MCPTool | None = None
+    tool: _MCPTool | None = None
     tool_count: int = 0
 
 
@@ -201,7 +205,10 @@ class SessionMCP:
             raise
         except Exception as exc:
             server.state = "failed"
-            server.error = safe_mcp_error(exc)
+            try:
+                server.error = safe_mcp_error(exc)
+            except ModuleNotFoundError:
+                server.error = str(exc) or type(exc).__name__
         finally:
             self._connecting.discard(task)
             self._changed()

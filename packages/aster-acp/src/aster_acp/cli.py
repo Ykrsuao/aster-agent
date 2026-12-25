@@ -54,8 +54,6 @@ def command(
     with diagnostic_stdout():
         with phase("framework_import"):
             from aster.secrets import load_secrets_into_env
-        with phase("llm_import"):
-            from aster.unifiedllm import get_llm_client
         with phase("acp_import"):
             from aster_acp.server import serve
 
@@ -77,6 +75,8 @@ def command(
     nvidia_api_key = os.getenv("NVIDIA_API_KEY")
 
     def model_factory(selected_model: str) -> UnifiedLLM:
+        from aster.unifiedllm import get_llm_client
+
         overrides = (
             {"api_key": nvidia_api_key}
             if nvidia_api_key and selected_model.startswith("nvidia_nim/")

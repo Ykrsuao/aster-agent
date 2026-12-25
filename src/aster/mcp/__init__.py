@@ -6,15 +6,17 @@ This package provides tools for connecting to MCP servers and using their tools
 as agent capabilities.
 """
 
-from .client import (
+# Lazy (PEP 810) so importing `aster.mcp.config` does not load the optional
+# `mcp` / `fastmcp` SDK when no MCP servers are configured.
+lazy from .client import (
     MCPBaseClient,
     MCPSSEClient,
     MCPStdioClient,
     MCPStreamableHTTPClient,
     create_mcp_client,
 )
-from .oauth import OAuthConfig, OAuthHandler, OAuthToken, handle_mcp_oauth
-from .tool import MCPManager, MCPTool, MCPToolSpec
+lazy from .oauth import OAuthConfig, OAuthHandler, OAuthToken, handle_mcp_oauth
+lazy from .tool import MCPManager, MCPTool, MCPToolSpec
 
 __all__ = [
     # Client
