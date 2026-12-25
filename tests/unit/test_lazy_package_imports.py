@@ -111,3 +111,92 @@ def test_coding_package_uses_pep810_lazy_imports():
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_acp_server_import_defers_coding_agent_mcp_and_aster():
+    code = (
+        "import sys, aster_acp.server\n"
+        "deferred = ('aster', 'aster_cli.coding.agent', 'aster.interactive', "
+        "'aster.mcp', 'mcp', 'pandas', 'numpy')\n"
+        "loaded = [m for m in deferred if m in sys.modules]\n"
+        "assert loaded == [], loaded\n"
+        "assert aster_acp.server.CodingACPAdapter is not None\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_mcp_config_and_acp_mcp_import_do_not_load_mcp_sdk():
+    code = (
+        "import sys\n"
+        "from aster.mcp.config import load_mcp_config\n"
+        "import aster_acp._mcp\n"
+        "assert load_mcp_config is not None\n"
+        "assert 'mcp' not in sys.modules\n"
+        "assert 'aster.mcp.client' not in sys.modules\n"
+        "assert 'aster.mcp.tool' not in sys.modules\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_interactive_import_defers_optional_data_science_libs():
+    code = (
+        "import importlib.util, sys, types, aster.interactive\n"
+        "from aster.agentdoc.visibility import filter_module_globals, filter_mro_module_globals\n"
+        "from aster_cli.coding.agent import CodingAgent\n"
+        "assert 'pandas' not in sys.modules\n"
+        "assert 'numpy' not in sys.modules\n"
+        "coding_globals = filter_mro_module_globals(CodingAgent)\n"
+        "assert 'pandas' not in sys.modules\n"
+        "assert 'numpy' not in sys.modules\n"
+        "assert '_has_module' not in coding_globals\n"
+        "filtered = filter_module_globals(aster.interactive)\n"
+        "assert '_importlib_util' not in filtered\n"
+        "assert '_has_module' not in filtered\n"
+        "assert '_sys' not in filtered\n"
+        "if importlib.util.find_spec('pandas') is not None:\n"
+        "    assert isinstance(filtered['pd'], types.ModuleType)\n"
+        "    assert filtered['pd'].__name__ == 'pandas'\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_interactive_handles_synthetic_stub_in_sys_modules():
+    code = (
+        "import sys, types\n"
+        "sys.modules['pandas'] = types.ModuleType('pandas')\n"
+        "import aster.interactive\n"
+        "assert aster.interactive.pd is sys.modules['pandas']\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_interactive_sandbox_bootstrap_and_blocked_modules_resolve_lazy_imports():
+    code = (
+        "import asyncio, importlib.util, sys, types\n"
+        "if importlib.util.find_spec('pandas') is None:\n"
+        "    raise SystemExit(0)\n"
+        "from aster.interactive import InteractiveAgent\n"
+        "from aster.runtime.restrictions import RestrictionsConfig\n"
+        "from aster.runtime.sandbox.config import SandboxConfig\n"
+        "from aster.runtime.sandbox.executor import SandboxedExecutor\n"
+        "from aster.unifiedllm import FakeLLMClient\n"
+        "agent = InteractiveAgent(llm=FakeLLMClient())\n"
+        "ex = SandboxedExecutor(agent, SandboxConfig(), cell_timeout=10)\n"
+        "bootstrap = ex._bootstrap()\n"
+        "lazy_type = getattr(types, 'LazyImportType', None)\n"
+        "if lazy_type is not None:\n"
+        "    assert not any(isinstance(v, lazy_type) for v in bootstrap['globals'].values())\n"
+        "if importlib.util.find_spec('cloudpickle') is not None:\n"
+        "    ex._pack_namespace(bootstrap)\n"
+        "res = asyncio.run(agent.runtime.execute_code(\n"
+        "    'print(pd.__name__)',\n"
+        "    restrictions=RestrictionsConfig(blocked_modules=frozenset({'pandas'})),\n"
+        "))\n"
+        "assert isinstance(res.error, NameError), res\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

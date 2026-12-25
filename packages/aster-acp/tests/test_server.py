@@ -263,15 +263,14 @@ def test_acp_command_passes_the_nvidia_key_for_nvidia_models():
             ["--model", "nvidia_nim/nvidia/nemotron-3-super-120b-a12b"],
             env={"NVIDIA_API_KEY": "nvapi-test"},
         )
-
-    assert result.exit_code == 0
-    llm_factory = serve.call_args.args[0]
-    llm_factory()
-    get_llm_client.assert_called_once_with(
-        "nvidia_nim/nvidia/nemotron-3-super-120b-a12b",
-        client_type=None,
-        api_key="nvapi-test",
-    )
+        assert result.exit_code == 0
+        llm_factory = serve.call_args.args[0]
+        llm_factory()
+        get_llm_client.assert_called_once_with(
+            "nvidia_nim/nvidia/nemotron-3-super-120b-a12b",
+            client_type=None,
+            api_key="nvapi-test",
+        )
 
 
 def test_acp_command_leaves_the_key_alone_for_other_providers():
@@ -287,10 +286,9 @@ def test_acp_command_leaves_the_key_alone_for_other_providers():
             ["--model", "openai/gpt-4o-mini"],
             env={"NVIDIA_API_KEY": "nvapi-test"},
         )
-
-    assert result.exit_code == 0
-    serve.call_args.args[0]()
-    get_llm_client.assert_called_once_with("openai/gpt-4o-mini", client_type=None)
+        assert result.exit_code == 0
+        serve.call_args.args[0]()
+        get_llm_client.assert_called_once_with("openai/gpt-4o-mini", client_type=None)
 
 
 class _MCPTools:

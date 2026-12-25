@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from time import perf_counter
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from acp import (
@@ -30,7 +30,6 @@ from acp import (
     text_block,
     update_agent_message,
 )
-from acp.helpers import update_available_commands
 from acp.interfaces import Agent, Client
 from acp.schema import (
     AgentCapabilities,
@@ -51,12 +50,13 @@ from acp.schema import (
 from acp.schema import (
     SessionInfo as ACPSessionInfo,
 )
-from aster_cli.coding.agent import CodingAgent
-from aster_cli.coding.project_memory import ProjectMemory
-from aster_cli.coding.reply_strategy import CodingReplyStrategy
-from aster_cli.coding.settings import load_coding_skills_dirs
-from aster_cli.coding.slash_commands import CodingSlashCommand, CodingSlashCommandRegistry
-from aster_cli.sessions import (
+lazy from acp.helpers import update_available_commands
+lazy from aster_cli.coding.agent import CodingAgent
+lazy from aster_cli.coding.project_memory import ProjectMemory
+lazy from aster_cli.coding.reply_strategy import CodingReplyStrategy
+lazy from aster_cli.coding.settings import load_coding_skills_dirs
+lazy from aster_cli.coding.slash_commands import CodingSlashCommand, CodingSlashCommandRegistry
+lazy from aster_cli.sessions import (
     InvalidSessionIdError,
     SessionCheckpointUnavailableError,
     SessionHandle,
@@ -65,60 +65,74 @@ from aster_cli.sessions import (
     SessionStore,
 )
 
-from aster import workspace_trust
-from aster.config import CodeActConfig
-from aster.errors import GenerationError
-from aster.paths import get_user_dir
-from aster.runtime.sandbox.config import SandboxConfig
-from aster.runtime.sandbox.errors import SandboxError
-from aster.skill_registry import SkillPackageConflictError
-from aster.slash_dispatch import CoercionError
-from aster.strategies.codeact import (
-    MAX_ITERATIONS_MESSAGE,
-    OUTPUT_TOKENS_EXHAUSTED_MESSAGE,
-)
-from aster.task_budget import TaskBudgetError
-from aster.unifiedllm import UnifiedLLM
-from aster_acp._attachments import ParsedPrompt, parse_prompt
-from aster_acp._foreground_turn import ForegroundTurns, InvalidTurnIdError
-from aster_acp._input_history import HISTORY_SESSION_LIMIT, recent_inputs
-from aster_acp._mcp import SessionMCP
-from aster_acp._prompt import PromptProgress
 from aster_acp._runtime import (
     SessionBusyError,
     SessionRuntime,
     SessionRuntimeClosedError,
     SessionRuntimePool,
 )
-from aster_acp._session_replay import record_activity, transcript_updates
-from aster_acp._skills import skills_snapshot
 from aster_acp._startup import mark, phase
 from aster_acp._stdio import diagnostic_stdout, protocol_streams
-from aster_acp.dispatcher import InteractiveSessionDispatcher
-from aster_acp.event_bridge import ACPEventBridge
-from aster_acp.runtime_controls import RuntimeControls
+lazy from aster import workspace_trust
+lazy from aster.config import CodeActConfig
+lazy from aster.errors import GenerationError
+lazy from aster.paths import get_user_dir
+lazy from aster.runtime.sandbox.config import SandboxConfig
+lazy from aster.runtime.sandbox.errors import SandboxError
+lazy from aster.skill_registry import SkillPackageConflictError
+lazy from aster.slash_dispatch import CoercionError
+lazy from aster.strategies.codeact import (
+    MAX_ITERATIONS_MESSAGE,
+    OUTPUT_TOKENS_EXHAUSTED_MESSAGE,
+)
+lazy from aster.task_budget import TaskBudgetError
+lazy from aster.unifiedllm import UnifiedLLM
+lazy from aster_acp._attachments import ParsedPrompt, parse_prompt
+lazy from aster_acp._foreground_turn import ForegroundTurns, InvalidTurnIdError
+lazy from aster_acp._input_history import HISTORY_SESSION_LIMIT, recent_inputs
+lazy from aster_acp._mcp import SessionMCP
+lazy from aster_acp._prompt import PromptProgress
+lazy from aster_acp._session_replay import record_activity, transcript_updates
+lazy from aster_acp._skills import skills_snapshot
+lazy from aster_acp.dispatcher import InteractiveSessionDispatcher
+lazy from aster_acp.event_bridge import ACPEventBridge
+lazy from aster_acp.runtime_controls import RuntimeControls
+
+if TYPE_CHECKING:
+    # Aliases used in @_ACPSession fields so dataclasses' module-global lookup
+    # does not resolve PEP 810 lazy imports at server import time.
+    from aster_cli.coding.agent import CodingAgent as _CodingAgent
+    from aster_cli.coding.slash_commands import (
+        CodingSlashCommandRegistry as _CodingSlashCommandRegistry,
+    )
+    from aster_cli.sessions import SessionHandle as _SessionHandle
+
+    from aster_acp._foreground_turn import ForegroundTurns as _ForegroundTurns
+    from aster_acp._mcp import SessionMCP as _SessionMCP
+    from aster_acp.dispatcher import InteractiveSessionDispatcher as _InteractiveSessionDispatcher
+    from aster_acp.event_bridge import ACPEventBridge as _ACPEventBridge
+    from aster_acp.runtime_controls import RuntimeControls as _RuntimeControls
 
 logger = logging.getLogger(__name__)
 
 _SESSION_PAGE_SIZE = 50
-_GENERATION_LIMIT_PREFIX = MAX_ITERATIONS_MESSAGE.partition("{")[0]
 
 
 @dataclass(slots=True)
 class _ACPSession:
     """Live resources owned by one ACP session runtime."""
 
-    handle: SessionHandle
-    agent: CodingAgent
-    dispatcher: InteractiveSessionDispatcher
-    bridge: ACPEventBridge
-    commands: CodingSlashCommandRegistry
+    handle: _SessionHandle
+    agent: _CodingAgent
+    dispatcher: _InteractiveSessionDispatcher
+    bridge: _ACPEventBridge
+    commands: _CodingSlashCommandRegistry
     store_lock: asyncio.Lock
-    foreground: ForegroundTurns = field(init=False)
-    mcp: SessionMCP | None = None
+    foreground: _ForegroundTurns = field(init=False)
+    mcp: _SessionMCP | None = None
     mcp_startup_task: asyncio.Task[None] | None = field(default=None, repr=False)
     bootstrap_ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
-    controls: RuntimeControls | None = None
+    controls: _RuntimeControls | None = None
     configuring: bool = False
     startup_warnings: tuple[str, ...] = ()
     trust_notice: str | None = None
@@ -182,7 +196,7 @@ class CodingACPAdapter:
         self._workspace_models: dict[Path, str] = {}
         self._save_model = save_model
         self._sandbox = sandbox
-        self._sandbox_config = sandbox_config or SandboxConfig()
+        self._sandbox_config: SandboxConfig | None = sandbox_config
         self._client: Client | None = None
         self._stream_messages = False
         self._structured_progress = False
@@ -839,7 +853,7 @@ class CodingACPAdapter:
             if message == OUTPUT_TOKENS_EXHAUSTED_MESSAGE:
                 progress.stop("max_tokens")
                 return PromptResponse(stop_reason="max_tokens")
-            if message.startswith(_GENERATION_LIMIT_PREFIX) and (
+            if message.startswith(MAX_ITERATIONS_MESSAGE.partition("{")[0]) and (
                 "max_iterations=" in message or "max_retries=" in message
             ):
                 progress.stop("max_turn_requests")
@@ -1039,11 +1053,12 @@ class CodingACPAdapter:
                 agent.refresh_host_context()
                 memory = ProjectMemory(agent, root, session_ref=handle.id)
             mcp = SessionMCP(agent, root, mcp_servers)
+            sandbox_config = self._sandbox_config or SandboxConfig()
             coding_strategy = CodingReplyStrategy(
                 config=CodeActConfig(
                     cell_timeout=1800.0,
                     execution_backend="sandbox" if self._sandbox else "inprocess",
-                    sandbox=self._sandbox_config.model_copy(update={"workspace": str(root)}),
+                    sandbox=sandbox_config.model_copy(update={"workspace": str(root)}),
                 )
             )
             dispatcher = InteractiveSessionDispatcher(agent, strategy=coding_strategy)
@@ -1069,7 +1084,7 @@ class CodingACPAdapter:
                 remember_model=lambda selected: self._remember_model(root, selected),
                 waiting=bridge.set_wait_reason,
                 sandbox_roots=[
-                    (rule.path, rule.access == "read_write") for rule in self._sandbox_config.allow
+                    (rule.path, rule.access == "read_write") for rule in sandbox_config.allow
                 ],
             )
             agent._execution_control = controls
