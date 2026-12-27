@@ -694,12 +694,8 @@ impl Controller {
         } else {
             None
         };
-        // Loading a scope can restore earlier interrupted input. Keep it
-        // alongside the new request before publishing the in-flight snapshot.
-        if let Some(recovered) = self.state.recovery.take() {
-            self.state.queued.push_back(recovered);
-            self.state.queue_paused = true;
-        }
+        // draft_snapshot prefers the new in-flight prompt. Keep the previous
+        // retry copy available until the new submission is durable.
         self.in_flight = Some(draft.clone());
         let Some(submission) = submission else {
             return true;

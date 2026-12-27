@@ -19,6 +19,7 @@ use super::{
 
 struct CachedAssistant {
     entry_index: usize,
+    expanded: bool,
     stream: crate::markdown::IncrementalTranscript,
     emitted_lines: usize,
     committed_rows: Vec<Arc<Row>>,
@@ -66,8 +67,11 @@ pub(crate) struct TranscriptCache {
     entries: Vec<Option<CachedEntry>>,
 }
 
-pub(super) fn markdown_theme(p: Palette) -> crate::markdown::Theme {
+fn markdown_theme(p: Palette, columns: usize, expanded: bool) -> crate::markdown::Theme {
     crate::markdown::Theme {
+        // The reply gutter and the right margin occupy three terminal cells.
+        columns: columns.saturating_sub(3).max(1),
+        expanded,
         text: p.text(),
         muted: p.muted(),
         accent: p.accent(),
@@ -101,6 +105,7 @@ pub(super) fn tool_status_suffix(tool: &Tool) -> &'static str {
     // words such as "failed" still need their independent status indicator.
     let title = tool.title.trim();
     match tool.status.as_str() {
+        "failed" if title.starts_with("Failed: ") => "",
         "failed" => {
             if matches!(
                 title,
@@ -468,7 +473,8 @@ pub(super) fn render_tool_rows(
                 toggle: Some(index),
             });
         }
-    } else if active {
+    } else if active && tool.title.starts_with("$ ") {
+        // ACP sends live output for shell commands, but source code for Python cells.
         if let Some(last) = tool
             .content
             .lines()
@@ -492,6 +498,7 @@ pub(super) fn transcript_rows_shared(
     state: &mut State,
     columns: usize,
     p: Palette,
+    duration_in_activity: bool,
 ) -> Vec<Arc<Row>> {
     // Show first submissions immediately without committing unsent drafts to history.
     let waiting: Vec<_> = if showing_waiting_messages(state) {
@@ -514,18 +521,29 @@ pub(super) fn transcript_rows_shared(
         toggle: None,
     });
     let mut rows: Vec<Arc<Row>> = Vec::new();
+    // Keep the duration in history once the ready row moves to another turn.
+    let entries = match state.entries.as_slice() {
+        [prior @ .., Entry::TurnComplete { elapsed }]
+            if duration_in_activity && Some(*elapsed) == state.last_elapsed =>
+        {
+            prior
+        }
+        all => all,
+    };
     // Keep subsequent initialization errors below the submitted messages and in view.
-    for (position, entry) in waiting.iter().chain(state.entries.iter()).enumerate() {
+    let mut previous_collapsed_tool = false;
+    for (position, entry) in waiting.iter().chain(entries).enumerate() {
         let pending = position < waiting.len();
         let index = position.saturating_sub(waiting.len());
-        let consecutive_tools = !pending
-            && index > 0
-            && matches!((&state.entries[index - 1], entry),
-                (Entry::Tool(previous), Entry::Tool(_)) if !previous.expanded);
-        if !rows.is_empty() && !consecutive_tools {
-            rows.push(Arc::clone(&blank_row));
+        if !matches!(entry, Entry::Superseded) {
+            let consecutive_tools = previous_collapsed_tool && matches!(entry, Entry::Tool(_));
+            if !rows.is_empty() && !consecutive_tools {
+                rows.push(Arc::clone(&blank_row));
+            }
+            previous_collapsed_tool = matches!(entry, Entry::Tool(tool) if !tool.expanded);
         }
         match entry {
+            Entry::Superseded => cache.entries[index] = None,
             Entry::User(text) => {
                 if pending {
                     rows.extend(render_user_rows(
@@ -572,14 +590,16 @@ pub(super) fn transcript_rows_shared(
                 }
             }
             Entry::Assistant(text) => {
+                let expanded = state.expanded_entries.contains(&index);
                 let slot = &mut cache.entries[index];
                 let needs_new = !matches!(
                     slot,
-                    Some(CachedEntry::Assistant(cached)) if cached.entry_index == index
+                    Some(CachedEntry::Assistant(cached)) if cached.entry_index == index && cached.expanded == expanded
                 );
                 if needs_new {
                     *slot = Some(CachedEntry::Assistant(CachedAssistant {
                         entry_index: index,
+                        expanded,
                         stream: crate::markdown::IncrementalTranscript::default(),
                         emitted_lines: 0,
                         committed_rows: Vec::new(),
@@ -588,7 +608,9 @@ pub(super) fn transcript_rows_shared(
                 }
                 if let Some(CachedEntry::Assistant(cached)) = slot {
                     if cached.stream.source() != text.as_str() {
-                        let update = cached.stream.update(text, markdown_theme(p));
+                        let update = cached
+                            .stream
+                            .update(text, markdown_theme(p, columns, expanded));
                         if update.reset {
                             cached.emitted_lines = 0;
                             cached.committed_rows.clear();
@@ -754,7 +776,7 @@ pub(super) fn transcript_rows_shared(
 
 #[cfg(test)]
 pub(super) fn transcript_rows(state: &mut State, columns: usize, p: Palette) -> Vec<Row> {
-    transcript_rows_shared(state, columns, p)
+    transcript_rows_shared(state, columns, p, false)
         .into_iter()
         .map(|row| (*row).clone())
         .collect()

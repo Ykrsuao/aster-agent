@@ -212,11 +212,45 @@ fn tool_heading_emphasizes_verb_and_expanded_output_stays_on_canvas() {
 }
 
 #[test]
+fn only_running_terminal_commands_preview_the_last_nonempty_line_when_collapsed() {
+    let p = Palette::new(false);
+    let mut tool = Tool {
+        id: "tool".into(),
+        title: "Inspect WebPublisher API.".into(),
+        status: "in_progress".into(),
+        content: "# Inspect WebPublisher API.\nprint(r.stdout[:1000])".into(),
+        diff: String::new(),
+        expanded: false,
+        started: None,
+        elapsed: None,
+    };
+    assert_eq!(render_tool_rows(&tool, 80, p, 0, false).len(), 1);
+    tool.expanded = true;
+    let rows = render_tool_rows(&tool, 80, p, 0, false);
+    assert_eq!(search_row(&rows, 0, "r.stdout"), Some(2));
+    assert_eq!(row_source(&rows[2]).text.as_ref(), "print(r.stdout[:1000])");
+
+    tool.expanded = false;
+    tool.title = "$ cargo test".into();
+    tool.content = "Compiling\nRunning tests\n  \n".into();
+    let rows = render_tool_rows(&tool, 80, p, 0, false);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].line.to_string(), "Running tests");
+    tool.status = "completed".into();
+    assert_eq!(render_tool_rows(&tool, 80, p, 0, false).len(), 1);
+}
+
+#[test]
 fn terminal_status_does_not_repeat_outcome_already_in_tool_title() {
     for monochrome in [false, true] {
         for expanded in [false, true] {
             for (title, status, expected) in [
                 ("Python failed", "failed", "Python failed"),
+                (
+                    "Failed: Inspect WebPublisher API.",
+                    "failed",
+                    "Failed: Inspect WebPublisher API.",
+                ),
                 ("Python interrupted", "failed", "Python interrupted"),
                 ("Cancelled", "failed", "Cancelled"),
                 ("Cancelled", "cancelled", "Cancelled"),
@@ -224,6 +258,7 @@ fn terminal_status_does_not_repeat_outcome_already_in_tool_title() {
                 ("Unfinished", "failed", "Unfinished"),
                 ("Running Python", "in_progress", "Running Python · running"),
                 ("$ echo failed", "failed", "$ echo failed · failed"),
+                ("$ echo Failed: x", "failed", "$ echo Failed: x · failed"),
                 ("Read failed.log", "failed", "Read failed.log · failed"),
                 (
                     "$ echo Cancelled",
@@ -271,13 +306,53 @@ fn terminal_status_does_not_repeat_outcome_already_in_tool_title() {
 }
 
 #[test]
+fn oversized_tables_reflow_links_and_chinese_text_across_streaming_and_resize() {
+    use crate::controller::Controller;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.phase = crate::state::Phase::Ready;
+    let p = Palette::new(false);
+    let url = "https://example.org/search?q=%E9%A9%AC%E6%96%AF%E5%85%8B";
+    let source =
+        format!("| # | 来源 | 内容 |\n|---|---|---|\n| 1 | [百科]({url}) | 马斯克及其公司 |");
+    state.entries.push(Entry::Assistant(source.clone()));
+    let rows = transcript_rows(&mut state, 48, p);
+    assert!(rows.iter().all(|r| r.line.width() <= 45));
+    let text: String = rows.iter().map(|r| r.line.to_string()).collect();
+    assert!(text.contains("百科") && text.contains("马斯克及其公司"));
+    assert!(text.contains("Show links · Ctrl+O") && !text.contains(url));
+    state.entries[0] = Entry::Assistant(format!("{source}\n\nAfter"));
+    let committed = transcript_rows(&mut state, 48, p);
+    for (before, after) in rows.iter().zip(&committed) {
+        assert_eq!(before.line, after.line);
+    }
+    let mut controller = Controller::new(state, None, false);
+    let toggle = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+    controller.key(toggle);
+    let opened = transcript_rows(&mut controller.state, 48, p);
+    let text: String = opened.iter().map(|r| r.line.to_string()).collect();
+    assert!(text.contains(url));
+    assert!(search_row(&opened, 0, "%E9%A9%AC%E6%96%AF%E5%85%8B").unwrap() > 0);
+    controller.key(toggle);
+    assert!(controller.state.expanded_entries.is_empty());
+    controller.input("/search %E9%A9%AC".into());
+    controller.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(controller.state.expanded_entries.contains(&0));
+    let wide = transcript_rows(&mut controller.state, 140, p);
+    assert!(wide[0].line.to_string().contains('│'));
+    assert!(wide[1].line.to_string().contains('┼'));
+    assert_eq!(wide[0].line.width(), wide[2].line.width());
+}
+
+#[test]
 fn streaming_assistant_reuses_cached_arc_rows_for_committed_lines() {
     let mut state = State::new("C:/workspace".into(), "model".into(), false);
     state.entries.push(Entry::Assistant(
         "First paragraph\n```rust\nfn a() {}\n".into(),
     ));
     let p = Palette::new(false);
-    let first = transcript_rows_shared(&mut state, 80, p);
+    let first = transcript_rows_shared(&mut state, 80, p, false);
     assert!(first.len() >= 2);
     let committed_first = Arc::clone(&first[0]);
     let committed_code = Arc::clone(&first[1]);
@@ -285,7 +360,7 @@ fn streaming_assistant_reuses_cached_arc_rows_for_committed_lines() {
     if let Entry::Assistant(text) = &mut state.entries[0] {
         text.push_str("fn b() {}\n```\nTail");
     }
-    let second = transcript_rows_shared(&mut state, 80, p);
+    let second = transcript_rows_shared(&mut state, 80, p, false);
     assert!(second.len() > first.len());
     assert!(Arc::ptr_eq(&committed_first, &second[0]));
     assert!(Arc::ptr_eq(&committed_code, &second[1]));

@@ -88,6 +88,7 @@ async def test_turn_rules_are_cached_without_repeating_in_tasks_or_losing_notifi
         "Waiting(message=",
         "evidence=[",
         "create todos",
+        "# Progress: <action and purpose>",
         "Never claim a check passed",
     )
     first_system = None

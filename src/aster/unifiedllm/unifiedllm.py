@@ -1,10 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+import asyncio
 import copy
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
+from functools import partial
+from importlib import import_module
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
@@ -57,6 +60,7 @@ from ._http_client import (
 from ._http_client import (
     _ClientHttp as _ClientHttp,
 )
+from ._http_client import _defer_http
 from ._http_client import (
     _llm_call_context as _llm_call_context,
 )
@@ -310,6 +314,18 @@ class UnifiedLLM(ABC):
         # Per-client HTTP transport (httpx clients + litellm wrappers). Set by
         # concrete subclasses; guarded here so base helpers stay safe.
         self._http: _ClientHttp | None = None
+        self._pending_http: Callable[[], _ClientHttp] | None = None
+
+    def _init_http(
+        self,
+        factory: Callable[[str, dict[str, Any], HttpConfig], _ClientHttp],
+        http_config: HttpConfig | None,
+    ) -> None:
+        self._http_config = http_config or HttpConfig()
+        if _defer_http.get():
+            self._pending_http = partial(factory, self.model, self.config, self._http_config)
+        else:
+            self._http = factory(self.model, self.config, self._http_config)
 
     @property
     def reasoning_levels(self) -> tuple[str, ...] | None:
@@ -666,11 +682,19 @@ class UnifiedLLM(ABC):
     async def refresh_model_info(self) -> None:
         """Read optional endpoint metadata once, independently of inference.
 
-        ACP calls this before creating a session or adopting a replacement model.
+        ACP calls this before the first prompt or adopting a replacement model.
         Only the current client's exact route can use the result. A failed refresh
         falls back to configured or LiteLLM metadata; cancellation still propagates.
         """
         from aster.unifiedllm.model_metadata import fetch_endpoint_model_info
+
+        if self._pending_http is not None:
+            # Only import in a worker. The owning event loop constructs the
+            # clients, so cancellation during import cannot orphan a transport.
+            await asyncio.to_thread(import_module, "aster.unifiedllm._litellm")
+            if self._pending_http is not None:
+                self._http = self._pending_http()
+                self._pending_http = None
 
         self._model_info_revision += 1
         revision = self._model_info_revision
@@ -746,7 +770,9 @@ class UnifiedLLM(ABC):
         window = resolve_context_window(
             self.model, self.config, client_type, self._registry_context
         )
-        if window is not None:
+        # During startup only local settings are available. Looking up the
+        # fallback here would wait on the background SDK import lock.
+        if window is not None or self._pending_http is not None:
             return window
 
         info = self.get_model_info()
@@ -1187,8 +1213,7 @@ class CompletionClient(UnifiedLLM):
         )
         self.retry_config = retry_config or RetryConfig()
         self.cache_breakpoint = cache_breakpoint
-        self._http_config = http_config or HttpConfig()
-        self._http = _ClientHttp.for_completion(self.model, self.config, self._http_config)
+        self._init_http(_ClientHttp.for_completion, http_config)
 
     def _convert_tool_to_schema(self, tool: Tool) -> dict[str, Any]:
         """Convert Tool object to Completion API schema format"""

@@ -118,7 +118,14 @@ pub fn wrap(line: Line<'static>, columns: usize) -> Vec<Fragment> {
                     break;
                 }
                 used += width;
-                if glyph.chars().all(char::is_whitespace) {
+                // Chinese text often has no spaces after a Latin name. Allow a
+                // wrap between wide glyphs without stranding punctuation.
+                let wide_break = width == 2
+                    && !"（「『《【“‘".contains(*glyph)
+                    && !glyphs
+                        .get(end + 1)
+                        .is_some_and(|(_, next, _)| "，。、：；？！）」』》】”’".contains(*next));
+                if wide_break || glyph.chars().all(char::is_whitespace) {
                     break_at = Some(end + 1);
                 }
                 end += 1;

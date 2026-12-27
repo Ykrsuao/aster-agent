@@ -35,6 +35,7 @@ import annotationlib
 import asyncio
 import inspect
 import logging
+import sys
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -71,6 +72,10 @@ async def _flush_litellm_journal() -> None:
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     await asyncio.sleep(0)
+    # An unregistered journal has nothing to drain. Importing one here can
+    # block a session close on the provider SDK's import lock.
+    if "aster.tracing._litellm_journal" not in sys.modules:
+        return
     from aster.runtime.async_safety import _in_agent_context
     from aster.tracing._litellm_journal import flush_pending
 

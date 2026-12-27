@@ -36,12 +36,21 @@ impl Tool {
 pub enum Entry {
     User(String),
     Assistant(String),
+    Superseded, // Retain other entry indices when a preview moves past a tool.
     Tool(Tool),
     TurnComplete { elapsed: f64 },
     Notice { text: String, error: bool },
 }
 
 impl Entry {
+    pub(crate) fn has_details(&self) -> bool {
+        match self {
+            Self::User(_) | Self::Tool(_) => true,
+            Self::Assistant(text) => crate::markdown::has_table(text),
+            _ => false,
+        }
+    }
+
     pub(crate) fn user(draft: &crate::drafts::MessageDraft) -> Self {
         let text = clean(&draft.text);
         if draft.attachments.is_empty() {
@@ -391,6 +400,8 @@ pub struct State {
     pub active_turn_id: Option<String>,
     pub steering_messages: Vec<SteeringMessage>,
     pub entries: Vec<Entry>,
+    /// Index of the assistant reply currently streaming in the foreground turn.
+    pub(crate) streaming_entry: Option<usize>,
     /// Full transcript details explicitly opened by the user or a search jump.
     pub expanded_entries: HashSet<usize>,
     pub sessions: Vec<Session>,
@@ -469,6 +480,10 @@ pub struct State {
     pub conversation_changes: bool,
     pub rollback: RollbackView,
     pub monochrome: bool,
+    pub(crate) reduce_motion: bool,
+    pub(crate) motion_started: Option<Instant>,
+    /// Time of the last successful live turn, independent of the busy animation.
+    pub(crate) turn_completed_at: Option<Instant>,
 }
 
 impl State {
@@ -498,6 +513,7 @@ impl State {
             active_turn_id: None,
             steering_messages: Vec::new(),
             entries: Vec::new(),
+            streaming_entry: None,
             expanded_entries: HashSet::new(),
             sessions: Vec::new(),
             saved_drafts: Vec::new(),
@@ -567,6 +583,9 @@ impl State {
             conversation_changes: false,
             rollback: RollbackView::default(),
             monochrome: std::env::var_os("NO_COLOR").is_some(),
+            reduce_motion: std::env::var("ASTER_REDUCE_MOTION").as_deref() == Ok("1"),
+            motion_started: None,
+            turn_completed_at: None,
         }
     }
 
@@ -579,6 +598,37 @@ impl State {
 
     pub fn preparing(&self) -> bool {
         matches!(self.phase, Phase::Connecting | Phase::Preparing)
+    }
+
+    pub(crate) fn activity_label<'a>(&self, status: &'a str) -> &'a str {
+        let (en, zh) = match status {
+            "Waiting for model"
+                if matches!(self.entries.last(), Some(Entry::Tool(tool))
+                    if matches!(tool.status.as_str(), "completed" | "failed")) =>
+            {
+                ("Reviewing results", "正在分析结果")
+            }
+            "Waiting for model" => ("Thinking", "正在思考"),
+            "Preparing response" | "Working…" | "Working on your request" => {
+                ("Working", "正在处理请求")
+            }
+            "Preparing execution environment" => ("Preparing environment", "正在准备环境"),
+            "Preparing model request" => ("Preparing request", "正在准备请求"),
+            "Preparing tool" => ("Preparing tool", "正在准备工具"),
+            "Preparing reply" => ("Preparing reply", "正在组织回复"),
+            "Retrying request" => ("Retrying request", "正在重试请求"),
+            "Processing response" => ("Processing response", "正在处理响应"),
+            "Response ready" => ("Response ready", "回复已就绪"),
+            "Executing Python" => ("Running Python", "正在运行 Python"),
+            "Running command" => ("Running command", "正在执行命令"),
+            "Streaming reply" => ("Streaming reply", "正在生成回复"),
+            _ => return status,
+        };
+        if self.hud.config.language == "zh" {
+            zh
+        } else {
+            en
+        }
     }
 
     pub fn can_cancel(&self) -> bool {

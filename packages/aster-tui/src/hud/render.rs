@@ -739,19 +739,24 @@ fn element(
                 .filter(|tool| matches!(tool.status.as_str(), "failed" | "cancelled"))
                 .count();
             let mut details = Vec::new();
-            for tool in active.iter().take(hud.config.activity_limit) {
-                theme.separate(&mut details);
-                details.push(Span::styled("◐ ", theme.style("model")));
-                details.push(theme.value(if hud.config.layout == Layout::Band {
-                    clean(&tool.title)
-                } else {
-                    fit(&tool.title, 32)
-                }));
-                if let Some(seconds) = tool.elapsed_seconds() {
-                    details.push(Span::styled(
-                        format!(" ({})", elapsed(seconds)),
-                        theme.style("muted"),
-                    ));
+            if hud.config.layout == Layout::Band {
+                // The transcript already shows each command and timer. Keep the
+                // summary height independent of the length of those commands.
+                if !active.is_empty() {
+                    details.push(Span::styled("◐ ", theme.style("model")));
+                    details.push(theme.value(active.len().to_string()));
+                }
+            } else {
+                for tool in active.iter().take(hud.config.activity_limit) {
+                    theme.separate(&mut details);
+                    details.push(Span::styled("◐ ", theme.style("model")));
+                    details.push(theme.value(fit(&tool.title, 32)));
+                    if let Some(seconds) = tool.elapsed_seconds() {
+                        details.push(Span::styled(
+                            format!(" ({})", elapsed(seconds)),
+                            theme.style("muted"),
+                        ));
+                    }
                 }
             }
             theme.separate(&mut details);
@@ -774,12 +779,15 @@ fn element(
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let waiting = state.tasks["waitReason"]
-                .as_str()
-                .filter(|reason| !reason.trim().is_empty());
             let current = state.tasks["currentTask"]
                 .as_str()
                 .filter(|task| !task.trim().is_empty());
+            let waiting = state.tasks["waitReason"]
+                .as_str()
+                .filter(|reason| !reason.trim().is_empty())
+                .filter(|_| {
+                    state.active_turn_id.is_none() || (steps.is_empty() && current.is_none())
+                });
             if steps.is_empty() && waiting.is_none() && current.is_none() && !reserve_expanded_rows
             {
                 return None;
@@ -802,7 +810,10 @@ fn element(
             }
             if let Some(reason) = waiting {
                 theme.separate(&mut details);
-                details.push(Span::styled(clean(reason), theme.style("warning")));
+                details.push(Span::styled(
+                    clean(state.activity_label(reason)),
+                    theme.style("warning"),
+                ));
             }
             if let Some(current) = current {
                 theme.separate(&mut details);
@@ -1066,7 +1077,11 @@ fn element(
             }
             theme.field(
                 &mut details,
-                "last reply",
+                if state.active_turn_id.is_some() {
+                    theme.label("last model call", "上次模型调用")
+                } else {
+                    theme.label("last reply", "上次回复")
+                },
                 metrics
                     .latest
                     .responded_at
@@ -1125,9 +1140,10 @@ fn band_rows(
     budget: usize,
     theme: &Theme<'_>,
     now: f64,
-) -> Vec<Row> {
+    status_in_activity: bool,
+) -> (Vec<Row>, Option<u16>) {
     if budget == 0 {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let cfg = &state.hud.config;
     let enabled = |name: &str| cfg.elements.iter().any(|element| element == name);
@@ -1251,7 +1267,8 @@ fn band_rows(
         ));
     }
     for name in ["tools", "tasks", "agents", "custom"] {
-        if enabled(name) {
+        // Drop redundant status before wrapping and budgeting the remaining rows.
+        if enabled(name) && !(name == "tasks" && status_in_activity) {
             if let Some(row) = element(state, name, columns, theme, now, false) {
                 rows.extend(wrap_row(row, columns));
             }
@@ -1270,6 +1287,32 @@ fn band_rows(
                 .filter_map(|name| element(state, name, columns, theme, now, false))
                 .flat_map(|row| wrap_row(row, columns)),
         );
+    }
+    // The first tool call should not push the composer up when there is
+    // already room alongside the token counts. Keep wrapped fields separate.
+    let mut tools_column = None;
+    if let (Some(tools), Some(tokens)) = (
+        rows.iter().position(|row| row.element == "tools"),
+        rows.iter().position(|row| row.element == "tokens"),
+    ) {
+        let column = rows[tokens].line.width() + 3;
+        if column + rows[tools].line.width() <= columns
+            && rows
+                .iter()
+                .filter(|r| r.element == "tools" || r.element == "tokens")
+                .count()
+                == 2
+        {
+            let first = tools.min(tokens);
+            let last = tools.max(tokens);
+            rows.swap(first, tokens);
+            let summary = rows.remove(last);
+            let row = &mut rows[first];
+            tools_column = Some(column as u16);
+            row.line
+                .push_span(Span::styled(" │ ", theme.style("muted")));
+            row.line.spans.extend(summary.line.spans);
+        }
     }
     if rows.len() > budget {
         if budget == 1 {
@@ -1293,13 +1336,23 @@ fn band_rows(
             });
         }
     }
-    rows
+    (rows, tools_column)
 }
 
 pub fn rows(state: &State, columns: usize, max_rows: usize) -> Vec<Row> {
+    rows_for_screen(state, columns, max_rows, false).0
+}
+
+/// When tools fit on the token row, return the column where its click target splits.
+pub(crate) fn rows_for_screen(
+    state: &State,
+    columns: usize,
+    max_rows: usize,
+    status_in_activity: bool,
+) -> (Vec<Row>, Option<u16>) {
     let cfg = &state.hud.config;
     if cfg.layout == Layout::Hidden || max_rows == 0 {
-        return vec![];
+        return (vec![], None);
     }
     let columns = columns.min(cfg.max_width);
     let budget = max_rows.min(cfg.max_rows);
@@ -1325,33 +1378,37 @@ pub fn rows(state: &State, columns: usize, max_rows: usize) -> Vec<Row> {
         if let Some(effort) = reasoning_level(state) {
             label.push_str(&format!(" {}", clean(effort)));
         }
-        return vec![problem.unwrap_or(Row {
-            element: "project",
-            command: "/model",
-            line: clip(
-                Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(label, theme.style("model")),
-                    Span::styled(" · ", theme.style("muted")),
-                    Span::styled(clean(&state.workspace), theme.style("project")),
-                ]),
-                columns,
-            ),
-        })];
+        return (
+            vec![problem.unwrap_or(Row {
+                element: "project",
+                command: "/model",
+                line: clip(
+                    Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(label, theme.style("model")),
+                        Span::styled(" · ", theme.style("muted")),
+                        Span::styled(clean(&state.workspace), theme.style("project")),
+                    ]),
+                    columns,
+                ),
+            })],
+            None,
+        );
     }
     let now = Local::now().timestamp() as f64;
     if cfg.layout == Layout::Band {
-        let mut rows = band_rows(
+        let (mut rows, tools_column) = band_rows(
             state,
             columns,
             budget.saturating_sub(usize::from(problem.is_some())),
             &theme,
             now,
+            status_in_activity,
         );
         if let Some(problem) = problem {
             rows.push(problem);
         }
-        return rows;
+        return (rows, tools_column);
     }
     let mut rows: Vec<_> = cfg
         .elements
@@ -1425,9 +1482,15 @@ pub fn rows(state: &State, columns: usize, max_rows: usize) -> Vec<Row> {
         rows.push(problem);
     }
     for row in &mut rows {
+        if status_in_activity && row.element == "tasks" {
+            row.line = Line::styled(
+                theme.label("Status shown above", "状态见上方"),
+                theme.style("muted"),
+            );
+        }
         row.line = clip(std::mem::take(&mut row.line), columns);
     }
-    rows
+    (rows, None)
 }
 
 #[cfg(test)]

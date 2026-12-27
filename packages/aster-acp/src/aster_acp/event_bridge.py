@@ -19,6 +19,7 @@ from acp import (
     tool_content,
     tool_diff_content,
     update_agent_message,
+    update_agent_thought_text,
     update_tool_call,
 )
 from acp.interfaces import Client
@@ -44,7 +45,7 @@ from aster_acp._context import ContextObserver, RequestComposition, capture_outp
 from aster_acp._gateway_usage import GatewayUsage, Observation, connection
 from aster_acp._hud import HudMetrics
 from aster_acp._prompt import PromptProgress, current_prompt
-from aster_acp._streaming_reply import ReplyStream
+from aster_acp._streaming_reply import ReplyStream, python_title
 from aster_acp._tasks import TaskTracker
 from aster_acp._terminal_result import terminal_output_text, terminal_result_update
 
@@ -57,6 +58,7 @@ _STOP = sentinel("_STOP")
 # Bound on a rendered Out[n] value; large results belong in the agent's
 # context, not repeated in full inside a client tool card.
 _MAX_VALUE_CHARS = 10_000
+_MAX_SUMMARY_CHARS = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,16 +95,6 @@ def _python_content(code: str, output: str | None = None) -> list[ContentToolCal
     if output is not None:
         content.append(block(_fenced_code(output, "text")))
     return content
-
-
-def _python_title(code: str) -> str | None:
-    """Use an explicit purpose comment, never guess that arbitrary code is safe."""
-    first = next((line.strip() for line in code.splitlines() if line.strip()), "")
-    if first.startswith("#"):
-        title = first.lstrip("#").strip()
-        if 3 <= len(title) <= 120 and not title.startswith("!"):
-            return title
-    return None
 
 
 class ACPEventBridge:
@@ -406,13 +398,43 @@ class ACPEventBridge:
 
         stream = ReplyStream(publish)
         self._reply_stream = stream
+        summary_chars = 0
+        preview = False
+
+        def show_summary(state: str, text: str = "") -> None:
+            update = update_agent_thought_text(text)
+            update.field_meta = {"aster": {"summaryState": state}}
+            self.publish_best_effort(update)
 
         def observe(kind: str, value: Any) -> None:
+            nonlocal summary_chars, preview
             # If this middleware wraps the summarizer, its task inherits the
             # observer. Ignore both summary deltas and provider resets so the
             # pending foreground reply retains its identity until validation.
-            if not summary_fork_active():
-                stream.observe(kind, value)
+            if summary_fork_active() or self._current_progress() is not progress:
+                return
+            previous = stream.activity
+            summary = stream.observe(kind, value)
+            if not self._structured_progress:
+                return
+            if stream.activity != previous:
+                self.set_wait_reason(stream.activity)
+            if kind == "reset" and (summary_chars or preview):
+                show_summary("interrupted")
+                summary_chars = 0
+                preview = False
+            elif summary and summary_chars < _MAX_SUMMARY_CHARS:
+                if preview:
+                    show_summary("interrupted")
+                    preview = False
+                remaining = _MAX_SUMMARY_CHARS - summary_chars
+                if len(summary) > remaining:
+                    summary = summary[: remaining - 1] + "…"
+                show_summary("delta" if summary_chars else "start", summary)
+                summary_chars += len(summary)
+            elif stream.tool_title and not (summary_chars or preview):
+                show_summary("start", stream.tool_title)
+                preview = True
 
         try:
             with observe_stream(observe):
@@ -422,6 +444,10 @@ class ACPEventBridge:
         except BaseException:
             stream.interrupt()
             raise
+        finally:
+            # The validated tool card takes over its purpose from the preview.
+            if preview:
+                show_summary("interrupted")
 
     async def _observe_gateway_usage(self, ctx: Any, nxt: Any) -> Any:
         source = connection(getattr(ctx, "client", None), getattr(ctx, "params", None))
@@ -475,7 +501,7 @@ class ACPEventBridge:
         self._tool_started[event.tool_call_id] = perf_counter()
         self._tool_elapsed.pop(event.tool_call_id, None)
         self._python_source[event.tool_call_id] = code
-        title = _python_title(code)
+        title = python_title(code)
         skipped = event.metadata.get("not_executed") is True
         if not skipped:
             self.set_wait_reason(title or "Executing Python")
@@ -513,7 +539,7 @@ class ACPEventBridge:
             return
         self._open_tools.discard(event.tool_call_id)
         code = self._python_source.pop(event.tool_call_id, "")
-        title = _python_title(code)
+        title = python_title(code)
         parts = [
             part.rstrip() for part in (event.stdout, event.stderr, event.error) if part.strip()
         ]

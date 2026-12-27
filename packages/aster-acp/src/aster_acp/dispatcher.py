@@ -24,9 +24,16 @@ _current_handle: ContextVar[object | None] = ContextVar("aster_acp_handle", defa
 
 
 class InteractiveSessionDispatcher:
-    def __init__(self, agent: CodingAgent, *, strategy: GenerationStrategy | None = None) -> None:
+    def __init__(
+        self,
+        agent: CodingAgent,
+        *,
+        strategy: GenerationStrategy | None = None,
+        trace_session_id: str | None = None,
+    ) -> None:
         self.agent = agent
         self._strategy = strategy
+        self._trace_session_id = trace_session_id
         self._active_task: asyncio.Task[Any] | None = None
         self._cancel_requested = False
         self._cancel_complete = asyncio.Event()
@@ -143,6 +150,19 @@ class InteractiveSessionDispatcher:
                 self._active_task = None
 
     async def _dispatch(self) -> TurnResult:
+        # Background initialization cannot populate this task's context vars.
+        # Dispatch has its own task, so the caller keeps its original hooks.
+        if self._trace_session_id is not None:
+            with suppress(ImportError):
+                from aster.tracing import (
+                    get_session,
+                    register_hooks_in_current_context,
+                    set_session,
+                )
+
+                register_hooks_in_current_context()
+                if get_session() is None:
+                    set_session(self._trace_session_id)
         while True:
             wins = await self._wait_for_input()
             notification: dict[str, list[Any]] = {}

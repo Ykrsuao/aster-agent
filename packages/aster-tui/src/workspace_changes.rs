@@ -19,6 +19,7 @@ const MAX_FILES: usize = 500;
 const MAX_STATUS_BYTES: usize = 1024 * 1024;
 const MAX_PATCH_BYTES: usize = 256 * 1024;
 const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+const GIT_BINARY_PROBE_BYTES: usize = 8000;
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -95,12 +96,13 @@ pub async fn summary(workspace: &Path, details: bool) -> Result<Option<GitSummar
         }
         bail!("Git status unavailable or exceeded the HUD limit");
     }
-    let mut result = parse_summary(&output.stdout);
+    let (mut result, untracked) = parse_summary(&output.stdout);
     if details {
         let output = run(
             git(workspace).args([
                 "diff",
                 "HEAD",
+                "--no-relative",
                 "--numstat",
                 "-z",
                 "--no-ext-diff",
@@ -135,6 +137,7 @@ pub async fn summary(workspace: &Path, details: bool) -> Result<Option<GitSummar
     let paths = run(
         git(workspace).args([
             "rev-parse",
+            "--show-cdup",
             "--path-format=absolute",
             "--git-dir",
             "--git-common-dir",
@@ -143,16 +146,31 @@ pub async fn summary(workspace: &Path, details: bool) -> Result<Option<GitSummar
         Duration::from_secs(2),
     )
     .await?;
+    let mut root = None;
     if paths.success() {
         let text = String::from_utf8_lossy(&paths.stdout);
         let mut lines = text.lines();
+        // Porcelain -z paths are relative to the repository, even from a subdirectory.
+        root = lines.next().map(|up| workspace.join(up));
         result.worktree = lines.next() != lines.next();
+    }
+    if result.line_counts_available && result.untracked > 0 {
+        // Never present a partial total if the scan was bounded or a file disappeared.
+        result.line_counts_available = false;
+        if let Some(root) = root.filter(|_| untracked.len() == result.untracked) {
+            let scan = tokio::task::spawn_blocking(move || untracked_additions(&root, &untracked));
+            if let Ok(Ok(Ok(lines))) = timeout(Duration::from_secs(2), scan).await {
+                result.lines_added = result.lines_added.saturating_add(lines);
+                result.line_counts_available = true;
+            }
+        }
     }
     Ok(Some(result))
 }
 
-fn parse_summary(bytes: &[u8]) -> GitSummary {
+fn parse_summary(bytes: &[u8]) -> (GitSummary, Vec<PathBuf>) {
     let mut summary = GitSummary::default();
+    let mut untracked = Vec::new();
     let mut oid = String::new();
     let mut records = bytes.split(|byte| *byte == 0);
     while let Some(record) = records.next() {
@@ -173,9 +191,14 @@ fn parse_summary(bytes: &[u8]) -> GitSummary {
                 .and_then(|value| value.strip_prefix('-'))
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0);
-        } else if text.starts_with("? ") {
+        } else if let Some(path) = record.strip_prefix(b"? ") {
             summary.untracked += 1;
             summary.dirty = true;
+            if summary.untracked <= MAX_FILES {
+                if let Ok(path) = path_from_bytes(path) {
+                    untracked.push(path);
+                }
+            }
         } else if matches!(record.first(), Some(b'1' | b'2' | b'u')) && record.len() >= 4 {
             summary.dirty = true;
             if record[0] == b'u' {
@@ -197,7 +220,7 @@ fn parse_summary(bytes: &[u8]) -> GitSummary {
     if summary.branch == "(detached)" {
         summary.branch = format!("detached:{}", oid.chars().take(7).collect::<String>());
     }
-    summary
+    (summary, untracked)
 }
 
 struct StatusEntry {
@@ -544,7 +567,11 @@ async fn read_patch(root: &Path, entry: &StatusEntry) -> Result<(String, bool)> 
     Ok((text, output.truncated))
 }
 
-fn untracked_patch(root: &Path, path: &Path) -> Result<(String, bool)> {
+fn read_untracked(
+    root: &Path,
+    path: &Path,
+    limit: usize,
+) -> Result<Option<(Vec<u8>, &'static str)>> {
     let absolute = root.join(path);
     // Inspect link contents, never their target. Also reject a parent directory
     // that was replaced by a link outside the repository between status and read.
@@ -584,8 +611,16 @@ fn untracked_patch(root: &Path, path: &Path) -> Result<(String, bool)> {
         if !opened.is_file() || opened.file_type().is_symlink() {
             bail!("Untracked file changed during the scan");
         }
-        file.take(MAX_PATCH_BYTES as u64 + 1)
+        // Git's default binary test only needs the first 8000 bytes. Don't read
+        // a large binary into memory just to exclude it from the line count.
+        let mut source = file.take(limit as u64 + 1);
+        source
+            .by_ref()
+            .take(GIT_BINARY_PROBE_BYTES as u64)
             .read_to_end(&mut bytes)?;
+        if bytes.len() == GIT_BINARY_PROBE_BYTES && !bytes.contains(&0) {
+            source.read_to_end(&mut bytes)?;
+        }
         #[cfg(unix)]
         let mode = {
             use std::os::unix::fs::PermissionsExt;
@@ -599,6 +634,30 @@ fn untracked_patch(root: &Path, path: &Path) -> Result<(String, bool)> {
         let mode = "100644";
         (bytes, mode)
     } else {
+        return Ok(None);
+    };
+    Ok(Some((bytes, mode)))
+}
+
+fn untracked_additions(root: &Path, paths: &[PathBuf]) -> Result<u64> {
+    let mut remaining = MAX_TOTAL_BYTES;
+    let mut lines = 0;
+    for path in paths {
+        let Some((bytes, _)) = read_untracked(root, path, remaining)? else {
+            continue;
+        };
+        remaining = remaining
+            .checked_sub(bytes.len())
+            .context("HUD scan limit")?;
+        if !bytes[..bytes.len().min(GIT_BINARY_PROBE_BYTES)].contains(&0) {
+            lines += bytes.split_inclusive(|byte| *byte == b'\n').count() as u64;
+        }
+    }
+    Ok(lines)
+}
+
+fn untracked_patch(root: &Path, path: &Path) -> Result<(String, bool)> {
+    let Some((bytes, mode)) = read_untracked(root, path, MAX_PATCH_BYTES)? else {
         return Ok((
             "Untracked directory or special file. Its contents are not expanded in this preview."
                 .into(),
@@ -710,7 +769,8 @@ mod tests {
         assert!(dirty.dirty);
         assert_eq!(dirty.modified, 1);
         assert_eq!(dirty.untracked, 2);
-        assert_eq!((dirty.lines_added, dirty.lines_deleted), (1, 1));
+        assert!(dirty.line_counts_available);
+        assert_eq!((dirty.lines_added, dirty.lines_deleted), (3, 1));
         let linked = tempfile::tempdir().unwrap();
         let checkout = linked.path().join("checkout");
         git_ok(
@@ -734,12 +794,60 @@ mod tests {
     #[test]
     fn hud_porcelain_parser_keeps_rename_origins_out_of_file_counts() {
         let status = b"# branch.oid abcdef0123456789\0# branch.head topic\0# branch.ab +2 -3\x002 R. N... 100644 100644 100644 abc def R100 new name\0? old name\0? real untracked\0u UU N... 100644 100644 100644 100644 a b c conflict.txt\0";
-        let result = parse_summary(status);
+        let (result, untracked) = parse_summary(status);
+        assert_eq!(untracked, [PathBuf::from("real untracked")]);
         assert_eq!(result.branch, "topic");
         assert_eq!((result.ahead, result.behind), (2, 3));
         assert_eq!(result.untracked, 1);
         assert_eq!(result.conflicts, 1);
         assert_eq!(result.modified, 2);
+    }
+
+    #[tokio::test]
+    async fn hud_counts_untracked_text_once_before_and_after_staging() {
+        let repository = fixture();
+        let root = repository.path();
+        write(root, ".gitignore", "ignored.txt\n");
+        git_ok(root, &["add", ".gitignore"]);
+        git_ok(root, &["commit", "--quiet", "-m", "fixture"]);
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        write(root, "new file.txt", "one\r\ntwo\r\nlast");
+        write(root, "nested/empty.txt", "");
+        write(root, "binary.bin", b"a\0b\n");
+        write(root, "ignored.txt", "ignored\n");
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        let before = summary(&nested, true).await.unwrap().unwrap();
+        assert_eq!(before.untracked, 3);
+        assert!(before.line_counts_available);
+        assert_eq!((before.lines_added, before.lines_deleted), (3, 0));
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+
+        git_ok(root, &["add", "new file.txt"]);
+        let after = summary(&nested, true).await.unwrap().unwrap();
+        assert_eq!((after.added, after.untracked), (1, 2));
+        assert!(after.line_counts_available);
+        assert_eq!((after.lines_added, after.lines_deleted), (3, 0));
+    }
+
+    #[tokio::test]
+    async fn hud_skips_large_binaries_and_hides_incomplete_totals() {
+        let repository = fixture();
+        let root = repository.path();
+        git_ok(
+            root,
+            &["commit", "--quiet", "--allow-empty", "-m", "fixture"],
+        );
+        write(root, "a.txt", "one\n");
+        write(root, "large", vec![0; MAX_TOTAL_BYTES + 1]);
+        let binary = summary(root, true).await.unwrap().unwrap();
+        assert!(binary.line_counts_available);
+        assert_eq!((binary.untracked, binary.lines_added), (2, 1));
+
+        write(root, "large", vec![b'x'; MAX_TOTAL_BYTES + 1]);
+        let limited = summary(root, true).await.unwrap().unwrap();
+        assert_eq!(limited.untracked, 2);
+        assert!(!limited.line_counts_available);
     }
 
     #[tokio::test]

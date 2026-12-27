@@ -74,8 +74,10 @@ from aster_acp._runtime import (
 from aster_acp._startup import mark, phase
 from aster_acp._stdio import diagnostic_stdout, protocol_streams
 lazy from aster import workspace_trust
+lazy from aster.agent import _defer_auto_tracing, _try_auto_enable_tracing
 lazy from aster.config import CodeActConfig
 lazy from aster.errors import GenerationError
+lazy from aster.interactive import apply_model_limits
 lazy from aster.paths import get_user_dir
 lazy from aster.runtime.sandbox.config import SandboxConfig
 lazy from aster.runtime.sandbox.errors import SandboxError
@@ -87,6 +89,7 @@ lazy from aster.strategies.codeact import (
 )
 lazy from aster.task_budget import TaskBudgetError
 lazy from aster.unifiedllm import UnifiedLLM
+lazy from aster.unifiedllm._http_client import _defer_http
 lazy from aster_acp._attachments import ParsedPrompt, parse_prompt
 lazy from aster_acp._foreground_turn import ForegroundTurns, InvalidTurnIdError
 lazy from aster_acp._input_history import HISTORY_SESSION_LIMIT, recent_inputs
@@ -131,6 +134,8 @@ class _ACPSession:
     foreground: _ForegroundTurns = field(init=False)
     mcp: _SessionMCP | None = None
     mcp_startup_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    model_startup_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    model_startup_error: str | None = None
     bootstrap_ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     controls: _RuntimeControls | None = None
     configuring: bool = False
@@ -144,9 +149,10 @@ class _ACPSession:
         self.foreground = ForegroundTurns(self.agent, self.handle, self.dispatcher, self.bridge)
 
     async def prepare_close(self) -> None:
-        if self.mcp_startup_task is not None and not self.mcp_startup_task.done():
-            self.mcp_startup_task.cancel()
-            await asyncio.gather(self.mcp_startup_task, return_exceptions=True)
+        for startup in (self.model_startup_task, self.mcp_startup_task):
+            if startup is not None and not startup.done():
+                startup.cancel()
+                await asyncio.gather(startup, return_exceptions=True)
         if self.mcp is not None:
             await self.mcp.close()
         await self.foreground.cancel()
@@ -188,6 +194,7 @@ class CodingACPAdapter:
     ) -> None:
         self._prepare_model = prepare_model
         self._model_preparation: asyncio.Task[None] | None = None
+        self._tracing_startup: asyncio.Task[None] | None = None
         self._warm_provider_cache: Callable[[], None] | None = None
         self._llm_factory = llm_factory
         self._model_factory = model_factory
@@ -277,7 +284,7 @@ class CodingACPAdapter:
         provisional = isinstance(options, dict) and options.get("prepare") is True
         root = self._validate_workspace(cwd, additional_directories)
         with phase("session_model"):
-            llm, model = await self._new_llm(root)
+            llm, model, defer_model = await self._new_llm(root, prepare=provisional)
         try:
             with phase("session_storage"):
                 store = self._store(root)
@@ -296,7 +303,7 @@ class CodingACPAdapter:
         try:
             with phase("session_runtime"):
                 runtime = await self._create_runtime(
-                    handle, root, mcp_servers, llm=llm, model=model
+                    handle, root, mcp_servers, llm=llm, model=model, defer_model=defer_model
                 )
             self._remember_prepared_model(root, model)
         except BaseException:
@@ -323,7 +330,8 @@ class CodingACPAdapter:
         additional_directories: list[str] | None = None,
         **kwargs: Any,
     ) -> LoadSessionResponse:
-        del kwargs
+        options = kwargs.get("aster")
+        prepare = isinstance(options, dict) and options.get("prepare") is True
         root = self._validate_workspace(cwd, additional_directories)
         try:
             with phase("session_storage"):
@@ -333,10 +341,16 @@ class CodingACPAdapter:
         runtime: SessionRuntime[_ACPSession] | None = None
         try:
             with phase("session_model"):
-                llm, model = await self._new_llm(root)
+                llm, model, defer_model = await self._new_llm(root, prepare=prepare)
             with phase("session_runtime"):
                 runtime = await self._create_runtime(
-                    handle, root, mcp_servers, llm=llm, model=model, available=False
+                    handle,
+                    root,
+                    mcp_servers,
+                    llm=llm,
+                    model=model,
+                    defer_model=defer_model,
+                    available=False,
                 )
             # After the replay, never during it: replay writes straight to the
             # client while the bridge pump drains bootstrap updates, so every
@@ -658,9 +672,24 @@ class CodingACPAdapter:
                                 {"reason": "reasoningLevel must be null or a nonempty level name"}
                             )
                         changes["reasoning_level"] = level
+                    controls = self._require_controls(session)
                     session.configuring = True
                     try:
-                        result = await self._require_controls(session).configure(**changes)
+                        if "model" in changes or "reasoning_level" in changes:
+                            startup = session.model_startup_task
+                            if startup is not None:
+                                # Wait without propagating request cancellation to the session.
+                                await asyncio.wait((startup,))
+                                if startup.cancelled():
+                                    raise RequestError.resource_not_found(session_id)
+                                startup.result()
+                            if session.model_startup_error and (
+                                changes.get("model") in (None, controls.status()["model"])
+                            ):
+                                raise ValueError(session.model_startup_error)
+                        result = await controls.configure(**changes)
+                        if "model" in changes:
+                            session.model_startup_error = None
                     except ValueError as exc:
                         raise RequestError.invalid_params({"reason": str(exc)}) from exc
                     finally:
@@ -886,20 +915,25 @@ class CodingACPAdapter:
 
         return get_llm_client(model)
 
-    async def _new_llm(self, root: Path) -> tuple[UnifiedLLM, str | None]:
+    async def _new_llm(self, root: Path, *, prepare: bool) -> tuple[UnifiedLLM, str | None, bool]:
         if (prepare_model := self._prepare_model) is not None:
             if self._model_preparation is None:
 
-                async def prepare() -> None:
+                async def prepare_provider_cache() -> None:
                     self._warm_provider_cache = await prepare_model()
 
-                self._model_preparation = asyncio.create_task(prepare())
+                self._model_preparation = asyncio.create_task(prepare_provider_cache())
             # Cancelling one session must not cancel another's shared preparation.
             await asyncio.shield(self._model_preparation)
-        model = self._workspace_models.get(root)
-        if model is not None and self._pending_model is None:
-            return self._make_model(model), model
-        return self._llm_factory(), self._startup_model
+        # The picker must initialize successfully before saving a selection.
+        # All session factories validate settings on this loop, then build the
+        # transport at refresh time so concurrent imports never block the loop.
+        defer_model = prepare and self._pending_model is None
+        with _defer_http.set(True):
+            model = self._workspace_models.get(root)
+            if model is not None and self._pending_model is None:
+                return self._make_model(model), model, defer_model
+            return self._llm_factory(), self._startup_model, defer_model
 
     def _remember_model(self, root: Path, model: str) -> None:
         if self._save_model:
@@ -932,31 +966,55 @@ class CodingACPAdapter:
             )
             if cancelled in done:
                 return False
-            startup = session.mcp_startup_task
-            if startup is None:
-                return True
-            if not startup.done():
-                session.bridge.set_wait_reason("Connecting to MCP servers")
-            try:
-                done, _ = await asyncio.wait(
-                    (startup, cancelled), return_when=asyncio.FIRST_COMPLETED
-                )
-                if cancelled in done:
+            for startup, reason in (
+                (session.model_startup_task, "Preparing model"),
+                (session.mcp_startup_task, "Connecting to MCP servers"),
+            ):
+                if startup is None:
+                    continue
+                if not startup.done():
+                    session.bridge.set_wait_reason(reason)
+                    await asyncio.wait((startup, cancelled), return_when=asyncio.FIRST_COMPLETED)
+                if cancelled.done() or startup.cancelled():
                     return False
-                try:
-                    await startup
-                except asyncio.CancelledError:
-                    if startup.cancelled():
-                        return False
-                    raise
-                return True
-            finally:
-                session.bridge.set_wait_reason("")
+                startup.result()
+                if session.model_startup_error:
+                    raise GenerationError(session.model_startup_error)
+            return True
         finally:
+            session.bridge.set_wait_reason("")
             for task in (bootstrap, cancelled):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(bootstrap, cancelled, return_exceptions=True)
+
+    async def _finish_model_startup(self, session: _ACPSession) -> None:
+        # Session replay and the first HUD snapshot must use local settings.
+        await session.bootstrap_ready.wait()
+        # A reachable viewer installs a LiteLLM journal callback. Share the
+        # probe across sessions and finish installing it before dispatch.
+        if self._tracing_startup is None:
+            self._tracing_startup = asyncio.create_task(asyncio.to_thread(_try_auto_enable_tracing))
+        try:
+            await asyncio.shield(self._tracing_startup)
+        except Exception as exc:
+            logger.warning("Automatic tracing unavailable (%s)", type(exc).__name__)
+        try:
+            llm = session.agent.llm
+            previous_window = llm.context_window
+            with phase("session_model_metadata"):
+                await llm.refresh_model_info()
+                apply_model_limits(session.agent)
+            if llm.context_window != previous_window:
+                self._require_controls(session).publish()
+                session.bridge.refresh_usage()
+        except Exception as exc:
+            # SDK errors may include credentials or private endpoint URLs.
+            logger.warning("Model initialization failed (%s)", type(exc).__name__)
+            session.model_startup_error = (
+                "Model initialization failed. Check the model settings or select another model."
+            )
+            session.bridge.publish_best_effort(_startup_diagnostic(session.model_startup_error))
 
     def _start_mcp_startup(self, session: _ACPSession) -> None:
         if session.mcp is None or session.mcp.is_closed or session.mcp_startup_task is not None:
@@ -1014,13 +1072,11 @@ class CodingACPAdapter:
         root: Path,
         mcp_servers: list[Any] | None,
         *,
-        llm: UnifiedLLM | None = None,
-        model: str | None = None,
+        llm: UnifiedLLM,
+        model: str | None,
+        defer_model: bool,
         available: bool = True,
     ) -> SessionRuntime[_ACPSession]:
-        if llm is None:
-            with phase("session_model"):
-                llm, model = await self._new_llm(root)
         if self._client is None:
             await llm.aclose()
             raise RequestError.internal_error({"reason": "ACP client is not connected"})
@@ -1030,9 +1086,10 @@ class CodingACPAdapter:
         commands: CodingSlashCommandRegistry | None = None
         value: _ACPSession | None = None
         try:
-            with phase("session_model_metadata"):
-                await llm.refresh_model_info()
-            with phase("session_agent"):
+            if not defer_model:
+                with phase("session_model_metadata"):
+                    await llm.refresh_model_info()
+            with phase("session_agent"), _defer_auto_tracing.set(defer_model):
                 # Retain the owner so failed skill discovery can be closed asynchronously.
                 agent = CodingAgent.__new__(CodingAgent)
                 agent.__init__(
@@ -1061,7 +1118,9 @@ class CodingACPAdapter:
                     sandbox=sandbox_config.model_copy(update={"workspace": str(root)}),
                 )
             )
-            dispatcher = InteractiveSessionDispatcher(agent, strategy=coding_strategy)
+            dispatcher = InteractiveSessionDispatcher(
+                agent, strategy=coding_strategy, trace_session_id=handle.id if defer_model else None
+            )
             bridge = ACPEventBridge(
                 agent,
                 self._client,
@@ -1115,6 +1174,10 @@ class CodingACPAdapter:
                     available=available,
                     before_close=lambda session: session.prepare_close(),
                 )
+                if defer_model:
+                    value.model_startup_task = asyncio.create_task(
+                        self._finish_model_startup(value), name="aster-acp-model-startup"
+                    )
                 return runtime
             except ValueError:
                 raise RequestError.invalid_request(
@@ -1261,10 +1324,11 @@ class CodingACPAdapter:
         try:
             await self._sessions.close()
         finally:
-            if self._model_preparation is not None:
-                self._model_preparation.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await self._model_preparation
+            for preparation in (self._model_preparation, self._tracing_startup):
+                if preparation is not None:
+                    preparation.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await preparation
 
 
 async def serve(

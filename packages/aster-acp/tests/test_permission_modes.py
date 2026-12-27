@@ -232,6 +232,7 @@ async def test_plan_inspects_new_files_through_real_codeact_without_execution(tm
     codes = (
         "await self.files.list('.')",
         "await self.files.search('needle', path='src', glob='*.py')",
+        "# Progress: Inspect the implementation\n"
         "await self.files.read('src/answer.py', start_line=1, end_line=2)",
     )
     async with _agent(tmp_path, _turn(*codes)) as (agent, controls, client, llm):

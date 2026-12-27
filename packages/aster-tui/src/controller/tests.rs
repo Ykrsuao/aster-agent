@@ -962,6 +962,48 @@ fn warmup_repeated_session_page_pauses_input_after_failed_restore() {
     assert_eq!(c.state.queued.len(), 2);
     assert!(c.state.session_id.is_none());
 }
+
+fn assistant_chunk(id: &str, text: &str, state: &str) -> Value {
+    json!({
+        "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":text},
+        "_meta":{"aster":{"messageId":id,"messageState":state,"replace":state == "complete"}}
+    })
+}
+
+#[test]
+fn public_summary_streams_separately_from_replies_and_resets_on_retry() {
+    let mut c = ready();
+    c.state.session_id = Some("s".into());
+    c.state.hud.config.language = "zh".into();
+    c.input("task".into());
+    let summary = |state: &str, text: &str| {
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text},
+               "_meta":{"aster":{"summaryState":state}}})
+    };
+    update(
+        &mut c,
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"text":"hidden"}}),
+    );
+    update(&mut c, summary("start", "first attempt"));
+    assert!(streaming_screen(&mut c).contains("first attempt"));
+    update(&mut c, summary("interrupted", ""));
+    update(&mut c, summary("start", "Checking \x1b["));
+    update(&mut c, summary("delta", "31mfiles"));
+    let screen = streaming_screen(&mut c);
+    assert!(screen.contains("Checking files"));
+    assert!(!screen.contains("first attempt") && !screen.contains("hidden"));
+    assert_eq!(c.state.streaming_entry, None);
+    update(&mut c, assistant_chunk("m", "Done", "delta"));
+    assert!(c.state.streaming_entry.is_some());
+    update(&mut c, assistant_chunk("m", "Done", "complete"));
+    reply(&mut c, Pending::Prompt, json!({"stopReason":"end_turn"}));
+    update(&mut c, summary("delta", "late fragment"));
+    let screen = streaming_screen(&mut c);
+    assert_eq!(screen.matches("Checking files").count(), 1);
+    assert_eq!(screen.matches("Done").count(), 1);
+    assert!(!screen.contains("late fragment"));
+}
+
 #[test]
 fn streaming_reply_renders_before_completion_and_reconciles_without_duplicates() {
     let mut c = ready();
@@ -969,23 +1011,23 @@ fn streaming_reply_renders_before_completion_and_reconciles_without_duplicates()
     c.input("task".into());
     c.paste("unsent draft".into());
     c.state.editor.move_cursor(CursorMove::Jump(0, 3));
-    let notify = |id: &str, text: &str, state: &str, replace: bool| {
-        json!({
-            "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":text},
-            "_meta":{"aster":{"messageId":id,"messageState":state,"replace":replace}}
-        })
-    };
-    update(&mut c, notify("m", "First ", "delta", false));
+    update(&mut c, assistant_chunk("m", "First ", "delta"));
     assert!(c.state.busy());
     assert!(matches!(c.state.entries.last(), Some(Entry::Assistant(text)) if text == "First "));
+    let reply_index = c.state.entries.len() - 1;
+    assert_eq!(c.state.streaming_entry, Some(reply_index));
     update(
         &mut c,
         json!({"sessionUpdate":"tool_call_update", "toolCallId":"tool", "title":"Ran Python", "status":"completed"}),
     );
-    update(&mut c, notify("m", "中文\nnext", "delta", false));
-    update(&mut c, notify("m", "First 中文\nnext!", "complete", true));
-    update(&mut c, notify("m", "late fragment", "delta", false));
-    update(&mut c, notify("m", "First 中文\nnext!", "complete", true));
+    update(&mut c, assistant_chunk("m", "中文\nnext", "delta"));
+    assert_eq!(c.state.streaming_entry, Some(reply_index));
+    let complete = assistant_chunk("m", "First 中文\nnext!", "complete");
+    update(&mut c, complete.clone());
+    assert_eq!(c.state.streaming_entry, None);
+    update(&mut c, assistant_chunk("m", "late fragment", "delta"));
+    assert_eq!(c.state.streaming_entry, None);
+    update(&mut c, complete);
     let messages: Vec<_> = c
         .state
         .entries
@@ -1006,27 +1048,169 @@ fn streaming_reply_renders_before_completion_and_reconciles_without_duplicates()
 }
 
 #[test]
+fn streaming_retry_replaces_the_interrupted_preview_after_tools_only_in_the_same_turn() {
+    for stream_retry in [true, false] {
+        let mut c = ready();
+        c.state.session_id = Some("s".into());
+        c.input("first task".into());
+        update(&mut c, assistant_chunk("old", "needle draft", "delta"));
+        assert!(streaming_screen(&mut c).contains("needle draft"));
+        update(&mut c, assistant_chunk("old", "", "interrupted"));
+        update(
+            &mut c,
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"tool",
+                "title":"Ran Python", "status":"completed"}),
+        );
+        if stream_retry {
+            update(&mut c, assistant_chunk("new", "needle", "delta"));
+            let replay = streaming_screen(&mut c);
+            assert_eq!(replay.matches("needle").count(), 1, "{replay}");
+            assert!(replay.contains("needle draft") && !replay.contains("incomplete"));
+            update(&mut c, assistant_chunk("new", " fin", "delta"));
+            let revised = streaming_screen(&mut c);
+            assert!(revised.contains("needle fin") && !revised.contains("needle draft"));
+        }
+        update(&mut c, assistant_chunk("new", "needle final", "complete"));
+        update(&mut c, assistant_chunk("old", "needle stale", "complete"));
+        reply(&mut c, Pending::Prompt, json!({"stopReason":"end_turn"}));
+
+        let screen = streaming_screen(&mut c);
+        assert_eq!(screen.matches("needle").count(), 1, "{screen}");
+        assert!(screen.find("Ran Python").unwrap() < screen.find("needle final").unwrap());
+        assert!(!screen.contains("incomplete"), "{screen}");
+        c.input("/search needle".into());
+        assert_eq!(c.state.choices().len(), 1);
+        c.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        c.input("second task".into());
+        update(&mut c, assistant_chunk("next", "needle final", "complete"));
+        reply(&mut c, Pending::Prompt, json!({"stopReason":"end_turn"}));
+        assert_eq!(streaming_screen(&mut c).matches("needle final").count(), 2);
+    }
+}
+
+fn streaming_screen(c: &mut Controller) -> String {
+    use ratatui::{backend::TestBackend, Terminal};
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, &mut c.state);
+        })
+        .unwrap()
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn streaming_interruption_keeps_partial_text_on_cancellation_or_failure() {
+    for cancel in [true, false] {
+        let mut c = ready();
+        c.state.session_id = Some("s".into());
+        c.input("task".into());
+        update(&mut c, assistant_chunk("old", "partial answer", "delta"));
+        if cancel {
+            c.cancel();
+        }
+        update(&mut c, assistant_chunk("old", "", "interrupted"));
+        if cancel {
+            reply(&mut c, Pending::Prompt, json!({"stopReason":"cancelled"}));
+        } else {
+            c.registered(1, Pending::Prompt);
+            c.message(json!({"id":1,"error":{"message":"provider failed"}}));
+        }
+        let screen = streaming_screen(&mut c);
+        assert_eq!(screen.matches("partial answer").count(), 1, "{screen}");
+        assert_eq!(screen.matches("incomplete").count(), 1, "{screen}");
+    }
+}
+
+#[test]
+fn streaming_retry_disconnect_keeps_only_bytes_received_by_the_new_attempt() {
+    let mut c = ready();
+    c.state.session_id = Some("s".into());
+    c.input("task".into());
+    update(&mut c, assistant_chunk("old", "摘要 stale", "delta"));
+    update(&mut c, assistant_chunk("old", "", "interrupted"));
+    update(&mut c, assistant_chunk("new", "摘要", "delta"));
+    assert!(streaming_screen(&mut c).contains("stale"));
+    c.failure("disconnected");
+    assert!(crate::search::choices(&c.state.entries, "stale").is_empty());
+    assert_eq!(crate::search::choices(&c.state.entries, "摘要").len(), 1);
+    assert_eq!(streaming_screen(&mut c).matches("incomplete").count(), 1);
+}
+
+#[test]
+fn streaming_progress_does_not_replace_cancelled_text() {
+    let mut c = ready();
+    c.state.session_id = Some("s".into());
+    c.input("task".into());
+    update(&mut c, assistant_chunk("old", "partial answer", "delta"));
+    update(&mut c, assistant_chunk("old", "", "interrupted"));
+    update(&mut c, assistant_chunk("progress", "Checking", "complete"));
+    c.cancel();
+    reply(&mut c, Pending::Prompt, json!({"stopReason":"cancelled"}));
+    let screen = streaming_screen(&mut c);
+    assert!(screen.contains("Checking") && screen.contains("partial answer"));
+    assert_eq!(screen.matches("incomplete").count(), 1);
+}
+
+#[test]
 fn streaming_filters_split_controls_and_keeps_cancelled_text_distinct_from_replay() {
     let mut c = ready();
-    let notify = |id: &str, text: &str, state: &str, replace: bool| {
-        json!({
-            "sessionUpdate":"agent_message_chunk", "content":{"text":text},
-            "_meta":{"aster":{"messageId":id,"messageState":state,"replace":replace}}
-        })
-    };
     for text in ["visible\x1b]52;", "c;secret", "\x07 tail"] {
-        update(&mut c, notify("one", text, "delta", false));
+        update(&mut c, assistant_chunk("one", text, "delta"));
     }
-    update(&mut c, notify("one", "", "interrupted", false));
-    update(&mut c, notify("one", "late", "delta", false));
+    assert_eq!(c.state.streaming_entry, None);
+    update(&mut c, assistant_chunk("one", "", "interrupted"));
+    update(&mut c, assistant_chunk("one", "late", "delta"));
     assert!(matches!(&c.state.entries[0], Entry::Assistant(text) if text == "visible tail"));
     assert!(matches!(&c.state.entries[1], Entry::Notice{text,..} if text.contains("incomplete")));
     c.reset_conversation();
-    update(&mut c, notify("one", "replayed first", "complete", true));
-    update(&mut c, notify("two", "replayed second", "complete", true));
+    update(&mut c, assistant_chunk("one", "replayed first", "complete"));
+    update(
+        &mut c,
+        assistant_chunk("two", "replayed second", "complete"),
+    );
+    assert_eq!(c.state.streaming_entry, None);
     assert_eq!(c.state.entries.len(), 2);
     assert!(matches!(&c.state.entries[0], Entry::Assistant(text) if text == "replayed first"));
     assert!(matches!(&c.state.entries[1], Entry::Assistant(text) if text == "replayed second"));
+}
+
+#[test]
+fn streaming_entry_tracks_only_live_assistant_deltas_in_the_current_turn() {
+    let mut c = ready();
+    c.state.session_id = Some("s".into());
+    c.input("first task".into());
+    c.input("queued task".into());
+    update(&mut c, assistant_chunk("first", "partial", "delta"));
+    assert!(c.state.streaming_entry.is_some());
+
+    // A prompt may finish without a final message update.
+    reply(&mut c, Pending::Prompt, json!({"stopReason":"end_turn"}));
+    assert!(c.state.active_turn_id.is_some());
+    assert_eq!(c.state.streaming_entry, None);
+    update(&mut c, assistant_chunk("first", "late fragment", "delta"));
+    let mut user = assistant_chunk("user", "input", "delta");
+    user["sessionUpdate"] = json!("user_message_chunk");
+    update(&mut c, user);
+    assert_eq!(c.state.streaming_entry, None);
+
+    update(&mut c, assistant_chunk("second", "reply", "delta"));
+    let index = c.state.entries.len() - 1;
+    update(&mut c, assistant_chunk("first", "final", "complete"));
+    assert_eq!(c.state.streaming_entry, Some(index));
+    update(&mut c, assistant_chunk("second", "", "interrupted"));
+    assert_eq!(c.state.streaming_entry, None);
+
+    update(&mut c, assistant_chunk("retry", "retrying", "delta"));
+    assert!(c.state.streaming_entry.is_some());
+    c.cancel();
+    update(&mut c, assistant_chunk("late", "stopping", "delta"));
+    assert_eq!(c.state.streaming_entry, None);
 }
 
 #[test]
@@ -3523,6 +3707,40 @@ fn cancelled_prompt_continues_queued_work_unless_it_was_already_paused() {
 }
 
 #[test]
+fn failed_prompt_stays_in_history_without_becoming_a_queued_message() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut c = ready();
+    c.state.session_id = Some("s".into());
+    c.attach_drafts(DraftStore::for_workspace(workspace.path()).unwrap());
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+
+    c.paste("hello".into());
+    assert_eq!(prompt_text(&c.key(enter)), "hello");
+    c.registered(1, Pending::Prompt);
+    let error = json!({"id":1,"error":{"message":"Insufficient Balance"}});
+    assert!(c.message(error).is_empty());
+    assert!(c.state.queued.is_empty());
+    assert_eq!(c.state.recovery.as_ref().unwrap().text, "hello");
+    assert!(c.persist_draft());
+
+    c.paste("hi".into());
+    assert_eq!(prompt_text(&c.key(enter)), "hi");
+    assert!(c.state.queued.is_empty());
+    assert!(c.state.recovery.is_none());
+    assert!(!c.state.queue_paused);
+    assert!(reply(&mut c, Pending::Prompt, json!({"stopReason":"end_turn"})).is_empty());
+    assert!(c.persist_draft());
+    let store = DraftStore::for_workspace(workspace.path()).unwrap();
+    assert!(store.load(Some("s")).unwrap().unwrap().snapshot.is_empty());
+
+    assert!(c.key(up).is_empty());
+    assert_eq!(c.state.editor.lines(), &["hi"]);
+    assert!(c.key(up).is_empty());
+    assert_eq!(c.state.editor.lines(), &["hello"]);
+}
+
+#[test]
 fn prompt_error_and_nonstandard_stop_reasons_preserve_and_pause_queue() {
     for result in [
         json!({"error":{"message":"provider failed"}}),
@@ -3534,6 +3752,7 @@ fn prompt_error_and_nonstandard_stop_reasons_preserve_and_pause_queue() {
             c.state.session_id = Some("s".into());
             c.input("first".into());
             c.input("second".into());
+            c.input("third".into());
             if cancelled {
                 c.cancel();
             }
@@ -3548,6 +3767,19 @@ fn prompt_error_and_nonstandard_stop_reasons_preserve_and_pause_queue() {
                 Some("first")
             );
             assert_eq!(c.state.phase, Phase::Ready);
+            let expected = if result.get("error").is_some() {
+                "Request failed"
+            } else if cancelled {
+                "Cancelled"
+            } else {
+                "Request stopped"
+            };
+            assert_eq!(c.state.status, expected);
+            assert_eq!(prompt_text(&c.continue_queue()), "second");
+            assert!(c.state.recovery.is_none());
+            let actions = reply(&mut c, Pending::Prompt, json!({"stopReason":"end_turn"}));
+            assert_eq!(prompt_text(&actions), "third");
+            assert!(c.state.queued.is_empty());
         }
     }
 }

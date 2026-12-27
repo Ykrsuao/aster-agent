@@ -18,6 +18,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
+mod motion;
 mod overlays;
 mod transcript;
 
@@ -29,6 +30,8 @@ use transcript::*;
 
 #[derive(Default)]
 pub struct HitAreas {
+    /// Timer redraws are requested only while an animation is visible.
+    pub animation_interval: Option<std::time::Duration>,
     /// Desired hardware cursor, applied by `render` after the frame is written.
     pub cursor: Option<Position>,
     pub transcript: Rect,
@@ -258,6 +261,38 @@ fn pair(frame: &mut Frame, area: Rect, left: &str, right: &str, style: Style, mu
     );
 }
 
+fn activity_status(state: &State) -> &str {
+    if state.phase != Phase::Busy || state.active_turn_id.is_none() {
+        return &state.status;
+    }
+    // The plan already has its own row. Keep the live action visible on narrow screens.
+    let status = state.tasks["currentTask"]
+        .as_str()
+        .and_then(|task| state.status.strip_prefix(task))
+        .and_then(|rest| rest.strip_prefix(" · "))
+        .unwrap_or(&state.status);
+    if state.streaming_entry.is_some()
+        && matches!(
+            status,
+            "Waiting for model"
+                | "Preparing reply"
+                | "Response ready"
+                | "Processing response"
+                | "Working…"
+        )
+    {
+        "Streaming reply"
+    } else if status.starts_with("Running command: ") {
+        // The full command, including multiline arguments, belongs on its card.
+        "Running command"
+    } else {
+        status
+    }
+}
+
+const FULL_STATUS_WIDTH: u16 = 42;
+const RIGHT_ACTIONS_WIDTH: u16 = 64;
+
 fn activity_status_line(
     area: Rect,
     label: &str,
@@ -268,7 +303,7 @@ fn activity_status_line(
     muted_style: Style,
 ) -> Line<'static> {
     let available = area.width as usize;
-    if available >= 64 {
+    if area.width >= RIGHT_ACTIONS_WIDTH {
         let full_action_width = actions
             .iter()
             .map(|(key, label, _, _)| width(&format!("[{key}] {label}")))
@@ -314,7 +349,11 @@ fn activity_status_line(
         return Line::from(spans);
     }
 
-    let label = if available < 42 { compact_label } else { label };
+    let label = if area.width < FULL_STATUS_WIDTH {
+        compact_label
+    } else {
+        label
+    };
     let action_text = actions
         .iter()
         .map(|(_, _, compact, small)| if available < 30 { *small } else { *compact })
@@ -482,10 +521,11 @@ fn text_region<R: Borrow<Row>>(
 
 fn session_header(state: &State, columns: usize, p: Palette) -> Vec<Line<'static>> {
     let directory = clean(&state.workspace);
+    let prompt = if p.monochrome { p.fg } else { motion::PEACH };
     vec![
         Line::default(),
         Line::from(vec![
-            Span::styled(fit("  >_", columns), p.text().fg(p.suggestion)),
+            Span::styled(fit("  >_", columns), p.bold().fg(prompt)),
             Span::styled(fit(" Aster", columns.saturating_sub(4)), p.bold()),
             Span::styled(
                 fit(
@@ -497,6 +537,58 @@ fn session_header(state: &State, columns: usize, p: Palette) -> Vec<Line<'static
         ]),
         Line::styled(fit(&format!("     {directory}"), columns), p.muted()),
     ]
+}
+
+fn welcome_lines(state: &State, area: Rect, p: Palette) -> Vec<Line<'static>> {
+    let columns = area.width as usize;
+    let mut lines = session_header(state, columns, p);
+    let compact = columns < 102;
+    let hint = if columns >= 102 {
+        "  To get started, describe a task or try a command."
+    } else {
+        "  To get started, describe a task."
+    };
+    let command_style = if p.monochrome {
+        p.bold()
+    } else {
+        p.text().fg(motion::LILAC)
+    };
+    let description_style = if p.monochrome {
+        p.muted()
+    } else {
+        p.text().fg(Color::Rgb(164, 161, 182))
+    };
+    if area.height >= 11 {
+        lines.push(Line::default());
+        lines.push(Line::styled(fit(hint, columns), p.text()));
+    }
+    if area.height >= 9 {
+        lines.push(Line::default());
+    }
+    for (name, short) in [
+        ("/status", "Session and workspace"),
+        ("/permissions", "Approval mode"),
+        ("/model", "Model and reasoning"),
+        ("/sessions", "Resume a conversation"),
+        ("/help", "Keyboard shortcuts"),
+    ] {
+        if let Some(command) = state.commands.iter().find(|command| command.name == name) {
+            let description = if compact {
+                short.to_owned()
+            } else {
+                clean(&command.description)
+            };
+            let prefix = fit(&format!("  {name:<14}"), columns);
+            lines.push(Line::from(vec![
+                Span::styled(prefix, command_style),
+                Span::styled(
+                    fit(&description, columns.saturating_sub(16)),
+                    description_style,
+                ),
+            ]));
+        }
+    }
+    lines
 }
 
 pub fn render<B: Backend>(
@@ -528,10 +620,11 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             .is_some_and(|snapshot| snapshot.used.is_some() && snapshot.window.is_some());
     if state.monochrome
         || state.terminal_graphics.sixel_cell_pixels().is_none()
-        || !(context_image
-            || state.selected_attachment().is_some_and(|attachment| {
-                attachment.is_image() && attachment.mime_type() == "image/png"
-            }))
+        || state.overlay.is_some()
+            && !(context_image
+                || state.selected_attachment().is_some_and(|attachment| {
+                    attachment.is_image() && attachment.mime_type() == "image/png"
+                }))
         || screen.width < 4
         || screen.height < 3
     {
@@ -625,33 +718,36 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     } else {
         hud_budget
     };
-    let mut hud_rows = crate::hud::rows(state, inner.width as usize, hud_budget);
-    if activity_height > 0
+    let activity = activity_status(state);
+    let status_in_activity = activity_height > 0
         && !state.preparing()
         && state.exit_confirmation.is_none()
         && steps.is_none_or(|items| items.is_empty())
-    {
-        let task_status = ["currentTask", "waitReason"]
-            .into_iter()
-            .filter_map(|key| state.tasks[key].as_str())
-            .map(clean)
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>();
-        if let [text] = task_status.as_slice() {
-            if text == &state.status && width(text) + 32 <= inner.width as usize {
-                if let Some(row) = hud_rows.iter_mut().find(|row| row.element == "tasks") {
-                    row.line = Line::styled(
-                        if state.hud.config.language == "zh" {
-                            "状态见上方"
-                        } else {
-                            "Status shown above"
-                        },
-                        p.muted(),
-                    );
+        && {
+            let mut fields = ["currentTask", "waitReason"]
+                .into_iter()
+                .filter_map(|key| state.tasks[key].as_str())
+                .map(clean)
+                .filter(|text| !text.is_empty());
+            match (fields.next(), fields.next()) {
+                (Some(text), None) if text == state.status => {
+                    matches!(
+                        activity,
+                        "Running command" | "Waiting for model" | "Streaming reply"
+                    ) || width(state.activity_label(activity)) + 32 <= inner.width as usize
                 }
+                (Some(text), None) if activity == "Streaming reply" => {
+                    matches!(
+                        text.as_str(),
+                        "Waiting for model" | "Preparing reply" | "Processing response"
+                    )
+                }
+                (Some(text), None) if state.status == "Request failed" => text == "Response failed",
+                _ => false,
             }
-        }
-    }
+        };
+    let (hud_rows, tools_column) =
+        crate::hud::rows_for_screen(state, inner.width as usize, hud_budget, status_in_activity);
     if (steps.is_none_or(|items| items.is_empty())
         || hud_rows.iter().any(|row| row.element == "tasks"))
         && (jobs.is_none_or(|items| items.is_empty())
@@ -687,36 +783,30 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         sidebar: rail,
         ..HitAreas::default()
     };
+    let mut motion = motion::Motion::default();
+    let confirming_exit = state.exit_confirmation.is_some();
+    let elapsed = if confirming_exit || state.preparing() {
+        None
+    } else {
+        state
+            .started
+            .map(|t| t.elapsed().as_secs_f64())
+            .or(state.last_elapsed)
+            .map(whole_duration)
+    };
+    let show_ready = activity_height > 0
+        && state.phase == Phase::Ready
+        && state.status == "Ready"
+        && !confirming_exit
+        && state.queued.is_empty()
+        && state.hud.config.layout != crate::hud::Layout::Codex
+        && usize::from(inner.width)
+            >= width("✓ Ready") + elapsed.as_deref().map_or(0, |time| width(time) + 3);
     if state.entries.is_empty() && !waiting_messages {
         state.transcript_cache = TranscriptCache::default();
         if welcome_screen {
-            let mut lines = session_header(state, transcript.width as usize, p);
-            lines.extend([
-                Line::default(),
-                Line::styled(
-                    fit(
-                        "  To get started, describe a task or try one of these commands:",
-                        transcript.width as usize,
-                    ),
-                    p.muted(),
-                ),
-                Line::default(),
-            ]);
-            for name in ["/status", "/permissions", "/model", "/sessions", "/help"] {
-                if let Some(command) = state.commands.iter().find(|command| command.name == name) {
-                    let prefix = fit(&format!("  {name}"), transcript.width as usize);
-                    lines.push(Line::from(vec![
-                        Span::styled(prefix.clone(), p.text()),
-                        Span::styled(
-                            fit(
-                                &format!(" – {}", clean(&command.description)),
-                                (transcript.width as usize).saturating_sub(width(&prefix)),
-                            ),
-                            p.muted(),
-                        ),
-                    ]));
-                }
-            }
+            let lines = welcome_lines(state, transcript, p);
+            motion.welcome(transcript, &lines);
             frame.render_widget(Paragraph::new(lines), transcript);
         }
     } else {
@@ -725,7 +815,12 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             append(&mut header_rows, line, transcript.width as usize, None);
         }
         let mut rows: Vec<Arc<Row>> = header_rows.into_iter().map(Arc::new).collect();
-        rows.extend(transcript_rows_shared(state, transcript.width as usize, p));
+        rows.extend(transcript_rows_shared(
+            state,
+            transcript.width as usize,
+            p,
+            show_ready && elapsed.is_some(),
+        ));
         // Keep the viewed rows steady while new output arrives below them.
         // Width changes intentionally reflow relative to the newest output.
         let selecting = state
@@ -762,6 +857,9 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             &mut hits.tool_rows,
             &mut hits.detail_rows,
         );
+        if state.phase == Phase::Busy && state.scroll == 0 && !selecting {
+            motion.transcript(state, transcript, &rows[start..]);
+        }
         for (offset, row) in rows
             .iter()
             .skip(start)
@@ -917,6 +1015,8 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     };
     let composer_style = p.text().fg(composer_foreground).bg(if state.monochrome {
         Color::Reset
+    } else if state.hud.config.layout == crate::hud::Layout::Band {
+        Color::Rgb(33, 32, 43)
     } else {
         Color::Rgb(41, 41, 41)
     });
@@ -935,7 +1035,19 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     let mut band_source = Vec::new();
     for (index, row) in hud_rows.into_iter().enumerate() {
         let area = Rect::new(inner.x, composer.bottom() + index as u16, inner.width, 1);
-        hits.hud_rows.push((area, row.command));
+        if let Some(split) = tools_column.filter(|_| row.element == "tokens") {
+            let tools = Rect::new(area.x + split, area.y, area.width - split, 1);
+            hits.hud_rows.push((
+                Rect {
+                    width: split,
+                    ..area
+                },
+                row.command,
+            ));
+            hits.hud_rows.push((tools, "/tools"));
+        } else {
+            hits.hud_rows.push((area, row.command));
+        }
         let mut source = Vec::new();
         append(&mut source, row.line.clone(), area.width as usize, None);
         let region = 100
@@ -996,10 +1108,15 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
     );
     hits.composer_text = editor_area;
     if gutter > 0 {
+        let prompt = if state.hud.config.layout == crate::hud::Layout::Band && !p.monochrome {
+            composer_style.fg(motion::PEACH)
+        } else {
+            composer_style
+        };
         line_at(
             frame,
             Rect::new(content.x, content.y, 1, 1),
-            Line::styled("›", composer_style.add_modifier(Modifier::BOLD)),
+            Line::styled("›", prompt.add_modifier(Modifier::BOLD)),
         );
     }
     hits.cursor = crate::composer::draw(
@@ -1009,23 +1126,18 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         &mut state.composer,
         state.overlay.is_none(),
     );
-    let color = match state.phase {
-        Phase::Ready => p.green,
-        Phase::Connecting | Phase::Preparing => p.muted,
-        Phase::Failed => p.red,
-        Phase::Cancelling => p.amber,
-        Phase::Busy => p.suggestion,
-        Phase::Closing => p.accent,
+    // Ready describes whether another prompt can be sent, not the outcome of the last one.
+    let (marker, color) = match (state.phase, state.status.as_str()) {
+        (Phase::Failed, _) | (Phase::Ready, "Request failed") => ("!", p.red),
+        (Phase::Ready, "Request stopped") => ("!", p.amber),
+        (Phase::Ready, "Cancelled") => ("−", p.muted),
+        (Phase::Ready, _) => ("✓", p.green),
+        (Phase::Connecting | Phase::Preparing, _) => ("●", p.muted),
+        (Phase::Cancelling, _) => ("●", p.amber),
+        (Phase::Busy, _) => ("●", p.suggestion),
+        (Phase::Closing, _) => ("●", p.accent),
     };
-    let duration = if state.preparing() {
-        None
-    } else {
-        state
-            .started
-            .map(|t| t.elapsed().as_secs_f64())
-            .or(state.last_elapsed)
-    };
-    let confirming_exit = state.exit_confirmation.is_some();
+    let activity_status = state.activity_label(activity_status(state));
     let exit_hint = if inner.width >= 36 {
         "Press Ctrl+C again within 2s to exit"
     } else if inner.width >= 26 {
@@ -1037,7 +1149,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         (exit_hint.to_owned(), exit_hint.to_owned())
     } else if state.preparing() {
         let count = state.queued.len();
-        if inner.width < 42 {
+        if inner.width < FULL_STATUS_WIDTH {
             let label = match (state.queue_paused, count) {
                 (true, 0 | 1) => "Paused".into(),
                 (true, _) => format!("{count} paused"),
@@ -1061,23 +1173,17 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             (text, label.to_owned())
         }
     } else {
-        let marker = if state.phase == Phase::Failed {
-            "!"
-        } else if state.busy() {
-            "●"
-        } else {
-            "✓"
-        };
-        let label = format!("{marker} {}", state.status);
-        let compact = if state.phase == Phase::Cancelling {
-            "Stopping".to_owned()
-        } else if state.phase == Phase::Failed {
-            "Failed".to_owned()
-        } else if state.status == "Waiting for model" {
-            "Waiting".to_owned()
-        } else {
-            state.status.clone()
-        };
+        let label = format!("{marker} {activity_status}");
+        let compact = match (state.phase, activity_status) {
+            (Phase::Cancelling, _) => "Stopping",
+            (Phase::Failed, _) | (Phase::Ready, "Request failed") => "! Failed",
+            (Phase::Ready, "Request stopped") => "! Stopped",
+            (Phase::Ready, "Cancelled") => "− Cancelled",
+            (_, "Streaming reply") => "Streaming",
+            (_, "Running command" | "Running Python") => "Running",
+            _ => activity_status,
+        }
+        .to_owned();
         (label, compact)
     };
     let mut actions = Vec::new();
@@ -1111,11 +1217,11 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
             actions.push(("Ctrl+E", "Manage", "Ctrl+E manage", "Ctrl+E"));
         }
     }
-    let elapsed = (if confirming_exit { None } else { duration }).map(whole_duration);
     if activity_height > 0 {
         let status_style = p.text().fg(color).add_modifier(Modifier::BOLD);
         let area = Rect::new(inner.x, composer_y - 1, inner.width, 1);
         let line = if state.hud.config.layout == crate::hud::Layout::Codex
+            && area.width >= 32
             && !state.preparing()
             && !confirming_exit
         {
@@ -1126,12 +1232,14 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
                     elapsed.as_deref().unwrap_or("0s")
                 ));
             }
-            let label = format!("• {}", state.status.trim_end_matches('…'));
+            let label = format!("• {}", activity_status.trim_end_matches('…'));
             let label = fit(&label, (area.width as usize).saturating_sub(width(&detail)));
             Line::from(vec![
                 Span::styled(label, p.text()),
                 Span::styled(detail, p.muted()),
             ])
+        } else if show_ready {
+            motion.ready(area, elapsed.as_deref(), p)
         } else {
             activity_status_line(
                 area,
@@ -1143,6 +1251,9 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
                 p.muted(),
             )
         };
+        if state.busy() && !(state.preparing() && state.queue_paused) {
+            motion.activity(area, &line, state.hud.config.layout);
+        }
         line_at(frame, area, line);
     }
     let choices = state.slash_choices();
@@ -1403,6 +1514,21 @@ pub fn draw(frame: &mut Frame, state: &mut State) -> HitAreas {
         .get(text_selection::SCREEN, signature.finish(), || {
             Document::from_buffer(frame.buffer_mut(), fallback_area)
         });
+    let show_motion = state.overlay.is_none() && !confirming_exit && choices.is_empty();
+    if state.overlay.is_none() {
+        if show_motion && !state.reduce_motion {
+            if let Some(area) = motion.prepare_planet(state) {
+                hits.image_areas.push(area);
+            }
+        } else {
+            state.terminal_image.hide();
+        }
+    }
+    // Paint after capturing the selectable document, but before excluding the
+    // native graphics from hit testing and selection highlighting.
+    if show_motion {
+        hits.animation_interval = motion.paint(frame.buffer_mut(), state, p, &mut hits.image_areas);
+    }
     let mut excluded = hits.image_areas.clone();
     excluded.extend(hits.context_grid);
     excluded.extend(hits.context_content);

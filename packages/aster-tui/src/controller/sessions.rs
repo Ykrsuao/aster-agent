@@ -155,7 +155,8 @@ impl Controller {
         self.begin("load", "Restoring conversation…");
         vec![request(
             "session/load",
-            json!({"cwd":self.state.workspace,"sessionId":id,"mcpServers":[]}),
+            json!({"cwd":self.state.workspace,"sessionId":id,"mcpServers":[],
+                "_meta":{"aster":{"prepare":true}}}),
             Pending::Load {
                 id,
                 previous: self.state.session_id.clone(),
@@ -898,6 +899,7 @@ impl Controller {
             );
             return vec![];
         }
+        self.state.recovery = None;
         let text = &draft.text;
         if self.state.title.is_empty() {
             self.state.title = clean(text)
@@ -925,6 +927,7 @@ impl Controller {
         self.state.scroll = 0;
         self.state.focus_entry = None;
         self.state.started = Some(Instant::now());
+        self.state.turn_completed_at = None;
         self.prompt(prompt)
     }
 

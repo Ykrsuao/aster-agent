@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -12,8 +13,10 @@ use anyhow::{bail, Context, Result};
 use chrono::{Datelike, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::task::JoinSet;
 
 use super::{Config, Daily, Host, Limit, Telemetry};
+use crate::workspace_changes::GitSummary;
 
 pub struct Request {
     pub workspace: PathBuf,
@@ -27,6 +30,11 @@ pub struct Collected {
     pub host: Host,
     pub generation: u64,
     pub saved: BTreeMap<String, u64>,
+}
+
+pub enum Update {
+    Local(Box<Collected>),
+    Git(u64, Result<Option<GitSummary>>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -263,12 +271,42 @@ fn instruction_files(workspace: &Path) -> Vec<String> {
         .collect()
 }
 
+fn git_summary(request: &Request) -> impl Future<Output = Result<Option<GitSummary>>> {
+    let enabled = request.config.git && request.config.layout != super::Layout::Hidden;
+    let workspace = request.workspace.clone();
+    let details = request.config.git_details;
+    async move {
+        if enabled {
+            crate::workspace_changes::summary(&workspace, details).await
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// Send each part to the render loop as soon as it is ready.
+pub fn start(tasks: &mut JoinSet<Update>, request: Request) {
+    let git = git_summary(&request);
+    start_with_git(tasks, request, git);
+}
+
+fn start_with_git(
+    tasks: &mut JoinSet<Update>,
+    request: Request,
+    git: impl Future<Output = Result<Option<GitSummary>>> + Send + 'static,
+) {
+    let generation = request.generation;
+    tasks.spawn(async move { Update::Local(Box::new(sample_local(request).await)) });
+    tasks.spawn(async move { Update::Git(generation, git.await) });
+}
+
 pub async fn sample(request: Request) -> Collected {
-    let git = if request.config.git && request.config.layout != super::Layout::Hidden {
-        crate::workspace_changes::summary(&request.workspace, request.config.git_details).await
-    } else {
-        Ok(None)
-    };
+    let (git, mut result) = tokio::join!(git_summary(&request), sample_local(request));
+    result.host.set_git(git);
+    result
+}
+
+async fn sample_local(request: Request) -> Collected {
     let generation = request.generation;
     let result = tokio::task::spawn_blocking(move || {
         let mut host = Host::default();
@@ -279,10 +317,6 @@ pub async fn sample(request: Request) -> Collected {
             .any(|element| element == "skills")
         {
             host.instruction_files = instruction_files(&request.workspace);
-        }
-        match git {
-            Ok(git) => host.git = git,
-            Err(error) => host.notices.push(format!("Git: {error:#}")),
         }
         if request
             .config
@@ -346,4 +380,83 @@ pub async fn sample(request: Request) -> Collected {
         generation,
         saved: BTreeMap::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::Hud;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn slow_git_does_not_delay_local_metrics_or_acknowledgements() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut hud = Hud {
+            ledger_path: Some(workspace.path().join("usage")),
+            ..Hud::default()
+        };
+        hud.ingest(&serde_json::json!({
+            "streamId": "a".repeat(32), "sequence": 1,
+            "days": {Local::now().date_naive().to_string(): {"cost": 1.25, "complete": true}}
+        }));
+        let request = hud
+            .collect_request(workspace.path().to_str().unwrap(), false)
+            .unwrap();
+        let (release, gate) = oneshot::channel();
+        let mut tasks = tokio::task::JoinSet::new();
+        start_with_git(&mut tasks, request, async move {
+            gate.await.unwrap();
+            Ok(Some(GitSummary {
+                branch: "main".into(),
+                ..GitSummary::default()
+            }))
+        });
+        let local = tokio::time::timeout(std::time::Duration::from_secs(5), tasks.join_next())
+            .await
+            .expect("local metrics waited for Git")
+            .unwrap()
+            .unwrap();
+        hud.apply_update(local);
+        assert_eq!(hud.host.daily_cost, Some(1.25));
+        assert!(hud.collect_request(".", true).unwrap().records.is_empty());
+        assert!(hud.host.git.is_none());
+
+        release.send(()).unwrap();
+        hud.apply_update(tasks.join_next().await.unwrap().unwrap());
+        assert_eq!(hud.host.git.unwrap().branch, "main");
+        assert_eq!(hud.host.daily_cost, Some(1.25));
+        assert!(tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_refresh_preserves_git_results_and_diagnostics_only_from_current_settings() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut hud = Hud::default();
+        hud.config.external_usage_path = "missing.json".into();
+        let request = hud
+            .collect_request(workspace.path().to_str().unwrap(), false)
+            .unwrap();
+        let generation = request.generation;
+        hud.apply_update(Update::Git(generation, Err(anyhow::anyhow!("timed out"))));
+        hud.apply_update(Update::Local(Box::new(sample_local(request).await)));
+        assert!(hud.diagnostics().contains("Git: timed out"));
+        assert!(hud.diagnostics().contains("External usage:"));
+
+        hud.apply_update(Update::Git(generation, Ok(Some(GitSummary::default()))));
+        assert!(!hud.diagnostics().contains("timed out"));
+        assert!(hud.diagnostics().contains("External usage:"));
+        hud.configure("off").unwrap();
+        hud.apply_update(Update::Git(generation, Err(anyhow::anyhow!("obsolete"))));
+        assert!(!hud.diagnostics().contains("obsolete"));
+        let request = hud
+            .collect_request(workspace.path().to_str().unwrap(), false)
+            .unwrap();
+        let mut tasks = JoinSet::new();
+        start(&mut tasks, request);
+        while let Some(update) = tasks.join_next().await {
+            hud.apply_update(update.unwrap());
+        }
+        assert!(hud.host.git.is_none());
+        assert!(hud.host.git_error.is_none());
+    }
 }

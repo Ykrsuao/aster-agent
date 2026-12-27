@@ -410,7 +410,7 @@ impl Controller {
                     if let Entry::Tool(t) = entry {
                         t.expanded = expand;
                     }
-                    if expand && matches!(entry, Entry::User(_) | Entry::Tool(_)) {
+                    if expand && entry.has_details() {
                         self.state.expanded_entries.insert(index);
                     }
                 }
@@ -1074,10 +1074,7 @@ impl Controller {
                         Overlay::Search => {
                             if let Ok(index) = choice.value.parse::<usize>() {
                                 if index < self.state.entries.len() {
-                                    if matches!(
-                                        self.state.entries[index],
-                                        Entry::User(_) | Entry::Tool(_)
-                                    ) {
+                                    if self.state.entries[index].has_details() {
                                         self.state.expanded_entries.insert(index);
                                     }
                                     self.state.focus_entry = Some(index);

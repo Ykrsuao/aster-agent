@@ -32,6 +32,7 @@ const EXIT_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(2);
 const DOUBLE_ESCAPE_TIMEOUT: Duration = Duration::from_millis(600);
 const TREE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const DRAFT_CLEARED_STATUS: &str = "Draft cleared · Ctrl+Z to undo";
+const INTERRUPTED_REPLY: &str = "Response interrupted; the text above is incomplete.";
 
 #[derive(Clone, Debug)]
 pub enum ListPurpose {
@@ -222,10 +223,19 @@ enum SourceUpdate {
     },
 }
 
+#[derive(Default)]
 struct MessageStream {
     index: usize,
     filter: crate::state::TerminalTextFilter,
+    received: usize,
     complete: bool,
+}
+
+struct InterruptedPreview {
+    index: usize,
+    // A standalone message may just be a progress report. Keep the partial
+    // reply recoverable until the turn succeeds or a new stream takes over.
+    hidden_text: Option<String>,
 }
 
 pub struct Controller {
@@ -249,6 +259,9 @@ pub struct Controller {
     history_store: Option<InputHistory>,
     history_import_needed: bool,
     message_streams: HashMap<(bool, String), MessageStream>,
+    summary_stream: Option<MessageStream>,
+    /// A rejected preview can be retried with a new message ID during this turn.
+    interrupted_preview: Option<InterruptedPreview>,
     rewind_supported: bool,
     /// Committed to the editor only after the fork's replay succeeds.
     rewind_prompt: Option<(String, String)>,
@@ -331,6 +344,8 @@ impl Controller {
             history_store: None,
             history_import_needed: false,
             message_streams: HashMap::new(),
+            summary_stream: None,
+            interrupted_preview: None,
             rewind_supported: false,
             rewind_prompt: None,
             tree_supported: false,
@@ -406,7 +421,7 @@ impl Controller {
         self.state.status = "Backend disconnected · /reconnect · /retry".into();
         self.deadline = None;
         self.finish_tools("failed");
-        self.state.active_turn_id = None;
+        self.clear_active_turn(false);
         self.operation = "";
         if let Some(draft) = self.in_flight.take() {
             self.state.recovery = Some(draft);
@@ -612,6 +627,39 @@ impl Controller {
         }
     }
 
+    fn stop_streaming(&mut self) {
+        let Some(index) = self.state.streaming_entry.take() else {
+            return;
+        };
+        // Cancellation or a disconnect can arrive without a final stream event.
+        // Discard any suffix the retry has not actually sent.
+        if let Some(stream) = self.message_streams.values_mut().find(|s| s.index == index) {
+            stream.complete = true;
+            if let Some(Entry::Assistant(text)) = self.state.entries.get_mut(index) {
+                text.truncate(stream.received);
+            }
+            self.interrupted_preview = Some(InterruptedPreview {
+                index,
+                hidden_text: None,
+            });
+        }
+    }
+
+    fn clear_active_turn(&mut self, succeeded: bool) {
+        self.stop_streaming();
+        self.summary_stream = None;
+        self.state.active_turn_id = None;
+        if let Some(preview) = self.interrupted_preview.take() {
+            if let Some(text) = preview.hidden_text {
+                if succeeded {
+                    return;
+                }
+                self.state.entries[preview.index] = Entry::Assistant(text);
+            }
+            self.state.notice(INTERRUPTED_REPLY, false);
+        }
+    }
+
     fn reset_conversation(&mut self) {
         self.state.reading_selection.clear();
         self.state.reading_cache.clear();
@@ -624,6 +672,9 @@ impl Controller {
         self.tree_view = self.tree_view.wrapping_add(1);
         self.tree_search_query.clear();
         self.tree_search_due = None;
+        self.state.streaming_entry = None;
+        self.summary_stream = None;
+        self.interrupted_preview = None;
         self.state.active_turn_id = None;
         self.state.sandbox_preparing = false;
         self.state.steering_messages.clear();
@@ -660,6 +711,7 @@ impl Controller {
         self.state.context_expanded = false;
         self.state.context_view = None;
         self.state.last_elapsed = None;
+        self.state.turn_completed_at = None;
         self.state.started = None;
         self.state.scroll = 0;
         self.state.rendered_rows = None;
@@ -687,6 +739,7 @@ impl Controller {
             // The deadline shows a notice; only an explicit exit closes the UI.
             self.limit_deadline(CANCEL_TIMEOUT);
             self.state.phase = Phase::Cancelling;
+            self.stop_streaming();
             self.state.status = "Cancelling…".into();
             let mut actions = self.dismiss_approvals();
             actions.push(Action::Notify {

@@ -1,10 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Observe only the user reply in a streamed return_result tool argument.
+"""Preview public summaries, marked tool purposes and return_result messages.
 
-CodeAct prose and Python source are internal work, not replies. This parser
-never interprets them. Partial JSON is a preview; only an actual AgentMessage
-after result validation commits the corresponding message.
+Only an actual AgentMessage after result validation commits a reply.
 """
 
 import json
@@ -16,6 +14,22 @@ from uuid import uuid4
 from pydantic_core import from_json
 
 _MAX_ARGUMENT_CHARS = 2 * 1024 * 1024
+_MAX_TITLE_JSON = 2048
+_PROGRESS_PREFIX = "# Progress: "
+
+
+def python_title(code: str, *, preview: bool = False) -> str | None:
+    """Only preview an explicitly public first line after its newline arrives."""
+    first = code.lstrip().partition("\n")[0]
+    if first.startswith(_PROGRESS_PREFIX):
+        title = first.removeprefix(_PROGRESS_PREFIX).strip()
+    elif not preview and first.startswith("#"):
+        title = first.lstrip("#").strip()
+    else:
+        return None
+    if 3 <= len(title) <= 120 and not title.startswith("!") and title.isprintable():
+        return title
+    return None
 
 
 def _get(value: Any, key: str, default: Any = None) -> Any:
@@ -36,6 +50,9 @@ class ReplyStream:
     def __init__(self, publish: Callable[[str, str, str, bool], None]) -> None:
         self._publish = publish
         self._calls: dict[Any, _Call] = {}
+        self.activity = ""
+        self.tool_title: str | None = None
+        self._attempt = 0
 
     def interrupt(self) -> None:
         for call in self._calls.values():
@@ -43,9 +60,15 @@ class ReplyStream:
                 self._publish(call.message_id, "", "interrupted", False)
         self._calls.clear()
 
-    def observe(self, kind: str, value: Any) -> None:
+    def observe(self, kind: str, value: Any) -> str | None:
+        """Return only provider-designated summary text, never raw reasoning or prose."""
         if kind == "reset":
             self.interrupt()
+            self.tool_title = None
+            # Both collectors signal reset before the first attempt as well.
+            self._attempt += 1
+            if self._attempt > 1:
+                self.activity = "Retrying request"
         elif kind == "chat":
             for choice in _get(value, "choices", []) or []:
                 if _get(choice, "index", 0) != 0:
@@ -60,12 +83,17 @@ class ReplyStream:
         elif kind == "responses":
             event_type = _get(value, "type")
             index = _get(value, "output_index")
-            if event_type == "response.output_item.added":
+            if event_type == "response.reasoning_summary_text.delta":
+                delta = _get(value, "delta")
+                if isinstance(delta, str) and delta:
+                    return delta
+            elif event_type == "response.output_item.added":
                 item = _get(value, "item")
                 if _get(item, "type") == "function_call":
                     self._feed(index, _get(item, "name", ""), _get(item, "arguments", ""))
             elif event_type == "response.function_call_arguments.delta":
                 self._feed(index, "", _get(value, "delta", ""))
+        return None
 
     def _feed(self, index: Any, name: str, arguments: str) -> None:
         if not isinstance(index, int) or index < 0 or index > 31:
@@ -77,7 +105,24 @@ class ReplyStream:
             return
         if name and name != call.name:
             call.name += name
-        if not "return_result".startswith(call.name):
+        if call.name == "execute_python":
+            self.activity = "Preparing tool"
+            # Bound partial JSON parsing even when the rest of the cell is very large.
+            remaining = _MAX_TITLE_JSON - len(call.arguments)
+            if remaining <= 0 or self.tool_title is not None:
+                call.disabled = True
+                return
+            call.arguments += arguments[:remaining]
+            try:
+                parsed = from_json(call.arguments, allow_partial="trailing-strings")
+            except ValueError:
+                return
+            code = parsed.get("code") if isinstance(parsed, dict) else None
+            if isinstance(code, str) and "\n" in code.lstrip():
+                self.tool_title = python_title(code, preview=True)
+                call.disabled = True
+            return
+        if not ("return_result".startswith(call.name) or "execute_python".startswith(call.name)):
             call.disabled = True
             call.arguments = ""
             return
@@ -91,6 +136,7 @@ class ReplyStream:
         call.arguments += arguments
         if call.name != "return_result":
             return
+        self.activity = "Preparing reply"
         try:
             parsed = from_json(call.arguments, allow_partial="trailing-strings")
             # Both result={message:...} and unwrapped message=... are accepted

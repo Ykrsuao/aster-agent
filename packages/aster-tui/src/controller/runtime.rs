@@ -2,6 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
+impl MessageStream {
+    fn write(&mut self, content: &mut String, text: &str, replace: bool) {
+        if replace {
+            self.filter = crate::state::TerminalTextFilter::default();
+            *content = self.filter.feed(text);
+            self.received = content.len();
+            return;
+        }
+        // On a retry the previous preview may already show these bytes. Keep it
+        // steady until the new stream diverges, extends it, or ends early.
+        let delta = self.filter.feed(text);
+        if !content[self.received..].starts_with(&delta) {
+            content.truncate(self.received);
+            content.push_str(&delta);
+        }
+        self.received += delta.len();
+        if self.complete {
+            content.truncate(self.received);
+        }
+    }
+}
+
 impl Controller {
     pub(super) fn local_id(&mut self) -> String {
         self.next_local_id = self.next_local_id.wrapping_add(1);
@@ -1349,13 +1371,9 @@ impl Controller {
                 return self.failure(text);
             }
             if matches!(pending, Pending::Prompt) {
-                self.state.active_turn_id = None;
+                self.clear_active_turn(false);
                 self.state.recovery = self.in_flight.take();
                 self.finish_steering(SteeringState::Interrupted);
-                self.state.notice(
-                    "Input saved for retry. Use /retry to edit it before resending.",
-                    false,
-                );
             }
             if matches!(pending, Pending::NewClose) {
                 self.draft_to_restore = None;
@@ -1430,11 +1448,15 @@ impl Controller {
                 self.prepared()
             }
             Pending::Prompt => {
-                self.state.active_turn_id = None;
                 let reason = result["stopReason"].as_str().unwrap_or("unknown");
                 let cancelled = self.cancelled || reason == "cancelled";
-                if !matches!(reason, "end_turn" | "cancelled") {
+                let stopped = !matches!(reason, "end_turn" | "cancelled");
+                self.clear_active_turn(!cancelled && !stopped);
+                if stopped {
                     self.state.recovery = self.in_flight.take();
+                    self.state.queue_paused = true;
+                    self.state
+                        .notice(format!("Request stopped: {reason}"), true);
                 } else {
                     self.in_flight = None;
                 }
@@ -1443,14 +1465,8 @@ impl Controller {
                 if timed_turn && !cancelled && reason == "end_turn" {
                     if let Some(elapsed) = self.state.last_elapsed {
                         self.state.entries.push(Entry::TurnComplete { elapsed });
+                        self.state.turn_completed_at = Some(std::time::Instant::now());
                     }
-                }
-                if !matches!(reason, "end_turn" | "cancelled") {
-                    self.state
-                        .notice(format!("Request stopped: {reason}"), true);
-                }
-                if !matches!(reason, "end_turn" | "cancelled") {
-                    self.state.queue_paused = true;
                 }
                 self.finish_steering(if cancelled {
                     SteeringState::Cancelled
@@ -1458,7 +1474,13 @@ impl Controller {
                     SteeringState::TurnFinished
                 });
                 let mut actions = self.dismiss_approvals();
-                let ready_actions = self.ready(if cancelled { "Cancelled" } else { "Ready" });
+                let ready_actions = self.ready(if cancelled {
+                    "Cancelled"
+                } else if stopped {
+                    "Request stopped"
+                } else {
+                    "Ready"
+                });
                 if ready_actions.is_empty() {
                     actions.extend(self.send_queued());
                 } else {
@@ -1849,6 +1871,85 @@ impl Controller {
         }
     }
 
+    fn start_message(&mut self, user: bool, status: &str) -> usize {
+        let index = self.state.entries.len();
+        let mut entry = if user {
+            Entry::User(String::new())
+        } else {
+            Entry::Assistant(String::new())
+        };
+        // Only a new foreground reply can take over an interrupted preview.
+        // Replays and late updates to known IDs must keep their own entries.
+        if !user
+            && status != "interrupted"
+            && self.state.phase == Phase::Busy
+            && self.state.active_turn_id.is_some()
+        {
+            if let Some(preview) = &mut self.interrupted_preview {
+                let old = preview.index;
+                if let Entry::Assistant(text) =
+                    std::mem::replace(&mut self.state.entries[old], Entry::Superseded)
+                {
+                    preview.hidden_text = Some(text);
+                }
+                if status == "delta" {
+                    entry = Entry::Assistant(preview.hidden_text.take().unwrap_or_default());
+                    self.interrupted_preview = None;
+                }
+                if self.state.expanded_entries.remove(&old) {
+                    self.state.expanded_entries.insert(index);
+                }
+                if self.state.focus_entry == Some(old) {
+                    self.state.focus_entry = Some(index);
+                }
+            }
+            if status == "delta" {
+                self.state.streaming_entry = Some(index);
+            }
+        }
+        self.state.entries.push(entry);
+        index
+    }
+
+    fn summary_chunk(&mut self, update: &Value) {
+        let status = update["_meta"]["aster"]["summaryState"].as_str();
+        if status == Some("interrupted") {
+            if let Some(stream) = self.summary_stream.take() {
+                if let Some(entry @ Entry::Notice { .. }) = self.state.entries.get_mut(stream.index)
+                {
+                    *entry = Entry::Superseded;
+                }
+            }
+            return;
+        }
+        if self.state.phase != Phase::Busy || self.state.active_turn_id.is_none() {
+            return;
+        }
+        let Some(text) = update["content"]["text"].as_str() else {
+            return;
+        };
+        // Only the bridge's explicitly public summaries belong in the transcript.
+        match status {
+            Some("start") => {
+                let index = self.state.entries.len();
+                self.state.notice(String::new(), false);
+                self.summary_stream = Some(MessageStream {
+                    index,
+                    ..Default::default()
+                });
+            }
+            Some("delta") => {}
+            _ => return,
+        }
+        if let Some(stream) = &mut self.summary_stream {
+            if let Some(Entry::Notice { text: content, .. }) =
+                self.state.entries.get_mut(stream.index)
+            {
+                stream.write(content, text, false);
+            }
+        }
+    }
+
     pub(super) fn message_chunk(&mut self, update: &Value) {
         let Some(text) = update["content"]["text"].as_str() else {
             return;
@@ -1879,18 +1980,12 @@ impl Controller {
             if status == "interrupted" && text.is_empty() {
                 return;
             }
-            let index = self.state.entries.len();
-            self.state.entries.push(if user {
-                Entry::User(String::new())
-            } else {
-                Entry::Assistant(String::new())
-            });
+            let index = self.start_message(user, status);
             self.message_streams.insert(
                 key.clone(),
                 MessageStream {
                     index,
-                    filter: crate::state::TerminalTextFilter::default(),
-                    complete: false,
+                    ..Default::default()
                 },
             );
         }
@@ -1902,23 +1997,29 @@ impl Controller {
         if stream.complete && !replace {
             return;
         }
-        if replace {
-            stream.filter = crate::state::TerminalTextFilter::default();
-        }
-        let visible = stream.filter.feed(text);
-        if let Some(Entry::User(content) | Entry::Assistant(content)) =
+        let Some(Entry::User(content) | Entry::Assistant(content)) =
             self.state.entries.get_mut(stream.index)
-        {
-            if replace {
-                *content = visible;
-            } else {
-                content.push_str(&visible);
-            }
-        }
+        else {
+            return; // A late replacement for a superseded preview.
+        };
         stream.complete = matches!(status, "complete" | "interrupted");
-        if status == "interrupted" {
-            self.state
-                .notice("Response interrupted; the text above is incomplete.", false);
+        stream.write(content, text, replace);
+        if stream.complete && self.state.streaming_entry == Some(stream.index) {
+            self.state.streaming_entry = None;
+            if status == "interrupted" {
+                // Validation and provider retries also send an interruption.
+                // Mark the text incomplete only if the turn ends without a retry.
+                self.interrupted_preview = Some(InterruptedPreview {
+                    index: stream.index,
+                    hidden_text: None,
+                });
+            }
+        } else if status == "interrupted" {
+            self.state.notice(INTERRUPTED_REPLY, false);
+        } else if status == "complete"
+            && self.interrupted_preview.as_ref().map(|p| p.index) == Some(stream.index)
+        {
+            self.interrupted_preview = None;
         }
     }
 
@@ -1978,6 +2079,7 @@ impl Controller {
                     self.state.mode = clean(mode);
                 }
             }
+            "agent_thought_chunk" => self.summary_chunk(update),
             "agent_message_chunk" | "user_message_chunk" => {
                 self.message_chunk(update);
             }

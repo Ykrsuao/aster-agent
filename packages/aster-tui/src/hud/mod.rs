@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use config::{Config, Layout};
+pub(crate) use render::rows_for_screen;
 pub use render::{rows, Row};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -85,6 +86,7 @@ pub struct Limit {
 #[derive(Clone, Debug, Default)]
 pub struct Host {
     pub git: Option<crate::workspace_changes::GitSummary>,
+    pub git_error: Option<String>,
     pub memory: Option<(u64, u64)>,
     pub limits: Vec<Limit>,
     pub cache_expires_at: Option<f64>,
@@ -95,6 +97,13 @@ pub struct Host {
     pub weekly_cost_partial: bool,
     pub notices: Vec<String>,
     pub instruction_files: Vec<String>,
+}
+
+impl Host {
+    fn set_git(&mut self, result: anyhow::Result<Option<crate::workspace_changes::GitSummary>>) {
+        self.git_error = result.as_ref().err().map(|error| format!("Git: {error:#}"));
+        self.git = result.ok().flatten();
+    }
 }
 
 pub struct Hud {
@@ -291,6 +300,23 @@ impl Hud {
         }
     }
 
+    pub fn apply_update(&mut self, update: collect::Update) {
+        match update {
+            collect::Update::Local(mut result) => {
+                if self.generation == result.generation {
+                    result.host.git = self.host.git.take();
+                    result.host.git_error = self.host.git_error.take();
+                }
+                self.collected(*result);
+            }
+            collect::Update::Git(generation, result) => {
+                if self.generation == generation {
+                    self.host.set_git(result);
+                }
+            }
+        }
+    }
+
     fn acknowledge(&mut self, saved: &BTreeMap<String, u64>) {
         self.pending.retain(|item| {
             saved
@@ -380,6 +406,14 @@ impl Hud {
     }
 
     pub fn diagnostics(&self) -> String {
+        let notices = self
+            .host
+            .git_error
+            .iter()
+            .chain(&self.host.notices)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
         format!("HUD settings: {}\n{}\n\nSession usage (including restored model responses):\n{}\n\nGit: {:?}\nHost memory (used/total bytes): {:?}\nRecorded cost today: {:?} USD{} · this week: {:?} USD{}\nExternal quota windows: {:?}\nUsage ledger: {}\nPending usage records: {}\n{}\n{}\n\nMissing provider values are unavailable, including cache expiry and account quotas.\nDay/week costs include usage recorded by this TUI, across workspaces.\n≥ marks a known subtotal with unpriced calls.\n\n/hud set KEY VALUE · /hud show ELEMENT · /hud hide ELEMENT\n/hud details · /hud on · /hud off · /hud reset · /hud undo",
             self.config_path.as_ref().map_or("in-memory".into(), |path| path.display().to_string()),
             serde_json::to_string_pretty(&self.config).unwrap_or_default(),
@@ -389,6 +423,6 @@ impl Hud {
             self.host.weekly_cost,
             if self.host.weekly_cost_partial { " (partial)" } else { "" },
             self.host.limits, self.ledger_path.as_ref().map_or("disabled".into(), |path| path.display().to_string()), self.pending.len(),
-            self.problem.as_deref().unwrap_or("Settings valid"), self.host.notices.join("\n"))
+            self.problem.as_deref().unwrap_or("Settings valid"), notices)
     }
 }

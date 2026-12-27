@@ -129,7 +129,13 @@ Unset the variable to disable the diagnostic output.
 
 ### HUD during session startup
 
-The ACP session sends its first HUD snapshot as soon as the client has registered the session. MCP discovery then continues in the background, so a slow MCP server no longer delays known model, context-window, skill, and zero-usage fields. The first prompt waits for MCP discovery to finish and reports that wait as activity. Exact request tokens, cost, and provider limits remain pending until the model returns them; startup does not estimate those values.
+The ACP session sends its first HUD snapshot after the client registers the session.
+The terminal sets `_meta.aster.prepare` to `true` on `session/new` and
+`session/load`. Known model settings, permissions, skills and initial usage
+appear while the provider SDK loads and MCP servers connect. The first prompt
+can be sent or cancelled during startup. Dispatch waits for both tasks and
+reports the current wait as activity. The HUD updates the context window when
+the endpoint supplies it.
 
 ### Waiting for a reply
 
@@ -181,8 +187,9 @@ Before the first response, `_meta.aster.usagePending: true` and
 zero. `used` is `0`, while `size` preserves a known model capacity. After a model
 switch, the adapter clears the old measurement and publishes the new capacity.
 
-Before creating or loading the live agent, and before adopting a replacement
-model, ACP refreshes optional endpoint metadata. Explicit OpenAI-compatible
+ACP refreshes optional endpoint metadata before the first model request and
+before adopting a replacement model. Ordinary ACP sessions and initial picker
+selections wait for this refresh before opening. Explicit OpenAI-compatible
 routes use one bounded `GET /models` and an exact wire-model ID match. The
 two-second lookup does not perform inference or save configuration; failure
 leaves configured and LiteLLM limits available. Explicit context settings win,

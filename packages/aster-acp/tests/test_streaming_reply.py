@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from acp.schema import AgentMessageChunk, UsageUpdate
+from acp.schema import AgentMessageChunk, AgentThoughtChunk, UsageUpdate
 from aster_acp._streaming_reply import ReplyStream
 from aster_acp.dispatcher import InteractiveSessionDispatcher
 from aster_acp.event_bridge import ACPEventBridge
@@ -137,6 +137,45 @@ async def test_cancelled_scope_disables_inherited_provider_callbacks():
     assert seen == [("reset", None)]
 
 
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_tool_preview_waits_for_an_explicit_complete_first_line(api):
+    stream = ReplyStream(lambda *_: pytest.fail("Tool preview became an answer"))
+    for code, expected in [
+        ("# Progress: 检查文件编码\nprint('private')", "检查文件编码"),
+        ("# internal note\n# Progress: not the first line", None),
+        ("# Progress: unfinished", None),
+        ("# Progress: " + "x" * 121 + "\npass", None),
+    ]:
+        stream.observe("reset", None)
+        if api == "chat":
+            stream.observe(api, chat("", name="execute_"))
+            stream.observe(api, chat("", name="python"))
+        else:
+            stream.observe(
+                api,
+                {
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": {"type": "function_call", "name": "execute_python"},
+                },
+            )
+        assert stream.activity == "Preparing tool"
+        for char in json.dumps({"code": code}):
+            if api == "chat":
+                stream.observe(api, chat(char))
+            else:
+                stream.observe(
+                    api,
+                    {
+                        "type": "response.function_call_arguments.delta",
+                        "output_index": 0,
+                        "delta": char,
+                    },
+                )
+            assert stream.tool_title in (None, expected)
+        assert stream.tool_title == expected
+
+
 class RecordingClient:
     def __init__(self):
         self.updates = []
@@ -242,6 +281,10 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
             )
 
     async def responses(attempt, arguments, name="return_result"):
+        yield {"type": "response.reasoning_text.delta", "delta": "PRIVATE_REASONING"}
+        yield {"type": "response.output_text.delta", "delta": "PRIVATE_PROSE"}
+        yield {"type": "response.reasoning_summary_text.delta", "delta": "检查"}
+        yield {"type": "response.reasoning_summary_text.delta", "delta": "输入"}
         yield {
             "type": "response.output_item.added",
             "output_index": 0,
@@ -320,7 +363,11 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
     agent = CodingAgent(llm=llm, cwd=tmp_path)
     client = RecordingClient()
     bridge = ACPEventBridge(
-        agent, cast(Any, client), "test-session", stream_messages=mode != "legacy"
+        agent,
+        cast(Any, client),
+        "test-session",
+        stream_messages=mode != "legacy",
+        structured_progress=True,
     )
     dispatcher = InteractiveSessionDispatcher(agent)
     persisted = []
@@ -339,7 +386,26 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
         partial = [u for u in client.updates if isinstance(u, AgentMessageChunk)]
         assert [u.content.text for u in partial] == ([] if mode == "legacy" else ["First "])
         assert not persisted
+        summaries = [u for u in client.updates if isinstance(u, AgentThoughtChunk)]
+        expected = ["检查", "输入"] if api == "responses" and mode != "legacy" else []
         if mode in {"inline", "inline_cancel"}:
+            expected *= 2
+        assert [u.content.text for u in summaries] == expected
+        if summaries:
+            assert [u.field_meta["aster"]["summaryState"] for u in summaries[:2]] == [
+                "start",
+                "delta",
+            ]
+        reasons = [
+            u.field_meta["aster"]["tasks"]["waitReason"]
+            for u in client.updates
+            if "tasks" in (u.field_meta or {}).get("aster", {})
+        ]
+        if mode != "legacy":
+            assert "Preparing reply" in reasons
+            assert "Retrying request" not in reasons
+        if mode in {"inline", "inline_cancel"}:
+            assert "Preparing tool" in reasons
             assert len(requests) == 2, "literal Python answer was not redirected to the reply tool"
             assert not (tmp_path / "should-not-run.txt").exists()
         if mode in {"cancel", "inline_cancel"}:
@@ -360,6 +426,18 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
         result = await asyncio.wait_for(task, 10)
         assert isinstance(result, Done)
         assert result.message == text
+        if mode == "retry":
+            assert any(
+                (u.field_meta or {}).get("aster", {}).get("tasks", {}).get("waitReason")
+                == "Retrying request"
+                for u in client.updates
+            )
+        if mode == "retry" and api == "responses":
+            assert [
+                u.field_meta["aster"]["summaryState"]
+                for u in client.updates
+                if isinstance(u, AgentThoughtChunk)
+            ] == ["start", "delta", "interrupted", "start", "delta"]
         messages = [u for u in client.updates if isinstance(u, AgentMessageChunk)]
         assert messages[-1].content.text == text
         metas = [_aster_meta(u) for u in messages]
@@ -448,20 +526,37 @@ async def test_pending_verification_notice_commits_the_existing_reply_preview(tm
 async def test_computed_python_reply_is_delivered_without_another_model_request(
     tmp_path, with_progress
 ):
+    class StreamingTool(FakeLLMClient):
+        async def acall(self, *args, **kwargs):
+            response = await super().acall(*args, **kwargs)
+            tool = response.tool_calls[0]
+            opening, newline, rest = tool.arguments.partition("\\n")
+            emit_stream("chat", chat(opening + newline, name=tool.name))
+            await bridge.flush()
+            previews = [u.content.text for u in client.updates if isinstance(u, AgentThoughtChunk)]
+            assert previews == ([title] if with_progress else [])
+            assert not client.first_reply.is_set()
+            emit_stream("chat", chat(rest))
+            return response
+
     (tmp_path / "computed.txt").write_text("computed result", encoding="utf-8")
+    title = "检查文件内容"
     progress = "Read complete. Sending the computed result."
     code = "text = (await self.shell.read('computed.txt')).text\n"
     if with_progress:
+        code = f"# Progress: {title}\n" + code
         code += f"self.message({progress!r})\n"
     code += "return_result(Done(message=text, explanation='Read the saved result'))"
-    llm = FakeLLMClient.with_tool_call(
+    llm = StreamingTool.with_tool_call(
         "execute_python",
         {"code": code},
         strict_exhaustion=True,
     )
     agent = CodingAgent(llm=llm, cwd=tmp_path)
     client = RecordingClient()
-    bridge = ACPEventBridge(agent, cast(Any, client), "computed-session", stream_messages=True)
+    bridge = ACPEventBridge(
+        agent, cast(Any, client), "computed-session", stream_messages=True, structured_progress=True
+    )
     dispatcher = InteractiveSessionDispatcher(agent)
     try:
         async with bridge.prompt(perf_counter(), "native"):
@@ -469,6 +564,13 @@ async def test_computed_python_reply_is_delivered_without_another_model_request(
         assert isinstance(result, Done)
         assert result.message == "computed result"
         assert llm.call_count == 1
+        if with_progress:
+            assert [
+                u.field_meta["aster"]["summaryState"]
+                for u in client.updates
+                if isinstance(u, AgentThoughtChunk)
+            ] == ["start", "interrupted"]
+            assert any(getattr(u, "title", None) == title for u in client.updates)
         messages = [u for u in client.updates if isinstance(u, AgentMessageChunk)]
         assert [u.content.text for u in messages] == (
             [progress, result.message] if with_progress else [result.message]

@@ -110,6 +110,8 @@ It prioritizes sending, Shift+Tab permissions and F1 help, then adds relevant
 editing and attachment controls as space permits. F1 lists the remaining keys.
 Repeated task status stays in the activity line when it already contains the same
 information; plan progress and background work retain their own summaries.
+The status band shows tool counts next to tokens when space allows. Click the
+counts to inspect tools. The conversation shows each command and its timer.
 The activity timer uses whole seconds, and Esc appears only for a cancellable
 operation when no panel has captured the key.
 Labels and separators are muted; reported values are brighter, with bold accents
@@ -183,8 +185,10 @@ model or provider. The custom row displays literal text and does not execute com
 ### Data sources
 
 Git reports the branch, dirty marker, ahead/behind counts, worktree and conflicts.
-Optional details show modified/added/deleted/untracked file counts and tracked
-line additions/deletions. Git and host reads run outside the rendering loop.
+Optional details show modified/added/deleted/untracked file counts and line
+changes against `HEAD`. Untracked text files count as additions. If the untracked
+scan exceeds 500 files, 8 MiB or two seconds, line totals are unavailable.
+Git and host reads run outside the rendering loop.
 The memory row measures host RAM on native Windows and Linux. Skills show active
 and available skills, registered MCP servers and applicable `AGENTS.md` files
 between the Git root and current workspace directory.
@@ -591,6 +595,8 @@ not saved as submitted history. Shortcut hints sit below it and
 running status sits above it. Inline commands support mouse selection and wheel
 navigation; Ctrl+K, session and search pickers size themselves to their contents.
 `NO_COLOR` uses terminal default colors with text markers and emphasis.
+Set `ASTER_REDUCE_MOTION=1` to disable the welcome animation, activity waves,
+tool spinners and streaming cursor. Replies still appear as they arrive.
 See [reference observations](docs/codex-reference.md) for the version and checks.
 
 ## Steering during execution
@@ -698,11 +704,12 @@ restore its input.
 includes drafts saved before a first message was sent. Select a draft and press
 Enter to restore it.
 
-Restored queues stay paused until Ctrl+S. `/retry` recalls only the current
-conversation's input retained after a failed or interrupted request, including a
-lost connection, for editing before Enter sends it. A confirmed cancellation does
-not create a retry draft; use input history to recall its text. If another draft
-is present, the recovered message goes into the paused queue.
+Restored queues stay paused until Ctrl+S. After a failed or interrupted request,
+including a lost connection, use `/retry` to review the input and attachments
+before sending another prompt. If another draft is present, the recovered
+message goes into the paused queue. Sending a new prompt retires the previous
+retry copy. Press Up to recall earlier prompt text, including failed and
+cancelled prompts, from input history.
 
 `/reconnect` restarts the ACP connection and restores a saved conversation when
 available. Stop an active prompt before reconnecting. After an ambiguous delivery
@@ -889,8 +896,10 @@ purpose comment when supplied and retain their code, output and measured time.
   normal execution behavior. Providers configured with streaming disabled, or
   returning all arguments in one chunk, continue to send whole replies.
   Internal reasoning and Python source are not shown as answer text.
-- Replies render headings, nested lists, quotes, links with visible destinations,
-  fenced code and tables with Unicode column widths. Fenced code hides delimiter
+- Replies render headings, nested lists, quotes, links, fenced code and tables
+  with Unicode column widths. Wide tables wrap the last column or stack labeled
+  fields. If a table folds link destinations, press Ctrl+O to show the full URLs.
+  Searching for a URL also expands its table. Fenced code hides delimiter
   and language-title rows, preserves indentation and blank lines, and highlights
   recognized languages including Rust, Python, JavaScript, JSON and Bash.
   Unknown languages stay readable as plain text; `NO_COLOR` disables syntax colors.

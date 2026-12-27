@@ -2344,7 +2344,9 @@ pub(super) fn overlay(frame: &mut Frame, state: &mut State, p: Palette, hits: &m
                                     task["status"].as_str().unwrap_or("unknown")
                                 ),
                                 clean(task["description"].as_str().unwrap_or("")),
-                                clean(state.tasks["waitReason"].as_str().unwrap_or("")),
+                                clean(state.activity_label(
+                                    state.tasks["waitReason"].as_str().unwrap_or(""),
+                                )),
                             ] {
                                 append(
                                     &mut rows,

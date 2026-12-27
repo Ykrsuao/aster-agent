@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A prepared ACP session can display local model settings before loading the
+# provider SDK. Only clients constructed inside its factory defer transport.
+_defer_http: ContextVar[bool] = ContextVar("aster_defer_http", default=False)
+
 # Optional integration with aster debug handler for LLM call tracking
 # This allows the debug signal handler to show pending LLM calls
 try:

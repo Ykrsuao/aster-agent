@@ -14,10 +14,11 @@ use syntect::{
     },
     parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
 };
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
+    pub columns: usize,
+    pub expanded: bool,
     pub text: Style,
     pub muted: Style,
     pub accent: Style,
@@ -176,7 +177,13 @@ fn links(text: &str) -> HashMap<usize, (usize, usize)> {
     links
 }
 
-fn inline(text: &str, theme: Theme, base: Style, depth: usize) -> Vec<Span<'static>> {
+fn inline(
+    text: &str,
+    theme: Theme,
+    base: Style,
+    depth: usize,
+    show_destinations: bool,
+) -> Vec<Span<'static>> {
     if depth >= 8 {
         return vec![Span::styled(text.to_owned(), base)];
     }
@@ -238,8 +245,12 @@ fn inline(text: &str, theme: Theme, base: Style, depth: usize) -> Vec<Span<'stat
                     theme,
                     base.patch(theme.accent).add_modifier(Modifier::UNDERLINED),
                     depth + 1,
+                    show_destinations,
                 ));
-                if destination != label && !destination.is_empty() {
+                if (show_destinations || label.trim().is_empty())
+                    && destination != label
+                    && !destination.is_empty()
+                {
                     push(&mut spans, format!(" ({destination})"), theme.muted);
                 }
                 offset = end + 1;
@@ -270,7 +281,13 @@ fn inline(text: &str, theme: Theme, base: Style, depth: usize) -> Vec<Span<'stat
                 if body.ends_with(char::is_whitespace) {
                     continue;
                 }
-                spans.extend(inline(body, theme, base.add_modifier(modifier), depth + 1));
+                spans.extend(inline(
+                    body,
+                    theme,
+                    base.add_modifier(modifier),
+                    depth + 1,
+                    show_destinations,
+                ));
                 offset += marker.len() * 2 + end;
                 formatted = true;
                 break;
@@ -372,6 +389,11 @@ fn cells(line: &str) -> Vec<&str> {
     result
 }
 
+pub(crate) fn has_table(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.contains("---") && table_alignment(line).is_some())
+}
+
 fn table_alignment(line: &str) -> Option<Vec<(bool, bool)>> {
     if !line.contains('|') {
         return None;
@@ -386,15 +408,68 @@ fn table_alignment(line: &str) -> Option<Vec<(bool, bool)>> {
         .collect()
 }
 
-fn table(lines: &[&str], alignment: &[(bool, bool)], theme: Theme) -> Vec<Line<'static>> {
-    let rows: Vec<Vec<Vec<Span<'static>>>> = lines
+// When a padded grid cannot fit, keep each field with its heading. Each value
+// stays contiguous so a long link can still be searched and copied across wraps.
+fn table_records(rows: Vec<Vec<Line<'static>>>, theme: Theme) -> Vec<Line<'static>> {
+    // A long heading (including a URL) must not be duplicated for every record.
+    // Use unpadded rows and let the transcript wrap each one normally.
+    if rows.len() == 1
+        || rows[0].iter().any(|heading| {
+            heading.width() > theme.columns / 2
+                || heading.spans.iter().map(|s| s.content.len()).sum::<usize>() > 256
+        })
+    {
+        return rows
+            .into_iter()
+            .map(|row| {
+                let mut line = Line::default();
+                for (index, cell) in row.into_iter().enumerate() {
+                    if index > 0 {
+                        line.push_span(Span::styled(" │ ", theme.muted));
+                    }
+                    line.spans.extend(cell.spans);
+                }
+                line
+            })
+            .collect();
+    }
+    let mut rows = rows.into_iter();
+    let headings = rows.next().unwrap_or_default();
+    let mut result = Vec::new();
+    for row in rows {
+        let mut line = Line::default();
+        for (heading, cell) in headings.iter().zip(row) {
+            if !line.spans.is_empty() {
+                // Keep a short identifier alongside the next field, even if
+                // its value needs to wrap. Start longer fields on a fresh line.
+                if line.width() > theme.columns / 4
+                    && line.width() + 3 + heading.width() + 1 + cell.width() > theme.columns
+                {
+                    result.push(std::mem::take(&mut line));
+                } else {
+                    line.push_span(Span::styled(" · ", theme.muted));
+                }
+            }
+            if !heading.spans.is_empty() {
+                line.spans.extend(heading.spans.iter().cloned());
+                line.push_span(" ");
+            }
+            line.spans.extend(cell.spans);
+        }
+        result.push(line);
+    }
+    result
+}
+
+fn table_cells(lines: &[&str], theme: Theme, show_destinations: bool) -> Vec<Vec<Line<'static>>> {
+    lines
         .iter()
         .enumerate()
         .map(|(index, line)| {
             cells(line)
                 .iter()
                 .map(|cell| {
-                    inline(
+                    Line::from(inline(
                         cell,
                         theme,
                         if index == 0 {
@@ -403,19 +478,66 @@ fn table(lines: &[&str], alignment: &[(bool, bool)], theme: Theme) -> Vec<Line<'
                             theme.text
                         },
                         0,
-                    )
+                        show_destinations,
+                    ))
                 })
                 .collect()
         })
-        .collect();
-    let widths: Vec<usize> = (0..alignment.len())
+        .collect()
+}
+
+fn table_widths(rows: &[Vec<Line<'static>>]) -> Vec<usize> {
+    (0..rows[0].len())
         .map(|column| {
             rows.iter()
-                .map(|row| row[column].iter().map(|s| s.content.width()).sum())
+                .map(|row| row[column].width())
                 .max()
                 .unwrap_or(0)
         })
-        .collect();
+        .collect()
+}
+
+fn table(lines: &[&str], alignment: &[(bool, bool)], theme: Theme) -> Vec<Line<'static>> {
+    let mut rows = table_cells(lines, theme, true);
+    let mut widths = table_widths(&rows);
+    let grid_width = widths.iter().sum::<usize>() + 3 * widths.len().saturating_sub(1);
+    let overflow = grid_width > theme.columns;
+    if overflow && (theme.expanded || rows.len() == 1) {
+        return table_records(rows, theme);
+    }
+    // Keep destinations available through Ctrl+O and search. Small tables and
+    // ordinary Markdown links continue to show the original URL inline.
+    let mut folded = false;
+    if overflow && !theme.expanded && lines.iter().any(|line| line.contains("](")) {
+        let labels = table_cells(lines, theme, false);
+        if labels != rows {
+            folded = true;
+            rows = labels;
+            widths = table_widths(&rows);
+        }
+    }
+    let mut result = table_grid(rows, widths, alignment, theme);
+    if folded {
+        result.push(Line::styled("▸ Show links · Ctrl+O", theme.muted));
+    }
+    result
+}
+
+fn table_grid(
+    rows: Vec<Vec<Line<'static>>>,
+    mut widths: Vec<usize>,
+    alignment: &[(bool, bool)],
+    theme: Theme,
+) -> Vec<Line<'static>> {
+    let Some((last, leading)) = widths.split_last_mut() else {
+        return Vec::new();
+    };
+    let prefix = leading.iter().sum::<usize>() + 3 * leading.len();
+    let available = theme.columns.saturating_sub(prefix);
+    if prefix > theme.columns || (*last > available && available < 12.max(theme.columns / 3)) {
+        return table_records(rows, theme);
+    }
+    *last = (*last).min(available);
     let mut result = Vec::new();
     for (index, row) in rows.into_iter().enumerate() {
         let mut spans = Vec::new();
@@ -423,14 +545,30 @@ fn table(lines: &[&str], alignment: &[(bool, bool)], theme: Theme) -> Vec<Line<'
             if column > 0 {
                 push(&mut spans, " │ ", theme.muted);
             }
-            let padding = widths[column] - content.iter().map(|s| s.content.width()).sum::<usize>();
+            if content.width() > widths[column] {
+                for (n, fragment) in crate::text_selection::wrap(content, widths[column])
+                    .into_iter()
+                    .enumerate()
+                {
+                    if n > 0 {
+                        result.push(Line::from(std::mem::take(&mut spans)));
+                        for width in &widths[..column] {
+                            push(&mut spans, " ".repeat(*width), theme.text);
+                            push(&mut spans, " │ ", theme.muted);
+                        }
+                    }
+                    spans.extend(fragment.line.spans);
+                }
+                continue;
+            }
+            let padding = widths[column] - content.width();
             let (left, right) = match alignment[column] {
                 (true, true) => (padding / 2, padding - padding / 2),
                 (false, true) => (padding, 0),
                 _ => (0, padding),
             };
             push(&mut spans, " ".repeat(left), theme.text);
-            spans.extend(content);
+            spans.extend(content.spans);
             push(&mut spans, " ".repeat(right), theme.text);
         }
         result.push(Line::from(spans));
@@ -498,7 +636,7 @@ fn paragraph(line: &str, theme: Theme) -> Line<'static> {
             }
         }
     }
-    spans.extend(inline(rest, theme, base, 0));
+    spans.extend(inline(rest, theme, base, 0, true));
     Line::from(spans)
 }
 
@@ -771,6 +909,10 @@ pub(crate) fn render_transcript(text: &str, theme: Theme) -> Vec<Line<'static>> 
 
 pub(crate) fn plain_text(text: &str) -> String {
     let theme = Theme {
+        // Search needs the complete text without padding a column to match
+        // one arbitrarily long URL in another row.
+        columns: 0,
+        expanded: true,
         text: Style::default(),
         muted: Style::default(),
         accent: Style::default(),
@@ -799,6 +941,8 @@ mod tests {
 
     fn theme() -> Theme {
         Theme {
+            columns: usize::MAX,
+            expanded: true,
             text: Style::default(),
             muted: Style::default().fg(Color::DarkGray),
             accent: Style::default().fg(Color::Cyan),
@@ -962,6 +1106,8 @@ mod tests {
     fn monochrome_and_unknown_languages_remain_plain_and_literal_box_drawing_survives() {
         let reset = Style::default().fg(Color::Reset).bg(Color::Reset);
         let palette = Theme {
+            columns: usize::MAX,
+            expanded: true,
             text: reset,
             muted: reset,
             accent: reset,
@@ -1066,6 +1212,42 @@ mod tests {
         );
         assert_eq!(lines[0].width(), lines[2].width());
         assert_eq!(lines[2].width(), lines[3].width());
+    }
+
+    #[test]
+    fn oversized_headers_render_once_while_streaming_and_in_search() {
+        let layout = Theme {
+            columns: 42,
+            ..theme()
+        };
+        let title = "资料".repeat(100);
+        let header = format!("| {title} | {title} |\n|---|---|\n");
+        let lines = render_transcript(&header, layout);
+        assert_eq!(lines.len(), 1);
+        let table = format!("{header}{}", "| x | |\n".repeat(25));
+        assert_eq!(
+            plain(&render_transcript(&table, layout))
+                .matches(&title)
+                .count(),
+            2
+        );
+        assert_eq!(plain_text(&table).matches(&title).count(), 2);
+    }
+
+    #[test]
+    fn wide_table_wraps_chinese_in_the_last_column_without_shifting_the_grid() {
+        let source = "| # | 来源 | 内容 |\n|---|---|---|\n| 1 | 文档 | Elon Musk 的中文资料和公司介绍，文章很长。 |\n| 2 | 官网 | 更多 |";
+        let layout = Theme {
+            columns: 38,
+            expanded: false,
+            ..theme()
+        };
+        let rendered = render_transcript(source, layout);
+        assert_eq!(rendered.len(), 5);
+        assert!(rendered.iter().all(|line| line.width() <= layout.columns));
+        assert!(rendered[2].to_string().contains("Elon Musk 的中文资料"));
+        assert!(rendered[3].to_string().starts_with("  │      │ "));
+        assert!(rendered[4].to_string().starts_with("2 │ 官网 │ 更多"));
     }
 
     #[test]

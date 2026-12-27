@@ -401,6 +401,251 @@ fn snapshot(state: &mut State, columns: u16, rows: u16) -> (String, HitAreas) {
     (text, hits)
 }
 
+#[test]
+fn welcome_orbit_animates_without_reflow_or_selectable_glyphs() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.hud.config.layout = crate::hud::Layout::Hidden;
+    state.phase = Phase::Ready;
+    state.reduce_motion = false;
+    for (columns, rows) in [(117, 38), (80, 24), (42, 32), (48, 14)] {
+        state.motion_started = Some(Instant::now() - Duration::from_millis(120));
+        let (first, before) = snapshot(&mut state, columns, rows);
+        state.motion_started = Some(Instant::now() - Duration::from_millis(1330));
+        let (second, after) = snapshot(&mut state, columns, rows);
+        assert_ne!(first, second, "{columns}x{rows}");
+        assert!(after.animation_interval.is_some());
+        assert_eq!(before.cursor, after.cursor);
+        assert_eq!(second.lines().nth(2).unwrap().trim(), "workspace");
+        assert!(Arc::ptr_eq(
+            &before.text_regions[0].document,
+            &after.text_regions[0].document
+        ));
+        if rows >= 24 {
+            assert!(
+                second
+                    .chars()
+                    .any(|c| matches!(c, '\u{2580}'..='\u{259f}' | '\u{2801}'..='\u{28ff}')),
+                "{second}"
+            );
+        }
+    }
+    state.open(Overlay::Help);
+    assert!(snapshot(&mut state, 117, 38).1.animation_interval.is_none());
+}
+
+#[test]
+fn native_welcome_fits_the_screen_and_rejects_stale_frames() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.phase = Phase::Ready;
+    state.monochrome = false;
+    state.reduce_motion = false;
+    state.terminal_graphics = crate::terminal_input::GraphicsCapabilities {
+        sixel: true,
+        cell_pixels: crate::terminal_image::CellPixels::new(9, 17),
+        sixel_display_mode: Some(false),
+    };
+    snapshot(&mut state, 112, 32);
+    let first = state.terminal_image.take_request().unwrap();
+    snapshot(&mut state, 80, 24);
+    let resized = state.terminal_image.take_request().unwrap();
+    assert!(!state.terminal_image.complete(first.render()));
+    assert!(state.terminal_image.complete(resized.render()));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let hits = render(&mut terminal, &mut state).unwrap();
+    assert_eq!(hits.image_areas.len(), 1);
+    let area = hits.image_areas[0];
+    assert_eq!(area.intersection(hits.transcript), area);
+    let image = state.terminal_image.ready().unwrap();
+    assert_eq!(
+        (image.pixel_width, image.pixel_height),
+        (9 * area.width, 17 * area.height)
+    );
+    assert!(hits.text_regions[0].excluded.contains(&area));
+    assert!(terminal.backend().buffer()[(area.x, area.y)]
+        .symbol()
+        .contains("\x1bP"));
+    render(&mut terminal, &mut state).unwrap();
+    assert!(state.terminal_image.take_request().is_none());
+    state.open(Overlay::Help);
+    let overlay = render(&mut terminal, &mut state).unwrap();
+    assert!(overlay.image_areas.is_empty());
+    assert!(state.terminal_image.ready().is_none());
+}
+
+#[test]
+fn status_changes_and_timer_digits_keep_the_wave_in_place() {
+    use crate::hud::Layout;
+
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.phase = Phase::Busy;
+    state.active_turn_id = Some("turn".into());
+    state.reduce_motion = false;
+    let wave = |state: &mut State, columns| {
+        let (screen, hits) = snapshot(state, columns, 24);
+        let status = screen
+            .lines()
+            .nth(usize::from(hits.composer.y - 1))
+            .unwrap();
+        status
+            .chars()
+            .enumerate()
+            .filter_map(|(x, ch)| ('⠁'..='⣿').contains(&ch).then_some(x))
+            .collect::<Vec<_>>()
+    };
+    for (layout, columns, length) in [
+        (Layout::Compact, 86, 24),
+        (Layout::Codex, 86, 24),
+        (Layout::Compact, 44, 5),
+    ] {
+        state.hud.config.layout = layout;
+        state.status = "Waiting for model".into();
+        state.started = Some(Instant::now() - Duration::from_secs(9));
+        let waiting = wave(&mut state, columns);
+        assert_eq!(waiting.len(), length);
+        state.started = Some(Instant::now() - Duration::from_secs(10));
+        assert_eq!(wave(&mut state, columns), waiting);
+        state.status = "Executing Python".into();
+        assert_eq!(wave(&mut state, columns), waiting);
+        state.status = "Response ready".into();
+        state.entries.push(Entry::Assistant("hello".into()));
+        state.streaming_entry = Some(0);
+        assert_eq!(wave(&mut state, columns), waiting);
+        state.streaming_entry = None;
+        state.entries.clear();
+    }
+}
+
+#[test]
+fn native_activity_wave_stays_in_the_status_gap_and_yields_to_copy_feedback() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.phase = Phase::Busy;
+    state.status = "Waiting for model".into();
+    state.active_turn_id = Some("turn".into());
+    state.monochrome = false;
+    state.reduce_motion = false;
+    state.hud.config.layout = crate::hud::Layout::Compact;
+    state.terminal_graphics = crate::terminal_input::GraphicsCapabilities {
+        sixel: true,
+        cell_pixels: crate::terminal_image::CellPixels::new(9, 17),
+        sixel_display_mode: Some(false),
+    };
+    let mut terminal = Terminal::new(TestBackend::new(64, 24)).unwrap();
+    state.motion_started = Some(Instant::now() - Duration::from_secs(1));
+    let hits = render(&mut terminal, &mut state).unwrap();
+    let [area] = hits.image_areas.as_slice() else {
+        panic!("expected a single star on the wave");
+    };
+    assert_eq!(
+        (area.y, area.width, area.height),
+        (hits.composer.y - 1, 3, 1)
+    );
+    assert!(hits.text_regions[0].excluded.contains(area));
+    let buf = terminal.backend().buffer();
+    assert!(buf[(area.x, area.y)].symbol().contains("\x1bP0;1q"));
+    let right: String = (area.right()..64)
+        .map(|x| buf[(x, area.y)].symbol())
+        .collect();
+    assert!(right
+        .chars()
+        .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)));
+    assert!(right.ends_with("[Esc] Stop"));
+
+    state.confirm_copy(5);
+    let copied = render(&mut terminal, &mut state).unwrap();
+    assert!(copied.image_areas.is_empty());
+    let buf = terminal.backend().buffer();
+    let status: String = (0..64).map(|x| buf[(x, area.y)].symbol()).collect();
+    assert!(status.ends_with("copied 5 chars to clipboard"));
+    assert!(!status.contains("\x1bP"));
+    state.copy_confirmation = None;
+    state.motion_started = Some(Instant::now() - Duration::from_millis(1600));
+    let restored = render(&mut terminal, &mut state).unwrap();
+    assert!(restored.image_areas[0].x > area.x);
+    assert_eq!(restored.cursor, hits.cursor);
+    state.motion_started = Some(Instant::now());
+    let between = render(&mut terminal, &mut state).unwrap();
+    assert!(between.image_areas.is_empty());
+    let buf = terminal.backend().buffer();
+    for x in restored.image_areas[0].left()..restored.image_areas[0].right() {
+        let symbol = buf[(x, area.y)].symbol();
+        assert!(symbol
+            .chars()
+            .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)));
+    }
+}
+
+#[test]
+fn thinking_keeps_the_reply_row_clear_and_cursor_follows_wide_text() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.hud.config.layout = crate::hud::Layout::Compact;
+    state.phase = Phase::Busy;
+    state.active_turn_id = Some("turn".into());
+    state.status = "Waiting for model".into();
+    state.entries.push(Entry::User("hello".into()));
+    state.reduce_motion = false;
+    let (waiting, before) = snapshot(&mut state, 80, 24);
+    assert!(waiting.contains("Thinking"));
+    assert!(!waiting.contains("Waiting for model"));
+    let has_wave = |screen: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains("[Esc] Stop"))
+            .expect("the stop shortcut stays visible")
+            .chars()
+            .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+    };
+    assert!(has_wave(&waiting));
+
+    state.entries.push(Entry::Assistant("中文🦀".into()));
+    state.streaming_entry = Some(1);
+    state.status = "Response ready".into();
+    let (live, after) = snapshot(&mut state, 80, 24);
+    assert!(live.contains("Streaming reply"));
+    let reply_row = live
+        .lines()
+        .position(|line| line.starts_with("• 中文"))
+        .unwrap();
+    assert!(waiting.lines().nth(reply_row).unwrap().trim().is_empty());
+    let reply = live.lines().nth(reply_row).unwrap().trim_end();
+    assert_eq!(reply.strip_prefix("• 中文🦀").unwrap().chars().count(), 1);
+    assert_eq!(before.cursor, after.cursor);
+    assert!(!reply.contains('✦'));
+
+    state.reduce_motion = true;
+    let (still, reduced) = snapshot(&mut state, 80, 24);
+    assert!(reduced.animation_interval.is_none());
+    assert_eq!(still.lines().nth(reply_row).unwrap().trim_end(), "• 中文🦀");
+    assert!(Arc::ptr_eq(
+        &after.text_regions[0].document,
+        &reduced.text_regions[0].document
+    ));
+    assert!(!has_wave(&still));
+}
+
+#[test]
+fn monochrome_tool_spinner_stops_when_work_finishes() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.phase = Phase::Busy;
+    state.monochrome = true;
+    state.reduce_motion = false;
+    state.entries.push(Entry::Tool(Tool {
+        status: "in_progress".into(),
+        ..tool()
+    }));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let hits = render(&mut terminal, &mut state).unwrap();
+    let row = hits.tool_rows[0].0.y;
+    let spinner = &terminal.backend().buffer()[(0, row)];
+    assert_ne!(spinner.symbol(), "•");
+    assert_eq!(spinner.fg, Color::Reset);
+    assert!(hits.animation_interval.is_some());
+    state.phase = Phase::Ready;
+    state.entries[0] = Entry::Tool(tool());
+    let done = render(&mut terminal, &mut state).unwrap();
+    assert!(done.animation_interval.is_none());
+    assert_eq!(terminal.backend().buffer()[(0, row)].symbol(), "•");
+}
+
 fn saved_drafts_state() -> State {
     use crate::drafts::{DraftSnapshot, LoadedDraft};
 
@@ -1298,6 +1543,53 @@ fn composer_footer_keeps_permissions_and_help_reachable_at_narrow_widths() {
 }
 
 #[test]
+fn active_plan_keeps_the_live_action_and_elapsed_time_visible() {
+    use crate::hud::Layout;
+
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.phase = Phase::Busy;
+    state.active_turn_id = Some("turn".into());
+    state.started = Some(Instant::now() - Duration::from_secs(4));
+    state.hud.config.language = "zh".into();
+    state.entries.push(Entry::User("请检查配置".into()));
+    state.tasks = serde_json::json!({
+        "currentTask":"检查配置", "steps":[{"title":"检查配置","status":"in_progress"}]
+    });
+    for (reason, expected) in [
+        ("Waiting for model", "正在思考"),
+        ("Preparing tool", "正在准备工具"),
+        ("读取项目配置", "读取项目配置"),
+        ("Running command: check", "正在执行命令"),
+        ("Retrying request", "正在重试请求"),
+        ("Preparing reply", "正在组织回复"),
+    ] {
+        state.status = format!("检查配置 · {reason}");
+        state.tasks["waitReason"] = serde_json::json!(reason);
+        for (layout, columns) in [
+            (Layout::Band, 90),
+            (Layout::Compact, 36),
+            (Layout::Codex, 24),
+        ] {
+            state.hud.config.layout = layout;
+            let (text, hits) = snapshot(&mut state, columns, 32);
+            let row = text.lines().nth(usize::from(hits.composer.y - 1)).unwrap();
+            assert!(row.contains(expected) && row.contains("4s"), "{row}");
+            assert_eq!(text.matches(expected).count(), 1, "{text}");
+        }
+    }
+    state.entries.push(Entry::Tool(tool()));
+    state.status = "Waiting for model".into();
+    assert!(snapshot(&mut state, 80, 24).0.contains("正在分析结果"));
+    state.entries.push(Entry::Assistant("正在回复".into()));
+    state.streaming_entry = Some(2);
+    assert!(snapshot(&mut state, 80, 24).0.contains("正在生成回复"));
+    state.status = "Waiting for execution approval".into();
+    assert!(snapshot(&mut state, 80, 24)
+        .0
+        .contains("Waiting for execution approval"));
+}
+
+#[test]
 fn task_status_is_not_repeated_below_the_composer() {
     let mut state = State::new("workspace".into(), "model".into(), false);
     state.hud.config.layout = crate::hud::Layout::Compact;
@@ -1309,7 +1601,8 @@ fn task_status_is_not_repeated_below_the_composer() {
     state.editor.insert_str("keep this draft");
     for height in [10, 24] {
         let (text, _) = snapshot(&mut state, 100, height);
-        assert_eq!(text.matches("Waiting for model").count(), 1, "{text}");
+        assert_eq!(text.matches("Thinking").count(), 1, "{text}");
+        assert!(!text.contains("Waiting for model"), "{text}");
     }
     state.tasks["steps"] = serde_json::json!([{"title":"Review layout", "status":"in_progress"}]);
     let (text, _) = snapshot(&mut state, 100, 24);
@@ -1329,7 +1622,102 @@ fn task_status_is_not_repeated_below_the_composer() {
     state.tasks["currentTask"] = serde_json::json!(current);
     state.status = format!("{current} · Waiting for model");
     let (text, _) = snapshot(&mut state, 48, 24);
-    assert!(text.contains("Waiting for model"), "{text}");
+    assert!(text.contains("Thinking"), "{text}");
+    assert!(!text.contains("Waiting for model"), "{text}");
+}
+
+#[test]
+fn long_command_appears_once_and_keeps_the_status_band_steady() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.hud.config.layout = crate::hud::Layout::Band;
+    state.hud.config.elements = vec![
+        "tools".into(),
+        "tasks".into(),
+        "tokens".into(),
+        "session".into(),
+    ];
+    state.hud.details_open = true;
+    state.hud.telemetry.tokens.input = Some(2000);
+    state.hud.telemetry.latest.responded_at = Some(chrono::Local::now().timestamp() as f64);
+    state.hud.config.max_rows = 2;
+    state.phase = Phase::Busy;
+    state.active_turn_id = Some("turn".into());
+    state.started = Some(Instant::now());
+    state.status = "Waiting for model".into();
+    state.tasks = serde_json::json!({"waitReason": state.status});
+    let (_, waiting) = snapshot(&mut state, 112, 32);
+    state.entries.push(Entry::Tool(tool()));
+    let command = format!("curl https://example.org/?q={}", "x".repeat(180));
+    state.entries.push(Entry::Tool(Tool {
+        id: "fetch".into(),
+        title: format!("$ {command}"),
+        status: "in_progress".into(),
+        ..tool()
+    }));
+    state.status = format!("Running command: {command}");
+    state.tasks = serde_json::json!({"waitReason": state.status});
+    let (text, active) = snapshot(&mut state, 112, 32);
+    assert_eq!(text.matches("curl").count(), 1, "{text}");
+    assert!(
+        text.contains("Running command") && text.contains("[Esc] Stop"),
+        "{text}"
+    );
+    assert!(text.contains("Tools ◐ 1 · ✓ 1"), "{text}");
+    assert!(
+        text.contains("last model call") && !text.contains("More details"),
+        "{text}"
+    );
+    assert_eq!(waiting.composer, active.composer);
+    assert_eq!(waiting.cursor, active.cursor);
+    let [(tokens, "/hud info"), (tools, "/tools"), (_, "/hud info")] = active.hud_rows.as_slice()
+    else {
+        panic!("unexpected hit areas: {:?}", active.hud_rows);
+    };
+    assert_eq!(tokens.y, tools.y);
+    assert_eq!(tokens.right(), tools.x);
+    let summary = text.lines().nth(tools.y as usize).unwrap();
+    assert_eq!(
+        tools.x as usize,
+        width(summary.split_once("Tools").unwrap().0)
+    );
+}
+
+#[test]
+fn recoverable_outcomes_use_distinct_markers_without_a_duplicate_status() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.hud.config.layout = crate::hud::Layout::Band;
+    state.hud.config.elements = vec!["tasks".into()];
+    state.phase = Phase::Ready;
+    state.last_elapsed = Some(3.0);
+    state.entries.push(Entry::User("搜索马斯克".into()));
+    state.monochrome = false;
+    let p = Palette::new(false);
+    for (status, reason, marker, color) in [
+        ("Request failed", "Response failed", "!", p.red),
+        ("Cancelled", "Cancelled", "−", p.muted),
+        ("Request stopped", "", "!", p.amber),
+    ] {
+        state.status = status.into();
+        state.tasks = serde_json::json!({"waitReason":reason});
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let hits = render(&mut terminal, &mut state).unwrap();
+        let y = hits.composer.y - 1;
+        let buf = terminal.backend().buffer();
+        let line: String = (0..80).map(|x| buf[(x, y)].symbol()).collect();
+        assert_eq!(line.trim(), format!("{marker} {status} · 3s"));
+        assert_eq!(buf[(0, y)].fg, color);
+        assert!(hits.hud_rows.is_empty());
+    }
+    state.monochrome = true;
+    state.status = "Request failed".into();
+    state.tasks = serde_json::json!({"waitReason":"Response failed"});
+    let (text, hits) = snapshot(&mut state, 24, 16);
+    assert!(
+        text.contains("! Failed") && hits.hud_rows.is_empty(),
+        "{text}"
+    );
+    state.tasks["currentTask"] = serde_json::json!("Check results");
+    assert!(snapshot(&mut state, 80, 24).0.contains("Check results"));
 }
 
 #[test]
@@ -1374,6 +1762,95 @@ fn expanded_full_hud_keeps_activity_rows_at_a_stable_height() {
 }
 
 #[test]
+fn ready_divider_fades_once_without_moving_text_or_the_cursor() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.hud.config.layout = crate::hud::Layout::Band;
+    state.phase = Phase::Ready;
+    state.status = "Ready".into();
+    state.last_elapsed = Some(65.7);
+    state.entries.push(Entry::TurnComplete { elapsed: 65.7 });
+    state.monochrome = false;
+    state.reduce_motion = false;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let idle = render(&mut terminal, &mut state).unwrap();
+    assert!(idle.animation_interval.is_none());
+    let row = idle.composer.y - 1;
+    let baseline = terminal.backend().buffer().clone();
+    let check = &baseline[(0, row)];
+    assert_eq!(check.symbol(), "✓");
+    assert_eq!(check.fg, Color::Rgb(136, 221, 201));
+    let line: String = (0..80).map(|x| baseline[(x, row)].symbol()).collect();
+    assert!(!snapshot(&mut state, 80, 24).0.contains("Worked for"));
+    assert!(line.starts_with("✓ Ready  ─"));
+    assert!(line.ends_with("─  1m 5s"));
+    assert!(line.contains("╴✦╶"));
+    assert!((0..80).all(|x| baseline[(x, row)].bg == Color::Reset));
+    state.turn_completed_at = Some(Instant::now() - Duration::from_millis(240));
+    let active = render(&mut terminal, &mut state).unwrap();
+    assert!(active.animation_interval.is_some());
+    assert_eq!(idle.cursor, active.cursor);
+    assert!(Arc::ptr_eq(
+        &idle.text_regions[0].document,
+        &active.text_regions[0].document
+    ));
+    let lit = terminal.backend().buffer();
+    for x in 0..80 {
+        assert_eq!(lit[(x, row)].symbol(), baseline[(x, row)].symbol());
+    }
+    let star = line.chars().position(|ch| ch == '✦').unwrap() as u16;
+    assert_ne!(lit[(star, row)].fg, baseline[(star, row)].fg);
+    state.turn_completed_at = Some(Instant::now() - Duration::from_secs(2));
+    let done = render(&mut terminal, &mut state).unwrap();
+    assert!(done.animation_interval.is_none());
+    assert_eq!(terminal.backend().buffer(), &baseline);
+    state.turn_completed_at = Some(Instant::now());
+    state.reduce_motion = true;
+    let still = render(&mut terminal, &mut state).unwrap();
+    assert!(still.animation_interval.is_none());
+    assert_eq!(terminal.backend().buffer(), &baseline);
+    state.reduce_motion = false;
+    state.status = "Cancelled".into();
+    let (cancelled, hits) = snapshot(&mut state, 80, 24);
+    assert!(cancelled.contains("Cancelled"));
+    assert!(cancelled.contains("Worked for 1m 5s"));
+    assert!(hits.animation_interval.is_none());
+}
+
+#[test]
+fn narrow_and_monochrome_ready_rows_keep_the_duration_inline() {
+    let mut state = State::new("workspace".into(), "model".into(), false);
+    state.hud.config.layout = crate::hud::Layout::Compact;
+    state.phase = Phase::Ready;
+    state.status = "Ready".into();
+    state.last_elapsed = Some(7.3);
+    state.entries.push(Entry::TurnComplete { elapsed: 7.3 });
+    state.reduce_motion = false;
+    state.turn_completed_at = Some(Instant::now());
+    for (columns, mono) in [
+        (12, false),
+        (18, false),
+        (27, false),
+        (34, true),
+        (80, true),
+    ] {
+        state.monochrome = mono;
+        let mut terminal = Terminal::new(TestBackend::new(columns, 24)).unwrap();
+        let hits = render(&mut terminal, &mut state).unwrap();
+        let y = hits.composer.y - 1;
+        let mut line = String::new();
+        for x in 0..columns {
+            let cell = &terminal.backend().buffer()[(x, y)];
+            if mono {
+                assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+            }
+            line.push_str(cell.symbol());
+        }
+        assert_eq!(line.trim_end(), "✓ Ready · 7s");
+        assert!(hits.animation_interval.is_none());
+    }
+}
+
+#[test]
 fn activity_timer_uses_stable_whole_seconds() {
     let mut state = State::new("workspace".into(), "model".into(), false);
     state.phase = Phase::Ready;
@@ -1393,8 +1870,8 @@ fn activity_status_keeps_actions_visible_on_narrow_rows() {
     for columns in [22, 34, 40, 62] {
         let line = activity_status_line(
             Rect::new(0, 0, columns, 1),
-            "● Waiting for model",
-            "Waiting",
+            "● Thinking",
+            "Thinking",
             Some("5s"),
             &actions,
             Style::default(),
@@ -1408,7 +1885,7 @@ fn activity_status_keeps_actions_visible_on_narrow_rows() {
         assert!(text.contains("Esc"), "{columns} columns: {text}");
         assert!(text.contains("5s"), "{columns} columns: {text}");
         assert_eq!(
-            text.starts_with("Waiting"),
+            text.starts_with("Thinking"),
             columns < 42,
             "{columns} columns: {text}"
         );
@@ -1628,6 +2105,8 @@ fn copy_confirmation_is_above_the_composer_and_restores_the_covered_row() {
                 let mut state = State::new("workspace".into(), "model".into(), false);
                 state.phase = phase;
                 state.monochrome = monochrome;
+                // Compare the restored row without the busy waveform advancing between frames.
+                state.reduce_motion = true;
                 state.status = "Ready".into();
                 state.editor.insert_str("keep draft");
                 state.entries.push(Entry::Tool(tool()));
@@ -1742,7 +2221,7 @@ fn task_and_help_hints_use_escape_to_stop_and_double_ctrl_c_to_exit() {
     state.started = Some(Instant::now() - Duration::from_secs(5));
     let (text, _) = snapshot(&mut state, 100, 30);
     assert!(text.contains("[Esc] Stop"));
-    assert!(text.contains("● Waiting for model · 5s"));
+    assert!(text.contains("● Thinking · 5s"));
     assert!(!text.to_lowercase().contains("ctrl+c to stop"));
     for (columns, expected_action, expected_elapsed) in [
         (24, "Esc", "5s"),
@@ -1753,7 +2232,7 @@ fn task_and_help_hints_use_escape_to_stop_and_double_ctrl_c_to_exit() {
         let (text, _) = snapshot(&mut state, columns, 30);
         let activity = text
             .lines()
-            .find(|line| line.contains("Waiting") || line.contains("Waiting for model"))
+            .find(|line| line.contains("Thinking"))
             .unwrap_or_default();
         assert!(
             activity.contains(expected_action),

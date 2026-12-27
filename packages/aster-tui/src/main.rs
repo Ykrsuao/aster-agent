@@ -293,7 +293,7 @@ struct PendingRollback {
 
 #[derive(Default)]
 struct IoTasks {
-    hud: Option<tokio::task::JoinHandle<aster_tui::hud::collect::Collected>>,
+    hud: tokio::task::JoinSet<aster_tui::hud::collect::Update>,
     paste: Option<PendingPaste>,
     copy: Option<PendingCopy>,
     clipboard_requests: VecDeque<ClipboardIntent>,
@@ -310,9 +310,6 @@ struct IoTasks {
 
 impl Drop for IoTasks {
     fn drop(&mut self) {
-        if let Some(pending) = &self.hud {
-            pending.abort();
-        }
         if let Some(pending) = &self.files {
             pending.task.abort();
         }
@@ -1147,21 +1144,20 @@ async fn run(
             last_draw = Instant::now();
         }
         start_terminal_image(&mut controller.state, &mut tasks);
-        if tasks.hud.is_none() {
+        if tasks.hud.is_empty() {
             if let Some(request) = controller
                 .state
                 .hud
                 .collect_request(&controller.state.workspace, false)
             {
-                tasks.hud = Some(tokio::spawn(aster_tui::hud::collect::sample(request)));
+                aster_tui::hud::collect::start(&mut tasks.hud, request);
             }
         }
         tokio::select! {
-            result = async { tasks.hud.as_mut().expect("pending HUD collection").await }, if tasks.hud.is_some() => {
-                tasks.hud.take();
+            Some(result) = tasks.hud.join_next(), if !tasks.hud.is_empty() => {
                 match result {
-                    Ok(result) => controller.state.hud.collected(result),
-                    Err(error) => controller.state.hud.host.notices = vec![format!("HUD collector: {error}")],
+                    Ok(update) => controller.state.hud.apply_update(update),
+                    Err(error) => controller.state.hud.host.notices.push(format!("HUD collector: {error}")),
                 }
                 dirty = true;
             },
@@ -1235,6 +1231,7 @@ async fn run(
                 if exit_confirmation != controller.state.exit_confirmation
                     || escape_confirmation != controller.state.escape_confirmation
                     || copy_confirmation != controller.state.copy_confirmation
+                    || hits.animation_interval.is_some_and(|interval| last_draw.elapsed() >= interval)
                     || (controller.state.busy() && last_draw.elapsed() >= Duration::from_millis(100))
                     || (controller.state.hud.config.layout != aster_tui::hud::Layout::Hidden
                         && last_draw.elapsed() >= Duration::from_secs(1)) {

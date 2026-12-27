@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Annotated, Any, cast
 from uuid import uuid4
 
@@ -33,12 +34,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _auto_tracing_attempted = False
+_defer_auto_tracing: ContextVar[bool] = ContextVar("aster_defer_auto_tracing", default=False)
 
 
 def _try_auto_enable_tracing() -> None:
     """Auto-enable OTLP tracing if the viewer is reachable. Called once per process."""
     global _auto_tracing_attempted
-    if _auto_tracing_attempted:
+    if _auto_tracing_attempted or _defer_auto_tracing.get():
         return
     _auto_tracing_attempted = True
     try:

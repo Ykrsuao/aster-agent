@@ -101,8 +101,7 @@ class ResponsesClient(UnifiedLLM):
         super().__init__(model, media_inputs=media_inputs, context_window=context_window, **config)
         self.retry_config = retry_config or RetryConfig()
         self.cache_breakpoint = cache_breakpoint
-        self._http_config = http_config or HttpConfig()
-        self._http = _ClientHttp.for_responses(self.model, self.config, self._http_config)
+        self._init_http(_ClientHttp.for_responses, http_config)
 
     def _prepare_call_config(self, overrides: dict[str, Any]) -> dict[str, Any]:
         params = super()._prepare_call_config(overrides)

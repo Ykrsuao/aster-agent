@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-//! Bounded, worker-ready Sixel previews for the attachment inspector.
+//! Bounded, worker-ready Sixel images for the terminal.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -18,7 +18,7 @@ use ratatui::{
 };
 
 use crate::attachments::{Attachment, MAX_IMAGE_BYTES};
-use crate::image_preview::decode_png_pixels;
+use crate::image_preview::{decode_png_pixels, Thumbnail};
 
 const MAX_PIXEL_DIMENSION: usize = 1024;
 const MAX_SIXEL_BYTES: usize = 8 * 1024 * 1024;
@@ -42,12 +42,17 @@ impl CellPixels {
 /// replace the result of a more recent attachment or resize request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderKey {
-    content: u64,
-    encoded_len: usize,
+    source: Source,
     max_width: usize,
     max_height: usize,
     cell_pixels: CellPixels,
     background: [u8; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    Png { content: u64, encoded_len: usize },
+    Welcome,
 }
 
 impl RenderKey {
@@ -62,7 +67,13 @@ impl RenderKey {
 #[derive(Debug)]
 pub struct RenderRequest {
     key: RenderKey,
-    attachment: Attachment,
+    source: RenderSource,
+}
+
+#[derive(Debug)]
+enum RenderSource {
+    Png(Attachment),
+    Welcome(fn(usize, usize) -> Thumbnail),
 }
 
 impl RenderRequest {
@@ -73,7 +84,13 @@ impl RenderRequest {
     /// Run outside the UI loop: PNG decoding and palette encoding can both be
     /// substantial work. This method performs no terminal or filesystem I/O.
     pub fn render(self) -> RenderResult {
-        let result = encode(&self.attachment, &self.key);
+        let result = match self.source {
+            RenderSource::Png(attachment) => encode(&attachment, &self.key),
+            RenderSource::Welcome(draw) => {
+                let pixels = draw(self.key.max_width, self.key.max_height);
+                encode_pixels(pixels, &self.key)
+            }
+        };
         RenderResult {
             key: self.key,
             result,
@@ -153,13 +170,48 @@ impl PreviewCache {
         let mut hasher = DefaultHasher::new();
         data.hash(&mut hasher);
         let key = RenderKey {
-            content: hasher.finish(),
-            encoded_len: data.len(),
+            source: Source::Png {
+                content: hasher.finish(),
+                encoded_len: data.len(),
+            },
             max_width,
             max_height,
             cell_pixels,
             background,
         };
+        self.request(key, || RenderSource::Png(attachment.clone()))
+    }
+
+    /// Rasterize the illustration once per terminal geometry, on the same worker
+    /// as attachment previews. Animation uses the surrounding character cells.
+    pub(crate) fn welcome(
+        &mut self,
+        area: Rect,
+        cell_pixels: CellPixels,
+        background: [u8; 3],
+        draw: fn(usize, usize) -> Thumbnail,
+    ) -> Result<PreviewState<'_>, String> {
+        let key = RenderKey {
+            source: Source::Welcome,
+            max_width: usize::from(area.width) * usize::from(cell_pixels.width),
+            max_height: usize::from(area.height) * usize::from(cell_pixels.height),
+            cell_pixels,
+            background,
+        };
+        if !(64..=MAX_PIXEL_DIMENSION).contains(&key.max_width)
+            || !(32..=MAX_PIXEL_DIMENSION).contains(&key.max_height)
+        {
+            self.hide();
+            return Ok(PreviewState::Unsupported);
+        }
+        self.request(key, || RenderSource::Welcome(draw))
+    }
+
+    fn request(
+        &mut self,
+        key: RenderKey,
+        source: impl FnOnce() -> RenderSource,
+    ) -> Result<PreviewState<'_>, String> {
         self.desired = Some(key.clone());
         if self.entry.as_ref().is_some_and(|entry| entry.key == key) {
             self.pending = None;
@@ -173,7 +225,7 @@ impl PreviewCache {
             self.pending = Some(key.clone());
             self.queued = Some(RenderRequest {
                 key,
-                attachment: attachment.clone(),
+                source: source(),
             });
         }
         Ok(PreviewState::Pending)
@@ -222,12 +274,54 @@ pub struct SixelImage {
     /// Reserved cell footprint, including a guard for a one-column image.
     pub columns: u16,
     pub rows: u16,
-    background: [u8; 3],
+    background: Color,
     sequence: String,
 }
 
 impl SixelImage {
-    /// Render after the inspector's text, and only while it is the top overlay.
+    /// An animated row already has a palette. Skip photo quantization and keep
+    /// the attachment and welcome preview worker free for larger images.
+    pub(crate) fn indexed_row(
+        columns: u16,
+        cells: CellPixels,
+        pixels: &[u8],
+        palette: &[[u8; 3]],
+    ) -> Option<Self> {
+        let width = usize::from(columns) * usize::from(cells.width);
+        let height = usize::from(cells.height);
+        if columns < 2
+            || !(1..=MAX_PIXEL_DIMENSION).contains(&width)
+            || !(MIN_SIXEL_HEIGHT..=MAX_PIXEL_DIMENSION).contains(&height)
+            || pixels.len() != width * height
+            || !(1..=255).contains(&palette.len())
+        {
+            return None;
+        }
+        // P2=1 leaves unpainted dots transparent over the terminal background.
+        // Index 255 is outside the palette, so the encoder skips it.
+        let mut data = BoundedOutput(b"\x1bP0;1".to_vec());
+        let mut output = SixelOutput::new(&mut data);
+        output.set_skip_dcs_envelope(true);
+        output.encode_header(width as i32, height as i32).ok()?;
+        output
+            .encode_body(
+                pixels,
+                width as i32,
+                height as i32,
+                palette.as_flattened(),
+                palette.len(),
+                -1,
+                false,
+                None,
+            )
+            .ok()?;
+        output.encode_footer().ok()?;
+        data.0.extend_from_slice(b"\x1b\\");
+        let data = std::str::from_utf8(&data.0).ok()?;
+        framed_image(data, width, height, cells, Color::Reset).ok()
+    }
+
+    /// Render after the underlying text, with the entire footprint reserved.
     /// The caller must first select Sixel scrolling mode (DECSDM reset), which
     /// places the image at the current cursor rather than the page origin.
     pub fn render(&self, area: Rect, buffer: &mut Buffer) {
@@ -248,10 +342,9 @@ impl SixelImage {
             }
         }
         if let Some(cell) = buffer.cell_mut((area.x, area.y)) {
-            let [r, g, b] = self.background;
             // An escape sequence occupies one diff cell, regardless of its text length.
             cell.set_symbol(&self.sequence)
-                .set_bg(Color::Rgb(r, g, b))
+                .set_bg(self.background)
                 .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::MIN));
         }
     }
@@ -264,7 +357,11 @@ fn encode(attachment: &Attachment, key: &RenderKey) -> Result<SixelImage, String
     let Attachment::Image { data, .. } = attachment else {
         return Err("This attachment has no PNG preview.".into());
     };
-    let mut pixels = decode_png_pixels(data, key.max_width, key.max_height, key.background)?;
+    let pixels = decode_png_pixels(data, key.max_width, key.max_height, key.background)?;
+    encode_pixels(pixels, key)
+}
+
+fn encode_pixels(mut pixels: Thumbnail, key: &RenderKey) -> Result<SixelImage, String> {
     // icy_sixel 0.1.3 emits an initial graphics newline for heights below six.
     // Pad that case within the checked viewport instead of shifting the image.
     if pixels.height < MIN_SIXEL_HEIGHT {
@@ -278,12 +375,26 @@ fn encode(attachment: &Attachment, key: &RenderKey) -> Result<SixelImage, String
             .resize(pixels.width * MIN_SIXEL_HEIGHT, key.background);
         pixels.height = MIN_SIXEL_HEIGHT;
     }
-    let data = sixel_data(&pixels.pixels, pixels.width, pixels.height)?;
-    let columns = pixels
-        .width
-        .div_ceil(usize::from(key.cell_pixels.width))
-        .max(2) as u16;
-    let rows = pixels.height.div_ceil(usize::from(key.cell_pixels.height)) as u16;
+    let data = sixel_data(&pixels, key)?;
+    let [r, g, b] = key.background;
+    framed_image(
+        &data,
+        pixels.width,
+        pixels.height,
+        key.cell_pixels,
+        Color::Rgb(r, g, b),
+    )
+}
+
+fn framed_image(
+    data: &str,
+    width: usize,
+    height: usize,
+    cells: CellPixels,
+    background: Color,
+) -> Result<SixelImage, String> {
+    let columns = width.div_ceil(usize::from(cells.width)).max(2) as u16;
+    let rows = height.div_ceil(usize::from(cells.height)) as u16;
     // Clear all occupied cells before painting. Skipped cells are not written
     // by Ratatui, so without ECH old text can show beside partial image cells.
     let erase_row = format!("\x1b[{columns}X");
@@ -296,7 +407,7 @@ fn encode(attachment: &Attachment, key: &RenderKey) -> Result<SixelImage, String
         }
     }
     sequence.push_str("\x1b8");
-    sequence.push_str(&data);
+    sequence.push_str(data);
     // Crossterm assumes a printed buffer cell advances one column. Sixel moves
     // the cursor vertically, so restore the saved origin and that one column.
     sequence.push_str("\x1b8\x1b[1C");
@@ -304,11 +415,11 @@ fn encode(attachment: &Attachment, key: &RenderKey) -> Result<SixelImage, String
         return Err("PNG preview exceeds the 8 MiB terminal image limit.".into());
     }
     Ok(SixelImage {
-        pixel_width: pixels.width as u16,
-        pixel_height: pixels.height as u16,
+        pixel_width: width as u16,
+        pixel_height: height as u16,
         columns,
         rows,
-        background: key.background,
+        background,
         sequence,
     })
 }
@@ -331,7 +442,8 @@ impl Write for BoundedOutput {
     }
 }
 
-fn sixel_data(pixels: &[[u8; 3]], width: usize, height: usize) -> Result<String, String> {
+fn sixel_data(image: &Thumbnail, key: &RenderKey) -> Result<String, String> {
+    let (pixels, width, height) = (&image.pixels, image.width, image.height);
     let encode_error = |error| format!("PNG preview could not be encoded: {error}.");
     let mut dither = SixelDither::new(256).map_err(encode_error)?;
     dither.set_optimize_palette(true);
@@ -363,7 +475,21 @@ fn sixel_data(pixels: &[[u8; 3]], width: usize, height: usize) -> Result<String,
     // FULL is only needed while making the palette. The encoder's normal
     // palette cache is required by its encoding path and avoids costly scans.
     dither.set_quality_mode(Quality::HIGH);
-    if dither.get_num_of_histogram_colors() > 256 {
+    if key.source == Source::Welcome {
+        // Preserve flat sprite colors. Quantization rounds near-black down
+        // to 8, which would leave a visible rectangle on the welcome screen.
+        dither.set_diffusion_type(DiffusionMethod::None);
+        let mut palette = dither.get_palette().to_vec();
+        if let Some(space) = palette.chunks_exact_mut(3).min_by_key(|rgb| {
+            rgb.iter()
+                .zip(key.background)
+                .map(|(a, b)| u16::from(a.abs_diff(b)))
+                .sum::<u16>()
+        }) {
+            space.copy_from_slice(&key.background);
+        }
+        dither.set_palette(palette);
+    } else if dither.get_num_of_histogram_colors() > 256 {
         dither.set_diffusion_type(DiffusionMethod::Stucki);
     }
     let mut rgb = pixels.as_flattened().to_vec();
@@ -375,7 +501,7 @@ fn sixel_data(pixels: &[[u8; 3]], width: usize, height: usize) -> Result<String,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn png(width: u32, height: u32, pixels: &[u8]) -> Attachment {
@@ -418,7 +544,7 @@ mod tests {
     /// Minimal decoder for the emitted standard Sixel subset. It reads raster
     /// attributes, color registers, repeat counts, carriage returns and bands;
     /// it does not share the encoder's fitting or palette implementation.
-    fn raster(image: &SixelImage) -> (usize, usize, Vec<[u8; 3]>) {
+    pub(crate) fn raster(image: &SixelImage) -> (usize, usize, Vec<[u8; 3]>) {
         fn number(bytes: &[u8], cursor: &mut usize) -> usize {
             let mut value = 0;
             let start = *cursor;
@@ -430,9 +556,10 @@ mod tests {
             value
         }
 
-        let start = image.sequence.find("\x1bPq").unwrap() + 3;
-        let end = image.sequence[start..].find("\x1b\\").unwrap() + start;
-        let bytes = &image.sequence.as_bytes()[start..end];
+        let (_, packet) = image.sequence.split_once("\x1bP").unwrap();
+        let (mode, data) = packet.split_once('q').unwrap();
+        assert!(matches!(mode, "" | "0;1"));
+        let bytes = data.split_once("\x1b\\").unwrap().0.as_bytes();
         assert_eq!(bytes[0], b'"');
         let mut cursor = 1;
         let mut attributes = Vec::new();
