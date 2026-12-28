@@ -175,6 +175,14 @@ Only fixed stage/outcome names, opaque correlation IDs and timings are logged;
 these records contain no prompts, responses, Python source, paths, model
 configuration or reasoning. Both timing switches are off by default.
 
+### Reasoning and tool progress
+
+On the structured progress stream, `agent_thought_chunk` updates use
+`_meta.aster.summaryState` values `start`, `delta`, and `interrupted`.
+Text updates set `_meta.aster.toolPreview` to `true` for tool progress or `false`
+for provider reasoning summaries. Clients can display legacy updates without
+this flag as plain progress text.
+
 ### Usage notifications
 
 Each model response sends a `usage_update`. With reported token usage, `used` is

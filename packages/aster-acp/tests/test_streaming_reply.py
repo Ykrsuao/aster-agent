@@ -187,7 +187,7 @@ class RecordingClient:
             self.first_reply.set()
 
 
-def _aster_meta(update: AgentMessageChunk) -> dict[str, Any]:
+def _aster_meta(update: AgentMessageChunk | AgentThoughtChunk) -> dict[str, Any]:
     assert update.field_meta is not None
     return update.field_meta["aster"]
 
@@ -392,7 +392,8 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
             expected *= 2
         assert [u.content.text for u in summaries] == expected
         if summaries:
-            assert [u.field_meta["aster"]["summaryState"] for u in summaries[:2]] == [
+            assert all(_aster_meta(u)["toolPreview"] is False for u in summaries)
+            assert [_aster_meta(u)["summaryState"] for u in summaries[:2]] == [
                 "start",
                 "delta",
             ]
@@ -434,7 +435,7 @@ async def test_real_provider_collection_exposes_reply_before_completion_and_comm
             )
         if mode == "retry" and api == "responses":
             assert [
-                u.field_meta["aster"]["summaryState"]
+                _aster_meta(u)["summaryState"]
                 for u in client.updates
                 if isinstance(u, AgentThoughtChunk)
             ] == ["start", "delta", "interrupted", "start", "delta"]
@@ -533,8 +534,9 @@ async def test_computed_python_reply_is_delivered_without_another_model_request(
             opening, newline, rest = tool.arguments.partition("\\n")
             emit_stream("chat", chat(opening + newline, name=tool.name))
             await bridge.flush()
-            previews = [u.content.text for u in client.updates if isinstance(u, AgentThoughtChunk)]
-            assert previews == ([title] if with_progress else [])
+            previews = [u for u in client.updates if isinstance(u, AgentThoughtChunk)]
+            assert [u.content.text for u in previews] == ([title] if with_progress else [])
+            assert all(_aster_meta(u)["toolPreview"] is True for u in previews)
             assert not client.first_reply.is_set()
             emit_stream("chat", chat(rest))
             return response
@@ -566,7 +568,7 @@ async def test_computed_python_reply_is_delivered_without_another_model_request(
         assert llm.call_count == 1
         if with_progress:
             assert [
-                u.field_meta["aster"]["summaryState"]
+                _aster_meta(u)["summaryState"]
                 for u in client.updates
                 if isinstance(u, AgentThoughtChunk)
             ] == ["start", "interrupted"]

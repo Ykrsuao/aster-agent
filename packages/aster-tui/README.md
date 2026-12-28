@@ -241,11 +241,11 @@ Reading and selecting a skill does not run its scripts; work the agent carries
 out uses the session's normal execution permissions. Esc cancels the turn as
 usual. Reopening a saved session discovers skills again from their current files.
 
-The `reasoning` row shows the current runtime reasoning level, falling back to
-the level reported by the backend. With no reported level it shows `model default`;
-the provider's exact default effort remains unknown. `/hud show reasoning` enables
-the row, and `/hud full` includes it automatically. Click it or use `/effort`
-to inspect or switch among the current route's declared levels.
+The HUD shows the current runtime reasoning level. If the backend reports no
+explicit level, the status band shows `model default` when there is room. The
+permission mode takes priority in small terminals. `/hud show reasoning` enables
+the field, and `/hud full` includes it automatically. Use `/effort` to inspect or
+switch among the current route's declared levels.
 
 Tokens and cache counts come from reported model usage. A field missing from any
 participating response makes that session total `n/a`; an explicit zero remains
@@ -450,7 +450,7 @@ measurements from a live model session.
 | Ctrl+G | Inspect Git workspace changes; Tab switches to conversation edits |
 | Ctrl+U in Git Changes | Review rollback of the selected file or one hunk |
 | Alt+T | Inspect plan steps, waiting reasons and background jobs |
-| Ctrl+O | Expand/collapse all message and tool details |
+| Ctrl+O | Show or hide message details, tool output, and reasoning summaries |
 | Click a message / tool / more-lines hint | Expand or collapse that content |
 | Alt+B | Toggle the conversation/activity sidebar |
 | PgUp / PgDn, mouse wheel | Scroll conversation or inspector |
@@ -528,9 +528,10 @@ suggestions or search highlighting does not start a double-Esc sequence. Other
 keys, paste and mouse input also reset the sequence. This prevents finishing a
 cancellation or closing a panel from accidentally clearing a draft or rewinding.
 
-Ctrl+F searches the current conversation, including collapsed tools. Enter jumps
-to the selected result and expands its tool if needed; Ctrl+End returns to the
-latest output and clears highlighting. The composer and cursor survive searches.
+Ctrl+F searches the current conversation, including collapsed tools and reasoning
+summaries. Enter expands the selected result if needed and jumps to it. Ctrl+End
+returns to the latest output and clears highlighting. The composer and cursor
+survive searches.
 Picker lists support mouse selection and scrolling.
 Clipboard shortcuts, right-click in the composer, and bracketed paste insert multiline
 text without sending it. In a searchable panel, right-click its search field to paste
@@ -559,9 +560,13 @@ If the draft changes before copying
 finishes, its text is kept. Failed clipboard access also keeps the selection.
 Copy, cut and paste requests run in order, including a paste requested while copying.
 A pending paste is cancelled if you change its input, move the cursor, or switch conversations.
-Long user messages initially occupy at most three visual rows. Expanded tools show
-the first two and last three rows of long output; click the omitted-lines hint to
-show all rows, or use Ctrl+T for the full tool inspector. Search opens the entire
+Reasoning summaries are expanded by default, under a compact “Reasoning summary”
+heading. When collapsed, the heading keeps the line count even when the title
+has to be shortened. Click the heading to expand or collapse it, or press Ctrl+O
+to toggle all details. With older backends, summaries appear as plain progress
+text. Long user messages initially occupy at most three visual rows. Expanded
+tools show the first two and last three rows of long output. Click the omitted-lines
+hint to show all rows, or use Ctrl+T for the full tool inspector. Search opens the entire
 matching message or tool output before jumping to it. Conversation diffs remain
 available in full; Git preview limits are described below.
 

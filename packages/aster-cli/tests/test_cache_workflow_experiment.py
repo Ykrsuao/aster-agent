@@ -14,7 +14,7 @@ import pytest
 
 from aster.task_budget import TaskBudgetLimits
 from aster.unifiedllm.unifiedllm import _ClientHttp
-from experiments.prompt_cache import live_workflow
+from experiments.prompt_cache import live_workflow, offline_baseline
 from experiments.prompt_cache._environment import temporary_environment
 
 
@@ -194,3 +194,27 @@ async def test_live_workflow_with_mock_http(tmp_path, monkeypatch, call_limit):
     )
     encoded = output.read_text(encoding="utf-8")
     assert "return a" not in encoded and "offline-test-only" not in encoded
+
+
+async def test_offline_workflow_preserves_long_tool_output_through_resume():
+    report = await offline_baseline.run_baseline(long_output=True)
+    calls = report["calls"]
+    assert report["verified_tool_output_chars"] == 12_600
+    assert [row["phase"] for row in calls] == ["edit"] * 4 + ["followup"] * 2 + ["resume"] * 2
+    assert all(row["prior_prefix_unchanged"] and row["prior_request_unchanged"] for row in calls)
+
+
+async def test_offline_workflow_rejects_missing_middle_of_tool_output(monkeypatch):
+    execute = offline_baseline._execute
+
+    def omit_line(code):
+        return execute(
+            code.replace(
+                "read('diagnostics.txt')).text",
+                "read('diagnostics.txt')).text.replace('diagnostic 0150 records a synthetic event\\n', '')",
+            )
+        )
+
+    monkeypatch.setattr(offline_baseline, "_execute", omit_line)
+    with pytest.raises(AssertionError, match="Original tool output missing from the next request"):
+        await offline_baseline.run_baseline(long_output=True)

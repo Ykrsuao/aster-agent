@@ -570,6 +570,54 @@ fn ordinary_click_executes_once_on_release_and_drag_never_toggles_tools() {
 }
 
 #[test]
+fn clicking_the_summary_heading_expands_and_collapses_it() {
+    let mut controller = controller();
+    controller.state.hud.config.language = "zh".into();
+    controller
+        .state
+        .entries
+        .push(Entry::ReasoningSummary("Summary text".into()));
+    for (heading, expanded) in [("推理摘要 · 1 行", true), ("推理摘要", false)] {
+        let (buffer, hits) = render(&mut controller, SIZE);
+        let position = locate(&buffer, hits.transcript, heading);
+        assert!(buffer[position].modifier.contains(Modifier::ITALIC));
+        assert_eq!(buffer[position].fg, Color::Reset);
+        if !expanded {
+            let body = locate(&buffer, hits.transcript, "Summary text");
+            assert!(buffer[body].modifier.contains(Modifier::ITALIC));
+            assert_eq!(buffer[(hits.transcript.x, body.y)].symbol(), " ");
+        }
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            pointer(&mut controller, SIZE, kind, position, KeyModifiers::NONE);
+        }
+        assert_eq!(controller.state.expanded_entries.contains(&0), expanded);
+    }
+}
+
+#[test]
+fn collapsed_reasoning_summary_keeps_its_line_count_on_narrow_screens() {
+    let mut controller = controller();
+    controller
+        .state
+        .entries
+        .push(Entry::ReasoningSummary("One\nTwo\nThree".into()));
+    for (language, line_count) in [("en", "3 lines"), ("zh", "3 行")] {
+        controller.state.hud.config.language = language.into();
+        for (columns, count) in [(24, line_count), (6, "3")] {
+            let (buffer, hits) = render(&mut controller, (columns, 32));
+            let position = locate(&buffer, hits.transcript, count);
+            assert!(hits
+                .detail_rows
+                .iter()
+                .any(|(row, index)| *index == 0 && row.contains(position)));
+        }
+    }
+}
+
+#[test]
 fn picker_drag_does_not_choose_and_click_selects_on_release() {
     let mut controller = controller();
     controller.state.open(Overlay::Commands);

@@ -401,9 +401,12 @@ class ACPEventBridge:
         summary_chars = 0
         preview = False
 
-        def show_summary(state: str, text: str = "") -> None:
+        def show_summary(state: str, text: str = "", *, tool_preview: bool | None = None) -> None:
             update = update_agent_thought_text(text)
-            update.field_meta = {"aster": {"summaryState": state}}
+            meta: dict[str, str | bool] = {"summaryState": state}
+            if tool_preview is not None:
+                meta["toolPreview"] = tool_preview
+            update.field_meta = {"aster": meta}
             self.publish_best_effort(update)
 
         def observe(kind: str, value: Any) -> None:
@@ -430,10 +433,10 @@ class ACPEventBridge:
                 remaining = _MAX_SUMMARY_CHARS - summary_chars
                 if len(summary) > remaining:
                     summary = summary[: remaining - 1] + "…"
-                show_summary("delta" if summary_chars else "start", summary)
+                show_summary("delta" if summary_chars else "start", summary, tool_preview=False)
                 summary_chars += len(summary)
             elif stream.tool_title and not (summary_chars or preview):
-                show_summary("start", stream.tool_title)
+                show_summary("start", stream.tool_title, tool_preview=True)
                 preview = True
 
         try:

@@ -379,6 +379,17 @@ fn reasoning_level(state: &State) -> Option<&str> {
     }
 }
 
+fn reasoning_value(level: Option<&str>, theme: &Theme<'_>) -> Span<'static> {
+    Span::styled(
+        clean(level.unwrap_or(theme.label("model default", "模型默认"))),
+        if level.is_some() {
+            theme.style("model").add_modifier(Modifier::BOLD)
+        } else {
+            theme.style("muted")
+        },
+    )
+}
+
 fn usage(state: &State, columns: usize, theme: &Theme<'_>, single_row: bool) -> Row {
     let label = theme.label(if columns < 60 { "ctx" } else { "context" }, "上下文");
     let label = if theme.label_width() > 0 {
@@ -567,23 +578,13 @@ fn element(
     let row = match name {
         "project" => project(state, columns, theme, false),
         "usage" => usage(state, columns, theme, false),
-        "reasoning" => {
-            let level = reasoning_level(state);
-            metric_row(
-                "reasoning",
-                "/effort",
-                theme.label("Reasoning", "思考强度"),
-                vec![Span::styled(
-                    clean(level.unwrap_or(theme.label("model default", "模型默认"))),
-                    if level.is_some() {
-                        theme.style("model").add_modifier(Modifier::BOLD)
-                    } else {
-                        theme.style("muted")
-                    },
-                )],
-                theme,
-            )
-        }
+        "reasoning" => metric_row(
+            "reasoning",
+            "/effort",
+            theme.label("Reasoning", "思考强度"),
+            vec![reasoning_value(reasoning_level(state), theme)],
+            theme,
+        ),
         "tokens" => {
             let mut details = Vec::new();
             theme.field(&mut details, "in", count(tokens.input));
@@ -1147,7 +1148,11 @@ fn band_rows(
     }
     let cfg = &state.hud.config;
     let enabled = |name: &str| cfg.elements.iter().any(|element| element == name);
+    let effort = reasoning_level(state);
+    let show_reasoning =
+        enabled("reasoning") && (effort.is_some() || state.runtime.get("reasoningLevel").is_some());
     let mut rows = Vec::new();
+    let mut deferred_reasoning = false;
     if enabled("project") {
         let mut spans = vec![
             Span::styled("[", theme.style("muted")),
@@ -1157,24 +1162,34 @@ fn band_rows(
             ),
             Span::styled("]", theme.style("muted")),
         ];
-        if enabled("reasoning") {
-            if let Some(effort) = reasoning_level(state) {
-                spans.push(Span::styled(
-                    format!("  {} ", theme.label("Reasoning", "思考强度")),
-                    theme.style("muted"),
-                ));
-                spans.push(Span::styled(
-                    clean(effort),
-                    theme.style("model").add_modifier(Modifier::BOLD),
-                ));
-            }
-        }
+        let reasoning_index = spans.len();
         if state.runtime_supported {
             spans.push(Span::styled(
                 format!("  {}: ", theme.label("Permissions", "权限")),
                 theme.style("muted"),
             ));
             spans.push(theme.value(clean(state.permission_label())));
+        }
+        if show_reasoning {
+            let reasoning = [
+                Span::styled(
+                    format!("  {} ", theme.label("Reasoning", "思考强度")),
+                    theme.style("muted"),
+                ),
+                reasoning_value(effort, theme),
+            ];
+            if effort.is_some()
+                || spans
+                    .iter()
+                    .chain(&reasoning)
+                    .map(Span::width)
+                    .sum::<usize>()
+                    <= columns
+            {
+                spans.splice(reasoning_index..reasoning_index, reasoning);
+            } else {
+                deferred_reasoning = true;
+            }
         }
         rows.extend(wrap_row(
             Row {
@@ -1192,7 +1207,7 @@ fn band_rows(
             },
             columns,
         ));
-    } else if enabled("reasoning") && reasoning_level(state).is_some() {
+    } else if show_reasoning {
         if let Some(row) = element(state, "reasoning", columns, theme, now, false) {
             rows.extend(wrap_row(row, columns));
         }
@@ -1312,6 +1327,14 @@ fn band_rows(
             row.line
                 .push_span(Span::styled(" │ ", theme.style("muted")));
             row.line.spans.extend(summary.line.spans);
+        }
+    }
+    if deferred_reasoning && rows.len() < budget {
+        if let Some(row) = element(state, "reasoning", columns, theme, now, false) {
+            let reasoning = wrap_row(row, columns);
+            if reasoning.len() <= budget - rows.len() {
+                rows.extend(reasoning);
+            }
         }
     }
     if rows.len() > budget {

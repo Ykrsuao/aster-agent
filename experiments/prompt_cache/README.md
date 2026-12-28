@@ -50,6 +50,41 @@ This is structural evidence, not a measured cache-hit improvement or token savin
 Provider tokenization, cache lifetime and backend routing are outside this offline
 experiment. Absolute sizes depend on the platform and installed tool surface.
 
+### Long tool output and SQLite resume
+
+```powershell
+uv run --offline --no-sync python experiments/prompt_cache/offline_baseline.py --long-output
+```
+
+The eight-call workflow also reads a generated 300-line diagnostic file. It
+checks that all 12,600 characters of the tool output reach the next model request
+and remain in the first request after closing and reopening SQLite. The required
+host check must stay passed through restore, and all seven previous-request
+transitions must remain intact. The test suite also removes one middle line to
+verify that the check detects missing evidence. Only sizes and counters are
+reported. On Windows with the `14bcf99e` runtime and the new fixture, the run
+preserved the full output and passed 7/7 transitions across eight scripted calls.
+Use the [terminal task comparison](../../tests/fixtures/terminal_acceptance/README.md#compare-an-optimization-with-its-baseline)
+to assess task completion, independently verified correctness and cost with a
+real model. The archived 6/10 and 10/10 task runs used different call budgets and
+old reports without model fingerprints. They cannot establish a quality change
+from the cache baseline. This offline workflow checks availability of the original
+content and task runner contracts. After the fix, two live ten-task comparisons
+used the same resolved high-reasoning DeepSeek-compatible model route, frozen
+fixture, runner, and budgets. Both revisions passed 10/10 on the first run. On a
+second run, the candidate passed 10/10 and the baseline passed 8/10. The two
+baseline failures were provider generation errors before a completed response.
+Across both runs, the candidate sent 42 and 39 requests, while the baseline sent
+37 and 35. Cache-read/write counters and costs were absent from provider usage,
+so this run cannot establish prompt-cache hit rate or billed savings. Per-task
+input counts varied across repeats, so the evidence shows comparable task quality
+in this sample but no stable aggregate input-token improvement. It does not show
+that Codex blocked Aster. The [saved comparison](quality-comparison-20261228.json)
+includes each task and each completed response subtotal.
+The task report records cache reads, writes and reasoning only when the model
+reports each counter. The comparison shows cache-hit rate only when every
+request reports cache reads. Missing counters and provider costs stay unknown.
+
 After the fix the largest ordinary live blocks in this fixture are skills status
 (1,110 characters), agent state (818) and context usage (up to 291). Their values
 may change during real work; moving them into the prefix without measuring those

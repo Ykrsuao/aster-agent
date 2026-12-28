@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-//! Search the whole conversation, including output hidden inside collapsed tools.
+//! Search the whole conversation, including collapsed details.
 use std::{borrow::Cow, ops::Range};
 
 use crate::state::{Choice, Entry};
@@ -67,6 +67,7 @@ pub(crate) fn choices(entries: &[Entry], query: &str) -> Vec<Choice> {
                     vec![Cow::Owned(crate::markdown::plain_text(text))],
                 ),
                 Entry::Notice { text, .. } => ("NOTICE".into(), vec![Cow::Borrowed(text)]),
+                Entry::ReasoningSummary(text) => ("REASONING".into(), vec![Cow::Borrowed(text)]),
                 Entry::TurnComplete { .. } | Entry::Superseded => return None,
                 Entry::Tool(tool) => (
                     format!("TOOL · {}", tool.title),

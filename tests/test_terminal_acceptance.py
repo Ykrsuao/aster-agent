@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from scripts import compare_terminal_acceptance as comparison
 from scripts import terminal_acceptance as acceptance
 
 
@@ -23,6 +24,12 @@ def test_usage_unknown_is_not_reported_as_zero():
         "input_tokens_reported": True,
         "output_tokens": 2,
         "output_tokens_reported": True,
+        "cached_input_tokens": 6,
+        "cached_input_tokens_reported": True,
+        "cache_write_input_tokens": 0,
+        "cache_write_input_tokens_reported": True,
+        "reasoning_tokens": 1,
+        "reasoning_tokens_reported": True,
         "cost_usd": 0.01,
         "cost_known": True,
     }
@@ -31,11 +38,23 @@ def test_usage_unknown_is_not_reported_as_zero():
     assert mixed["known_cost_subtotal_usd"] == 0.01
     zero = acceptance.usage_totals([{**known, "cost_usd": 0}])
     assert zero["cost_usd"] == 0
+    assert zero["cache_hit_ratio"] == pytest.approx(0.75)
+    assert zero["uncached_input_tokens"] == 2
     assert acceptance.usage_totals([])["cost_usd"] is None
     assert (
         acceptance.usage_totals([{**known, "output_tokens_reported": False}])["output_tokens"]
         is None
     )
+    unknown_cache = acceptance.usage_totals([{**known, "cached_input_tokens_reported": False}])
+    assert unknown_cache["cached_input_tokens"] is None
+    assert unknown_cache["uncached_input_tokens"] is None
+    assert unknown_cache["cache_hit_ratio"] is None
+    impossible_cached_input = acceptance.usage_totals(
+        [{**known, "cached_input_tokens": 9, "cache_write_input_tokens": 9}]
+    )
+    assert impossible_cached_input["cached_input_tokens"] == 9
+    assert impossible_cached_input["uncached_input_tokens"] is None
+    assert impossible_cached_input["cache_hit_ratio"] is None
 
 
 def test_process_timeout_kills_blocking_code_and_bounds_output(tmp_path):
@@ -98,34 +117,43 @@ def test_cross_file_verifier_rejects_copied_converter(tmp_path):
     assert not acceptance.verify(task, tmp_path)[0]
 
 
+_TASKS = acceptance.load_tasks()[0]
+_DONE = {"message": "done", "explanation": "fixed"}
+
+
 @pytest.mark.parametrize(
-    "max_calls, reply, expected",
+    "task, max_calls, reply, expected",
     [
-        pytest.param(2, {"message": "done", "explanation": "fixed"}, "completed", id="2-completed"),
+        *(pytest.param(task, 2, _DONE, "completed", id=task["id"]) for task in _TASKS),
+        pytest.param(_TASKS[0], 1, _DONE, "call_limit", id="call-limit"),
         pytest.param(
-            1, {"message": "done", "explanation": "fixed"}, "call_limit", id="1-call_limit"
-        ),
-        pytest.param(
+            _TASKS[0],
             2,
-            {"message": "reply only", "explanation": "task pending", "complete_task": False},
+            {**_DONE, "complete_task": False},
             "needs_input",
             id="reply-only",
         ),
         pytest.param(
-            2, {"question": "Which task should I finish?"}, "needs_input", id="needs-input"
+            _TASKS[0],
+            2,
+            {"question": "Which task should I finish?"},
+            "needs_input",
+            id="needs-input",
         ),
     ],
 )
 async def test_worker_uses_real_coding_agent_with_scripted_model(
-    tmp_path, monkeypatch, max_calls, reply, expected
+    tmp_path, monkeypatch, task, max_calls, reply, expected
 ):
     from aster.unifiedllm import FakeLLMClient, LLMResponse, LLMUsage, ToolCall
 
-    task = acceptance.load_tasks()[0][0]
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     acceptance.write_files(workspace, task["files"])
-    code = f"await self.shell.write_file('pagination.py', {task['solution']['pagination.py']!r})"
+    code = "\n".join(
+        f"await self.shell.write_file({name!r}, {source!r})"
+        for name, source in task["solution"].items()
+    )
     llm = FakeLLMClient(
         [
             LLMResponse(
@@ -258,7 +286,11 @@ def _known_usage():
         "output_tokens": 2,
         "output_tokens_reported": True,
         "cached_input_tokens": 6,
+        "cached_input_tokens_reported": True,
+        "cache_write_input_tokens": 0,
+        "cache_write_input_tokens_reported": True,
         "reasoning_tokens": 1,
+        "reasoning_tokens_reported": True,
         "cost_usd": 0,
         "cost_known": True,
     }
@@ -313,6 +345,109 @@ def _aggregate(reports, expected_repeats=2):
         expected_task_ids=[task["id"] for task in acceptance.load_tasks()[0]],
         expected_repeats=expected_repeats,
     )
+
+
+def test_comparison_detects_a_task_regression_at_the_same_pass_rate(tmp_path, capsys):
+    before, after = _evidence_report(1), _evidence_report(1)
+    after["candidate"]["commit"] = "f" * 40
+    before["tasks"][0].update(verification_passed=False, passed=False)
+    after["tasks"][1].update(verification_passed=False, passed=False)
+    for row in before["tasks"]:
+        row.update(acceptance.usage_totals([{**_known_usage(), "cost_usd": 0.02}]))
+    for row in after["tasks"]:
+        row.update(acceptance.usage_totals([{**_known_usage(), "cost_usd": 0.01}]))
+    # Ordering cannot hide a lost pass. The cost of the failed task counts too.
+    lost = after["tasks"][1]["id"]
+    after["tasks"].reverse()
+    baseline, candidate = tmp_path / "before.json", tmp_path / "after.json"
+    acceptance.write_json(baseline, before)
+    acceptance.write_json(candidate, after)
+
+    assert comparison.main([str(baseline), str(candidate)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["quality"] == "regression"
+    assert report["delta"]["passed"] == 0
+    assert report["regressions"] == {
+        lost: {
+            "passed": {"baseline": 1, "candidate": 0},
+            "verification_passed": {"baseline": 1, "candidate": 0},
+        }
+    }
+    assert report["candidate"]["cost_per_success_usd"] == pytest.approx(0.1 / 9)
+    assert report["delta"]["cost_per_success_usd"] < 0
+
+
+def test_comparison_of_repeats_keeps_incomplete_usage_unknown(tmp_path):
+    baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
+    for directory in (baseline, candidate):
+        for repeat in (1, 2):
+            report = _evidence_report(repeat)
+            if directory == candidate and repeat == 2:
+                report["tasks"][0].update(acceptance.usage_totals([None]))
+            run = directory / f"repeat-{repeat}"
+            run.mkdir(parents=True)
+            acceptance.write_json(run / "report.json", report)
+    result = comparison.compare(baseline, candidate, repeats=2)
+    assert result["quality"] == "non_regressing" and result["observations_per_run"] == 20
+    assert result["baseline"]["cost_per_success_usd"] == 0
+    for field in ("cost_usd", "cost_per_success_usd", "total_tokens"):
+        assert result["candidate"][field] is result["delta"][field] is None
+
+    with pytest.raises(ValueError, match="missing or extra repeat reports"):
+        comparison.compare(baseline, candidate, repeats=3)
+
+
+def test_comparison_accepts_an_existing_incomplete_baseline_without_hiding_failures(tmp_path):
+    before, after = _evidence_report(1), _evidence_report(1)
+    for report in (before, after):
+        report["tasks"][0].update(
+            status="call_limit",
+            agent_completed=False,
+            verification_passed=False,
+            passed=False,
+            attempted_calls=8,
+            completed_calls=8,
+        )
+    after["candidate"]["commit"] = "f" * 40
+    baseline, candidate = tmp_path / "before.json", tmp_path / "after.json"
+    acceptance.write_json(baseline, before)
+    acceptance.write_json(candidate, after)
+    result = comparison.compare(baseline, candidate)
+    assert result["quality"] == "non_regressing"
+    assert result["candidate"]["passed"] == 9
+    assert result["tasks"][0]["candidate"]["passed"] == 0
+
+
+@pytest.mark.parametrize(
+    "field", ["runner_sha256", "fixture_sha256", "model_fingerprint", "limits"]
+)
+def test_comparison_rejects_different_run_conditions(tmp_path, field):
+    before, after = _evidence_report(1), _evidence_report(1)
+    if field == "limits":
+        after["limits"]["max_calls"] -= 1
+    elif field == "model_fingerprint":
+        identity = {**after["model_identity"], "reasoning_level": "high"}
+        fingerprint = acceptance.fingerprint_model(identity)
+        for entry in [after, *after["tasks"]]:
+            entry.update(model_identity=identity, model_fingerprint=fingerprint)
+    else:
+        after[field] = "d" * 64
+    baseline, candidate = tmp_path / "before.json", tmp_path / "after.json"
+    acceptance.write_json(baseline, before)
+    acceptance.write_json(candidate, after)
+    with pytest.raises(ValueError, match=field):
+        comparison.compare(baseline, candidate)
+
+
+def test_comparison_exits_with_input_error_for_invalid_task_rows(tmp_path, capsys):
+    report = _evidence_report(1)
+    report["tasks"][0]["status"] = []
+    path = tmp_path / "report.json"
+    acceptance.write_json(path, report)
+    with pytest.raises(SystemExit) as error:
+        comparison.main([str(path), str(path)])
+    assert error.value.code == 2
+    assert "malformed terminal acceptance report" in capsys.readouterr().err
 
 
 def test_serial_call_rejection_remains_an_aggregatable_failed_observation():
@@ -424,6 +559,8 @@ def test_aggregate_separates_completion_verification_and_usage_knownness():
     assert summary["attempted_calls"] == summary["completed_calls"] == 21
     assert summary["known_input_tokens"] == 160 and summary["input_tokens"] is None
     assert summary["known_total_tokens"] == 200 and summary["total_tokens_complete"] is False
+    assert summary["cached_input_tokens"] is None and summary["cache_hit_ratio"] is None
+    assert summary["known_cached_input_tokens"] == 120
     assert summary["known_cost_subtotal_usd"] == 0 and summary["cost_usd"] is None
 
 

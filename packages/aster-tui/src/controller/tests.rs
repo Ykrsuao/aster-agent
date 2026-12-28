@@ -971,23 +971,34 @@ fn assistant_chunk(id: &str, text: &str, state: &str) -> Value {
 }
 
 #[test]
-fn public_summary_streams_separately_from_replies_and_resets_on_retry() {
+fn public_summary_expands_by_default_and_resets_on_retry() {
     let mut c = ready();
     c.state.session_id = Some("s".into());
-    c.state.hud.config.language = "zh".into();
+    c.state.hud.config.language = "en".into();
     c.input("task".into());
     let summary = |state: &str, text: &str| {
         json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text},
-               "_meta":{"aster":{"summaryState":state}}})
+               "_meta":{"aster":{"summaryState":state, "toolPreview":false}}})
     };
     update(
         &mut c,
         json!({"sessionUpdate":"agent_thought_chunk","content":{"text":"hidden"}}),
     );
     update(&mut c, summary("start", "first attempt"));
-    assert!(streaming_screen(&mut c).contains("first attempt"));
+    let screen = streaming_screen(&mut c);
+    assert!(screen.contains("Reasoning summary"));
+    assert!(screen.contains("first attempt"));
+    let summary_index = c.state.entries.len() - 1;
+    assert!(c.state.expanded_entries.contains(&summary_index));
+    c.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    let screen = streaming_screen(&mut c);
+    assert!(screen.contains("Reasoning summary · 1 line"));
+    assert!(!screen.contains("first attempt"));
     update(&mut c, summary("interrupted", ""));
+    assert!(!c.state.expanded_entries.contains(&summary_index));
+    c.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     update(&mut c, summary("start", "Checking \x1b["));
+    assert!(streaming_screen(&mut c).contains("Checking"));
     update(&mut c, summary("delta", "31mfiles"));
     let screen = streaming_screen(&mut c);
     assert!(screen.contains("Checking files"));
@@ -1002,6 +1013,42 @@ fn public_summary_streams_separately_from_replies_and_resets_on_retry() {
     assert_eq!(screen.matches("Checking files").count(), 1);
     assert_eq!(screen.matches("Done").count(), 1);
     assert!(!screen.contains("late fragment"));
+
+    c.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    let screen = streaming_screen(&mut c);
+    assert!(screen.contains("Reasoning summary · 1 line"));
+    assert!(!screen.contains("Checking files"));
+    assert!(screen.contains("Done"));
+    c.input("/search Checking files".into());
+    c.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(streaming_screen(&mut c).contains("Checking files"));
+}
+
+#[test]
+fn modern_and_legacy_tool_progress_previews_stay_plain_until_interrupted() {
+    let mut c = ready();
+    c.state.session_id = Some("s".into());
+    c.state.hud.config.language = "en".into();
+    c.input("task".into());
+    for meta in [
+        json!({"summaryState":"start"}),
+        json!({"summaryState":"start", "toolPreview":true}),
+    ] {
+        update(
+            &mut c,
+            json!({"sessionUpdate":"agent_thought_chunk", "content":{"text":"Checking for changes"},
+                   "_meta":{"aster":meta}}),
+        );
+        let screen = streaming_screen(&mut c);
+        assert!(screen.contains("· Checking for changes"), "{screen}");
+        assert!(!screen.contains("Reasoning summary"), "{screen}");
+        update(
+            &mut c,
+            json!({"sessionUpdate":"agent_thought_chunk",
+                   "_meta":{"aster":{"summaryState":"interrupted"}}}),
+        );
+        assert!(!streaming_screen(&mut c).contains("Checking for changes"));
+    }
 }
 
 #[test]

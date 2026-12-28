@@ -253,12 +253,21 @@ def self_check(tasks: list[dict]) -> None:
 
 
 def usage_totals(usages: list[dict | None], *, attempted_calls: int | None = None) -> dict:
+    """Preserve only reported usage and mark each aggregate complete on all calls."""
     attempted = len(usages) if attempted_calls is None else attempted_calls
     if type(attempted) is not int or attempted < len(usages):
         raise ValueError("attempted calls cannot be fewer than completed responses")
     all_responded = bool(usages) and attempted == len(usages)
     result = {"completed_calls": len(usages), "attempted_calls": attempted}
-    for name in ("input_tokens", "output_tokens", "total_tokens"):
+    for name in (
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "reasoning_tokens",
+        "uncached_input_tokens",
+    ):
         known = []
         for usage in usages:
             if not usage:
@@ -273,8 +282,22 @@ def usage_totals(usages: list[dict | None], *, attempted_calls: int | None = Non
                 valid = reported and all(type(value) is int and value >= 0 for value in values)
                 value = sum(values) if valid else None
             else:
-                value = usage.get(name)
-                valid = usage.get(f"{name}_reported") is True and type(value) is int and value >= 0
+                if name == "uncached_input_tokens":
+                    input_tokens = usage.get("input_tokens")
+                    cached_tokens = usage.get("cached_input_tokens")
+                    valid = (
+                        usage.get("input_tokens_reported") is True
+                        and usage.get("cached_input_tokens_reported") is True
+                        and type(input_tokens) is int
+                        and type(cached_tokens) is int
+                        and 0 <= cached_tokens <= input_tokens
+                    )
+                    value = input_tokens - cached_tokens if valid else None
+                else:
+                    value = usage.get(name)
+                    valid = (
+                        usage.get(f"{name}_reported") is True and type(value) is int and value >= 0
+                    )
             if valid:
                 known.append(value)
         complete = all_responded and len(known) == len(usages)
@@ -293,6 +316,14 @@ def usage_totals(usages: list[dict | None], *, attempted_calls: int | None = Non
     result["cost_complete"] = all_responded and len(known_costs) == len(usages)
     result["cost_usd"] = sum(known_costs) if result["cost_complete"] else None
     result["known_cost_subtotal_usd"] = sum(known_costs) if known_costs else None
+    result["cache_hit_ratio"] = (
+        result["cached_input_tokens"] / result["input_tokens"]
+        if result["cached_input_tokens_complete"]
+        and result["input_tokens_complete"]
+        and result["uncached_input_tokens_complete"]
+        and result["input_tokens"]
+        else None
+    )
     result["usage_scope"] = "all responses through the shared client, including delegated calls"
     return result
 
@@ -818,7 +849,16 @@ def aggregate_reports(
     }
     for name in ("agent_completed", "verification_passed", "passed"):
         summary[f"{name}_rate"] = summary[name] / len(rows)
-    for name in ("input_tokens", "output_tokens", "total_tokens", "cost_usd"):
+    for name in (
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "reasoning_tokens",
+        "uncached_input_tokens",
+        "cost_usd",
+    ):
         subtotal = "known_cost_subtotal_usd" if name == "cost_usd" else f"known_{name}"
         complete = "cost_complete" if name == "cost_usd" else f"{name}_complete"
         values = [row.get(subtotal) for row in rows]
@@ -841,6 +881,14 @@ def aggregate_reports(
         summary[subtotal] = sum(known) if known else None
         summary[complete] = is_complete
         summary[name] = sum(known) if is_complete else None
+    summary["cache_hit_ratio"] = (
+        summary["cached_input_tokens"] / summary["input_tokens"]
+        if summary["cached_input_tokens_complete"]
+        and summary["input_tokens_complete"]
+        and summary["uncached_input_tokens_complete"]
+        and summary["input_tokens"]
+        else None
+    )
     summary["tasks"] = [
         {
             "id": task_id,

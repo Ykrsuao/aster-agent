@@ -1912,12 +1912,15 @@ impl Controller {
     }
 
     fn summary_chunk(&mut self, update: &Value) {
-        let status = update["_meta"]["aster"]["summaryState"].as_str();
+        let meta = &update["_meta"]["aster"];
+        let status = meta["summaryState"].as_str();
         if status == Some("interrupted") {
             if let Some(stream) = self.summary_stream.take() {
-                if let Some(entry @ Entry::Notice { .. }) = self.state.entries.get_mut(stream.index)
+                if let Some(entry @ (Entry::Notice { .. } | Entry::ReasoningSummary(_))) =
+                    self.state.entries.get_mut(stream.index)
                 {
                     *entry = Entry::Superseded;
+                    self.state.expanded_entries.remove(&stream.index);
                 }
             }
             return;
@@ -1932,7 +1935,15 @@ impl Controller {
         match status {
             Some("start") => {
                 let index = self.state.entries.len();
-                self.state.notice(String::new(), false);
+                if meta["toolPreview"].as_bool() == Some(false) {
+                    self.state
+                        .entries
+                        .push(Entry::ReasoningSummary(String::new()));
+                    self.state.expanded_entries.insert(index);
+                } else {
+                    // Older backends sent both kinds of progress without a type marker.
+                    self.state.notice(String::new(), false);
+                }
                 self.summary_stream = Some(MessageStream {
                     index,
                     ..Default::default()
@@ -1942,7 +1953,7 @@ impl Controller {
             _ => return,
         }
         if let Some(stream) = &mut self.summary_stream {
-            if let Some(Entry::Notice { text: content, .. }) =
+            if let Some(Entry::Notice { text: content, .. } | Entry::ReasoningSummary(content)) =
                 self.state.entries.get_mut(stream.index)
             {
                 stream.write(content, text, false);

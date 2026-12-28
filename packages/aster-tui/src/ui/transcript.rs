@@ -38,6 +38,7 @@ enum CachedEntry {
         entry_index: usize,
         text: String,
         error: bool,
+        heading: Option<String>,
         rows: Vec<Arc<Row>>,
     },
     TurnComplete {
@@ -675,7 +676,42 @@ pub(super) fn transcript_rows_shared(
                     rows.extend(cached.iter().cloned());
                 }
             }
-            Entry::Notice { text, error } => {
+            Entry::Notice { text, .. } | Entry::ReasoningSummary(text) => {
+                let error = matches!(entry, Entry::Notice { error: true, .. });
+                let reasoning = matches!(entry, Entry::ReasoningSummary(_));
+                let expanded = state.expanded_entries.contains(&index);
+                let heading = reasoning.then(|| {
+                    let chinese = state.hud.config.language == "zh";
+                    let title = if chinese {
+                        "推理摘要"
+                    } else {
+                        "Reasoning summary"
+                    };
+                    let available = columns.saturating_sub(2);
+                    if expanded {
+                        return fit(title, available);
+                    }
+                    let line_count = text.lines().count().max(1);
+                    let unit = if chinese {
+                        "行"
+                    } else if line_count == 1 {
+                        "line"
+                    } else {
+                        "lines"
+                    };
+                    let count_label = format!("{line_count} {unit}");
+                    let separator = " · ";
+                    let title_width =
+                        available.saturating_sub(width(separator) + width(&count_label));
+                    if title_width > 0 {
+                        format!("{}{separator}{count_label}", fit(title, title_width))
+                    } else if width(&count_label) <= available {
+                        count_label
+                    } else {
+                        fit(&line_count.to_string(), available)
+                    }
+                });
+                let text = if reasoning && !expanded { "" } else { text };
                 let slot = &mut cache.entries[index];
                 let hit = matches!(
                     slot,
@@ -683,20 +719,40 @@ pub(super) fn transcript_rows_shared(
                         entry_index,
                         text: cached_text,
                         error: cached_error,
+                        heading: cached_heading,
                         ..
-                    }) if *entry_index == index && cached_text == text && *cached_error == *error
+                    }) if *entry_index == index && cached_text == text && *cached_error == error
+                        && *cached_heading == heading
                 );
                 if !hit {
                     let mut rendered = Vec::new();
+                    let summary_style = p.muted().add_modifier(Modifier::ITALIC);
+                    if let Some(label) = heading.as_deref() {
+                        rendered.push(Row {
+                            line: Line::styled(label.to_owned(), summary_style),
+                            copy: None,
+                            tool: None,
+                            entry: (!expanded).then_some(index),
+                            gutter: Some(Span::styled(
+                                if expanded { "▾ " } else { "▸ " },
+                                p.muted(),
+                            )),
+                            toggle: Some(index),
+                        });
+                    }
+                    let style = if reasoning {
+                        summary_style
+                    } else {
+                        p.text().fg(if error { p.red } else { p.muted })
+                    };
                     for (line_idx, line) in text.lines().enumerate() {
-                        let prefix = if line_idx > 0 {
+                        let prefix = if line_idx > 0 || reasoning {
                             "  "
-                        } else if *error {
+                        } else if error {
                             "! "
                         } else {
                             "· "
                         };
-                        let style = p.text().fg(if *error { p.red } else { p.muted });
                         append_with_gutter(
                             &mut rendered,
                             Line::styled(line.to_owned(), style),
@@ -708,8 +764,9 @@ pub(super) fn transcript_rows_shared(
                     }
                     *slot = Some(CachedEntry::Notice {
                         entry_index: index,
-                        text: text.clone(),
-                        error: *error,
+                        text: text.to_owned(),
+                        error,
+                        heading,
                         rows: finish_entry_rows(rendered, Some(index)),
                     });
                 }

@@ -155,6 +155,48 @@ fn saved_band_opens_details_on_startup_in_the_actual_screen() {
 }
 
 #[test]
+fn band_shows_model_default_when_startup_reports_no_explicit_effort() {
+    let mut state = state();
+    state.runtime = json!({});
+    assert!(!text(&state, 120).contains("Reasoning"));
+
+    state.hud.telemetry.environment.effort = "low".into();
+    state.runtime = json!({"reasoningLevel": null, "reasoningLevels": ["low", "high", "max"]});
+    assert!(text(&state, 120).contains("Reasoning model default"));
+    state.runtime["reasoningLevel"] = json!("high");
+    assert!(text(&state, 120).contains("Reasoning high"));
+
+    state.hud.configure("hide project").unwrap();
+    state.runtime["reasoningLevel"] = serde_json::Value::Null;
+    assert!(text(&state, 120).contains("Reasoning model default"));
+    state.hud.configure("hide reasoning").unwrap();
+    assert!(!text(&state, 120).contains("Reasoning"));
+}
+
+#[test]
+fn band_keeps_the_permission_mode_when_model_default_needs_another_row() {
+    let mut state = state();
+    state.runtime["reasoningLevel"] = serde_json::Value::Null;
+    for columns in [24, 32] {
+        let narrow: Vec<_> = hud::rows(&state, columns, 3)
+            .iter()
+            .map(|row| row.line.to_string())
+            .collect();
+        assert!(
+            narrow
+                .iter()
+                .any(|line| line.contains("Permissions: Manual")),
+            "{narrow:?}"
+        );
+        assert!(
+            narrow.iter().all(|line| !line.contains("model default")),
+            "{narrow:?}"
+        );
+        assert!(text(&state, columns).contains("Reasoning model default"));
+    }
+}
+
+#[test]
 fn band_groups_real_values_and_expands_complete_details() {
     let mut state = measured_state();
     let collapsed = text(&state, 160);

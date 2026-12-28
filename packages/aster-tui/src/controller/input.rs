@@ -21,7 +21,7 @@ impl Controller {
 
     pub fn toggle_entry(&mut self, index: usize) {
         match self.state.entries.get_mut(index) {
-            Some(Entry::User(_)) => {}
+            Some(Entry::User(_) | Entry::ReasoningSummary(_)) => {}
             Some(Entry::Tool(tool)) => tool.expanded = true,
             _ => return,
         }

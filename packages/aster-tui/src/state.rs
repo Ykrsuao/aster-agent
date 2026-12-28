@@ -36,6 +36,7 @@ impl Tool {
 pub enum Entry {
     User(String),
     Assistant(String),
+    ReasoningSummary(String),
     Superseded, // Retain other entry indices when a preview moves past a tool.
     Tool(Tool),
     TurnComplete { elapsed: f64 },
@@ -45,7 +46,7 @@ pub enum Entry {
 impl Entry {
     pub(crate) fn has_details(&self) -> bool {
         match self {
-            Self::User(_) | Self::Tool(_) => true,
+            Self::User(_) | Self::ReasoningSummary(_) | Self::Tool(_) => true,
             Self::Assistant(text) => crate::markdown::has_table(text),
             _ => false,
         }

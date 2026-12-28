@@ -139,7 +139,7 @@ def _command() -> str:
     return shlex.join(args)
 
 
-async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
+async def run_baseline(*, input_tokens: list[int] | None = None, long_output: bool = False) -> dict:
     """Run synthetic edits, real verification, follow-up and SQLite session resume."""
 
     def no_network(*args, **kwargs):
@@ -163,6 +163,14 @@ async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
             "Keep changes small and verify them.\n", encoding="utf-8"
         )
         (workspace / "code.txt").write_text("broken", encoding="utf-8")
+        read_code = "print(await self.shell.read('code.txt'))"
+        evidence = ""
+        if long_output:
+            evidence = "".join(
+                f"diagnostic {i:04d} records a synthetic event\n" for i in range(300)
+            )
+            (workspace / "diagnostics.txt").write_text(evidence, encoding="utf-8")
+            read_code += "\nprint((await self.shell.read('diagnostics.txt')).text, end='')"
         environment = {
             "ASTER_USER_DIR": str(workspace / "user-config"),
             "ASTER_PROJECT_DIR": str(config),
@@ -177,7 +185,7 @@ async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
         ):
             storage = SQLiteStorageManager(workspace / "session.db")
             responses = [
-                _execute("print(await self.shell.read('code.txt'))"),
+                _execute(read_code),
                 _execute("await self.shell.replace('code.txt', 'broken', 'fixed')"),
                 _execute("await self.verify('unit')"),
                 _done(),
@@ -206,6 +214,13 @@ async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
                     await agent.handle({"user_messages": ["Read code.txt, fix it, and verify."]})
                 ).message == "Done"
                 assert (workspace / "code.txt").read_text() == "fixed"
+                assert agent.verification_status()["checks"] == {"unit": "passed"}
+                if long_output:
+                    assert any(
+                        evidence in (message.get("content") or "")
+                        for message in llm.calls[1].messages
+                        if message["role"] == "user"
+                    ), "Original tool output missing from the next request"
                 observer.phase = "followup"
                 assert (
                     await agent.handle({"user_messages": ["Check the resulting file again."]})
@@ -231,9 +246,16 @@ async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
             try:
                 assert storage.restore_current_snapshot(agent)
                 agent.refresh_host_context()
+                assert agent.verification_status()["checks"] == {"unit": "passed"}
                 assert (
                     await agent.handle({"user_messages": ["Continue checking the saved file."]})
                 ).message == "Done"
+                if long_output:
+                    assert any(
+                        evidence in (message.get("content") or "")
+                        for message in llm.calls[0].messages
+                        if message["role"] == "user"
+                    ), "Original tool output missing after SQLite resume"
             finally:
                 await agent.close()
                 storage.close()
@@ -242,6 +264,7 @@ async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
             return {
                 "measurement": "characters, not provider tokens; FakeLLM supplies responses only",
                 "workflow": "read -> edit -> verify -> followup -> SQLite close/reopen -> followup",
+                "verified_tool_output_chars": len(evidence),
                 "total_request_chars": sum(row["request_chars"] for row in observer.rows),
                 "calls": observer.rows,
             }
@@ -310,15 +333,20 @@ async def compare_guidance() -> dict:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compare-guidance", action="store_true", help=compare_guidance.__doc__)
-    if parser.parse_args().compare_guidance:
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--compare-guidance", action="store_true", help=compare_guidance.__doc__)
+    modes.add_argument(
+        "--long-output", action="store_true", help="Check long tool output and resume"
+    )
+    args = parser.parse_args()
+    if args.compare_guidance:
         print(json.dumps(asyncio.run(compare_guidance()), indent=2))
     else:
-        report = asyncio.run(run_baseline())
-        print(json.dumps(report, indent=2, ensure_ascii=False))
+        report = asyncio.run(run_baseline(long_output=args.long_output))
         assert all(row["prior_prefix_unchanged"] for row in report["calls"]), (
             "Stable prompt prefix changed"
         )
         assert all(row["prior_request_unchanged"] for row in report["calls"]), (
             "Full prior request, including its dynamic context, changed"
         )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
