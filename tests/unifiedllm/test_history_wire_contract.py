@@ -272,7 +272,8 @@ def _assert_replay(body, family):
             if block["type"] == "tool_result"
         ]
         assert len(results) == 1 and results[0]["tool_use_id"] == "call_1"
-        assert results[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+        assert results[0]["cache_control"] == {"type": "ephemeral"}
+        assert results[0]["content"] == [{"type": "text", "text": "1"}]
     else:
         assistant = next(item for item in body["messages"] if item["role"] == "assistant")
         assert assistant["reasoning_content"] == THOUGHT

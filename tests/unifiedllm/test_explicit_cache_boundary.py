@@ -29,6 +29,7 @@ from aster.unifiedllm.replay_state import (
     replay_scope,
 )
 from aster.unifiedllm.response_parts import capture_parts
+from tests.unifiedllm.connect.connect_http import mock_http, response_body
 
 
 def _render_result(dynamic: str) -> RenderResult:
@@ -561,6 +562,68 @@ async def test_anthropic_breakpoint_survives_user_message_coalescing() -> None:
     assert bodies[1]["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert "state-b" in bodies[1]["messages"][0]["content"][0]["text"]
     assert "cache_control" not in bodies[1]["messages"][0]["content"][0]
+
+
+async def test_anthropic_keeps_system_checkpoint_when_history_outgrows_lookback(monkeypatch):
+    bodies = []
+
+    def respond(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=response_body("anthropic"))
+
+    mock_http(monkeypatch, respond)
+    system = {"role": "system", "content": "Reusable instructions"}
+    first = {"role": "user", "content": "First task"}
+    delta = {"role": "user", "content": [{"type": "text", "text": str(i)} for i in range(20)]}
+    live = {"role": "user", "content": "Live suffix"}
+    async with CompletionClient(
+        "anthropic/claude-sonnet-4-5", api_key="test", api_base="https://example.test"
+    ) as client:
+        await client.acall([system, first, CacheBoundary()])
+        await client.acall([system, first, delta, CacheBoundary(), live])
+
+    initial, expanded = bodies
+    marker = {"type": "ephemeral"}
+    assert initial["messages"][0]["content"][0]["cache_control"] == marker
+    content = expanded["messages"][0]["content"]
+    assert len(content) == 22  # The old history checkpoint is outside the 20-block lookback.
+    assert content[-2]["cache_control"] == marker
+    assert "cache_control" not in content[0] and "cache_control" not in content[-1]
+    assert (
+        initial["system"]
+        == expanded["system"]
+        == [{"type": "text", "text": "Reusable instructions", "cache_control": marker}]
+    )
+
+
+@pytest.mark.parametrize("placement", ["text", "message", "block"])
+async def test_anthropic_preserves_caller_checkpoint_ttl_on_wire(monkeypatch, placement):
+    bodies = []
+
+    def respond(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=response_body("anthropic"))
+
+    mock_http(monkeypatch, respond)
+    control = {"type": "ephemeral", "ttl": "1h"}
+    block = {"type": "text", "text": "Reusable instructions"}
+    marked = {**block, "cache_control": control}
+    system = {"role": "system", "content": [marked]}
+    if placement != "block":
+        content = block["text"] if placement == "text" else [block]
+        system = {"role": "system", "content": content, "cache_control": control}
+    original = copy.deepcopy(system)
+    history = {"role": "user", "content": "Stable history"}
+    live = {"role": "user", "content": "Live suffix"}
+    async with CompletionClient(
+        "anthropic/claude-sonnet-4-5", api_key="test", api_base="https://example.test"
+    ) as client:
+        await client.acall([system, CacheBoundary(), live])
+        await client.acall([system, history, CacheBoundary(), live])
+
+    assert system == original
+    assert all(body["system"] == [marked] for body in bodies)
+    assert bodies[1]["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
 @pytest.mark.asyncio

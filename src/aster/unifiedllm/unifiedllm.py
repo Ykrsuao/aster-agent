@@ -597,8 +597,19 @@ class UnifiedLLM(ABC):
     def _prepare_cache_boundary(
         self, messages, *, responses, model=None, instructions=None, call_config=None
     ):
+        from aster.request_interface import resolved_input_interface
+
         mapping = self._resolve_cache_mapping(model, responses=responses, call_config=call_config)
-        return apply_cache_policy(messages, mapping, responses=responses, instructions=instructions)
+        config = self.config if call_config is None else call_config
+        return apply_cache_policy(
+            messages,
+            mapping,
+            responses=responses,
+            instructions=instructions,
+            request_config=config,
+            native_anthropic=mapping == "anthropic"
+            and resolved_input_interface(model or self.model, config) == "anthropic",
+        )
 
     def count_tokens(self, text: str) -> int:
         """Count tokens using model-appropriate tokenizer.

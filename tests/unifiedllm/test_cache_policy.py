@@ -83,11 +83,57 @@ def test_boundary_copies_only_the_marker_target_containers():
     before = json.dumps([dict(m) for m in original])
     wire, _, _ = apply_cache_policy(original, "anthropic", responses=False)
     assert json.dumps([dict(m) for m in original]) == before
-    assert wire[0] is original[0]
+    assert wire[0]["content"] == [
+        {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}}
+    ]
     assert wire[1] is not original[1]
     assert wire[1]["content"][0] is original[1]["content"][0]
     assert wire[1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     assert wire[2] is original[3]
+
+
+@pytest.mark.parametrize("tool_count,expected", [(0, [0, 1]), (1, [0, 1]), (2, [1]), (3, [])])
+def test_anthropic_reserves_slots_for_caller_cache_controls(tool_count, expected):
+    marker = {"type": "ephemeral"}
+    original = [
+        {"role": "system", "content": "Fixed instructions"},
+        {"role": "user", "content": "Stable history"},
+        CacheBoundary(),
+        {"role": "user", "content": "Live suffix"},
+    ]
+    config = {
+        "cache_control": marker,
+        "tools": [{"name": str(i), "cache_control": marker} for i in range(tool_count)],
+    }
+    wire, _, _ = apply_cache_policy(original, "anthropic", responses=False, request_config=config)
+    assert wire[2] is original[3]
+    assert [
+        i for i, message in enumerate(wire) if "cache_control" in json.dumps(message)
+    ] == expected
+
+
+@pytest.mark.parametrize("placement", ["history", "suffix", "automatic", "extra_body"])
+def test_anthropic_never_inserts_a_short_checkpoint_before_an_hour_checkpoint(placement):
+    control = {"type": "ephemeral", "ttl": "1h"}
+    system = {"role": "system", "content": "Instructions"}
+    history = {"role": "user", "content": "Earlier history"}
+    marked = {
+        "role": "user",
+        "content": [{"type": "text", "text": "Long", "cache_control": control}],
+    }
+    live = {"role": "user", "content": "Live suffix"}
+    config = {}
+    messages = [system, history, CacheBoundary(), live]
+    if placement == "history":
+        messages.insert(2, marked)
+    elif placement == "suffix":
+        messages.append(marked)
+    else:
+        config = {"cache_control": control}
+        if placement == "extra_body":
+            config = {"extra_body": config}
+    wire, _, _ = apply_cache_policy(messages, "anthropic", responses=False, request_config=config)
+    assert wire == [item for item in messages if not isinstance(item, CacheBoundary)]
 
 
 @pytest.mark.parametrize("with_text", [False, True])

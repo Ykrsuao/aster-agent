@@ -105,8 +105,11 @@ async def test_session_checks_observe_wire_and_usage(monkeypatch, style, mode):
     if style == "responses":
         # Automatic checkpoints preserve the provider's implicit cache as well.
         assert records["cache"]["explicit_mode"] is False
-        # Stable instructions/history/tool output retain their own checkpoints.
-        assert records["cache"]["marker_count"] == 3
+        assert records["cache"]["marker_count"] == 4
+        system = sent[0]["input"][0]
+        assert system["role"] == "system"
+        assert system["content"][0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+        assert all(body["input"][0] == system for body in sent)
         assert all(body["prompt_cache_options"] == {"mode": "implicit"} for body in sent)
     if mode == "early-hit":
         assert records["cache"]["cached_input_tokens"] == 12

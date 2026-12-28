@@ -99,7 +99,7 @@ def _report_usage(family, phase, response):
     )
 
 
-def _client(family):
+def _client(family, **overrides):
     config = {
         "model": MODELS[family],
         "api_base": "https://inference-api.nvidia.com/v1",
@@ -107,6 +107,7 @@ def _client(family):
         "http_config": HttpConfig(read_timeout=120),
         "num_retries": 0,
         "retry_config": RetryConfig(max_retries=0, rate_limit_extra_retries=0),
+        **overrides,
     }
     if family == "openai":
         return ResponsesClient(
@@ -506,8 +507,8 @@ async def test_plain_reasoning_from_hub_models_survives_resume(
 async def test_openai_growing_history_cache_checkpoint_rollover(monkeypatch):
     """Six gated calls check cache reads/delta writes across the 80-endpoint window.
 
-    Counts are eligible history messages; the fixed several-thousand-token
-    instructions remain in the Responses instructions field. Responses are not
+    Counts are eligible history messages. The fixed system input also occupies
+    a checkpoint until the 80-endpoint window rolls forward. Responses are not
     appended: only inert ~512-token user chunks grow the stable history.
     """
     monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
@@ -549,26 +550,27 @@ async def test_openai_growing_history_cache_checkpoint_rollover(monkeypatch):
             phase, count = phases[len(requests)]
             body = json.loads(request.content)
             wire = body["input"]
-            assert len(wire) == count + 1, "history or standalone live suffix changed shape"
+            assert len(wire) == count + 2, "system, history or standalone live suffix changed shape"
             assert body["prompt_cache_options"] == {"mode": "explicit"}
             assert body["prompt_cache_key"] == prompt_cache_key
             assert body["max_output_tokens"] == 128
             assert body["reasoning"]["effort"] == "medium"
-            assert experiment in body["instructions"]
+            assert "instructions" not in body
+            assert experiment in wire[0]["content"][0]["text"]
             assert "aster_cache_boundary" not in json.dumps(body)
             marked = []
             for index, message in enumerate(wire):
-                assert message["role"] == "user"
+                assert message["role"] == ("system" if index == 0 else "user")
                 blocks = message["content"]
                 assert len(blocks) == 1 and blocks[0]["type"] == "input_text"
                 if "prompt_cache_breakpoint" in blocks[0]:
                     assert blocks[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
                     marked.append(index)
-            assert marked == list(range(max(0, count - 80), count))
+            assert marked == list(range(max(0, count + 1 - 80), count + 1))
             assert len(marked) <= 80
             assert f"phase={phase}" in wire[-1]["content"][0]["text"]
             assert "prompt_cache_breakpoint" not in json.dumps(wire[-1])
-            for index, message in enumerate(wire[:-1]):
+            for index, message in enumerate(wire[1:-1]):
                 assert events[index].content in message["content"][0]["text"]
 
             if requests:
@@ -585,7 +587,7 @@ async def test_openai_growing_history_cache_checkpoint_rollover(monkeypatch):
                     old_history
                 ), "growth changed old content or its wire shape"
                 old_marked = range(max(0, len(old_history) - 80), len(old_history))
-                retained = range(max(0, count - 80), len(old_history))
+                retained = range(max(0, len(history) - 80), len(old_history))
                 for index in retained:
                     assert history[index] == old_history[index], "old checkpoint was not retained"
                 # The previous newest (warmed) checkpoint must survive rollover.
@@ -596,14 +598,14 @@ async def test_openai_growing_history_cache_checkpoint_rollover(monkeypatch):
                     assert history[index] == without_markers(old_history[index]), (
                         "dropping the oldest marker changed its underlying content"
                     )
-                if count == len(old_history):
+                if len(history) == len(old_history):
                     assert history == old_history, "repeat changed the stable wire prefix"
             requests.append(body)
         return await original_send(client, request, *args, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", capture_send)
     previous_input_tokens = None
-    async with _client("openai") as client:
+    async with _client("openai", cache_breakpoint="openai") as client:
         for phase, count in phases:
             messages = _render("openai", events[:count], instructions, f"phase={phase}")
             saved_messages = copy.deepcopy([dict(message) for message in messages])

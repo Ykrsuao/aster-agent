@@ -9,10 +9,14 @@ from unittest.mock import AsyncMock
 import pytest
 from aster_cli.coding import CodingAgent
 from aster_cli.coding import agent as agent_module
+from aster_cli.coding.reply_strategy import CodingReplyStrategy
 
+from aster import build_prompt_data, hidden, strategy
+from aster.config import CodeActConfig
 from aster.events import PythonOutput, Task
 from aster.interactive import Done
 from aster.llm_types import LLMUsage
+from aster.runtime.sandbox.config import SandboxConfig
 from aster.skill import Skill, TextSkill
 from aster.storage.snapshot import AgentSnapshot, DynamicContextBlock
 from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
@@ -160,7 +164,10 @@ async def test_usage_guidance_stays_in_prefix_while_counts_change(tmp_path, lega
             messages = str(llm.last_messages)
             assert messages.count("Compact history: self.events.collapse") == 1
             if prior_tokens:
-                assert f"Context: {prior_tokens}" in messages
+                current = llm.last_messages[-1]["content"]
+                assert f"Context: {prior_tokens}" in current
+                assert "Context blocks: ~" not in current
+                assert "planning reserve:" in current
     finally:
         await agent.close()
 
@@ -170,7 +177,11 @@ async def test_usage_guidance_stays_in_prefix_while_counts_change(tmp_path, lega
     [
         (
             "self.context_stats.format() if self.context_stats else ''",
+            "self._context_usage()",
+        ),
+        (
             "self.context_stats.format_usage() if self.context_stats else ''",
+            "self._context_usage()",
         ),
         ("'custom usage'", "'custom usage'"),
     ],
@@ -222,6 +233,39 @@ async def test_actual_prompt_identifies_host_shell_and_quotes_workspace_data(
             assert "Do not assume PowerShell syntax" in system
     finally:
         await agent.close()
+
+
+async def test_shared_coding_instructions_precede_workspace_specific_blocks(tmp_path):
+    prefixes = []
+    for name in ("first", "second"):
+        workspace = tmp_path / name
+        workspace.mkdir()
+        (workspace / "AGENTS.md").write_text(f"Rules for {name}.", encoding="utf-8")
+        config = CodeActConfig(
+            execution_backend="sandbox", sandbox=SandboxConfig(workspace=str(workspace))
+        )
+
+        class SandboxedCodingAgent(CodingAgent):
+            @hidden
+            @strategy(CodingReplyStrategy(config=config))
+            async def preview(self) -> str:
+                """Preview the sandbox instructions."""
+                ...
+
+        agent = SandboxedCodingAgent(
+            llm=FakeLLMClient(), cwd=workspace, libs_dir=workspace / "libs"
+        )
+        try:
+            system = (await build_prompt_data(agent.preview)).system_prompt
+            assert system is not None
+            prefix = system[: system.index(str(workspace))]
+            assert all(f"</{key}>" in prefix for key in ("python_tools", "host_shell"))
+            assert str(workspace) in system and f"Rules for {name}." in system
+            assert "Other files are read-only or inaccessible" in system
+            prefixes.append(prefix)
+        finally:
+            await agent.close()
+    assert prefixes[0] == prefixes[1]
 
 
 @pytest.mark.parametrize("restore_legacy", [False, True])

@@ -11,6 +11,7 @@ import json
 import shlex
 import sys
 import tempfile
+from importlib.metadata import distribution
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,7 +26,7 @@ from aster.llm_types import CacheBoundary, LLMUsage
 from aster.runtime import context_builder
 from aster.runtime.hooks import get_hooks, set_hooks
 from aster.storage.sqlite import SQLiteStorageManager
-from aster.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
+from aster.unifiedllm import AssistantText, FakeLLMClient, LLMResponse, ToolCall
 
 if __package__:
     from ._environment import temporary_environment
@@ -35,9 +36,11 @@ else:
 
 def _response(name: str, arguments: dict) -> LLMResponse:
     return LLMResponse(
-        content="",
         finish_reason="tool_calls",
-        tool_calls=[ToolCall(id="step", name=name, arguments=json.dumps(arguments))],
+        parts=(
+            AssistantText(text=""),
+            ToolCall(id="step", name=name, arguments=json.dumps(arguments)),
+        ),
     )
 
 
@@ -52,7 +55,15 @@ def _done() -> LLMResponse:
 class _Capture(ContextObserver):
     def __init__(self, agent, *, measure_guidance=False):
         super().__init__(agent)
-        self.measure_guidance = measure_guidance
+        self.tokenizer = None
+        if measure_guidance:
+            from tokenizers import Tokenizer
+
+            # Load the bundled file directly so an SDK fallback cannot change the comparison.
+            path = distribution("litellm").locate_file(
+                "litellm/litellm_core_utils/tokenizers/deepseek_tokenizer.json"
+            )
+            self.tokenizer = Tokenizer.from_file(str(path))
         self.phase = "edit"
         self.rows: list[dict] = []
         self.previous_prefix = None
@@ -96,11 +107,14 @@ class _Capture(ContextObserver):
                 len(value[2]) for value in blocks.values() if value[:2] == ("prefix", "system")
             ),
         }
-        if self.measure_guidance:
+        if self.tokenizer is not None:
             tail = [
                 message["content"] for message in request[boundary:] if message["role"] == "user"
             ]
             row["new_suffix_chars"] = sum(map(len, tail))
+            row["new_suffix_deepseek_tokens"] = sum(
+                len(self.tokenizer.encode(text, add_special_tokens=False).ids) for text in tail
+            )
             row["new_suffix_guidance_copies"] = sum(
                 text.count(CONTEXT_MANAGEMENT_GUIDANCE) for text in tail
             )
@@ -234,7 +248,7 @@ async def run_baseline(*, input_tokens: list[int] | None = None) -> dict:
 
 
 async def compare_guidance() -> dict:
-    """Replay the recorded input counts with the old and current placement of fixed guidance."""
+    """Replay the same input counts to isolate guidance placement and usage detail."""
     trace = Path(__file__).with_name("deepseek-flash-coding-20261202.jsonl")
     records = (json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines())
     counts = [record["input_tokens"] for record in records if record["success"]]
@@ -256,9 +270,17 @@ async def compare_guidance() -> dict:
         patch.object(context_builder, "_phase_strategy_overrides", old_strategy_blocks),
     ):
         before = await run_baseline(input_tokens=counts)
+    with patch(
+        "aster_cli.coding.agent._CONTEXT_USAGE_EXPR",
+        "self.context_stats.format_usage() if self.context_stats else ''",
+    ):
+        detailed = await run_baseline(input_tokens=counts)
     after = await run_baseline(input_tokens=counts)
-    report = {"input_tokens_by_call": counts, "measurement": "characters in rendered messages"}
-    for label, result in (("before", before), ("after", after)):
+    report = {
+        "input_tokens_by_call": counts,
+        "measurement": "rendered characters and local DeepSeek token estimates for new suffixes",
+    }
+    for label, result in (("before", before), ("detailed_usage", detailed), ("after", after)):
         calls = result["calls"]
         suffixes = [call["new_suffix_chars"] for call in calls]
         assert all(
@@ -269,14 +291,20 @@ async def compare_guidance() -> dict:
             "final_request_chars": calls[-1]["request_chars"],
             "new_suffix_chars_by_call": suffixes,
             "total_new_suffix_chars": sum(suffixes),
+            "total_new_suffix_deepseek_tokens": sum(
+                call["new_suffix_deepseek_tokens"] for call in calls
+            ),
             "new_suffix_guidance_copies": sum(call["new_suffix_guidance_copies"] for call in calls),
             "calls_with_guidance_in_system": sum(call["guidance_in_system"] for call in calls),
             "unchanged_request_transitions": len(calls) - 1,
         }
     assert report["before"]["new_suffix_guidance_copies"] == 6
     assert report["before"]["calls_with_guidance_in_system"] == 0
-    assert report["after"]["new_suffix_guidance_copies"] == 0
-    assert report["after"]["calls_with_guidance_in_system"] == len(counts)
+    for label in ("detailed_usage", "after"):
+        assert report[label]["new_suffix_guidance_copies"] == 0
+        assert report[label]["calls_with_guidance_in_system"] == len(counts)
+    for metric in ("total_new_suffix_chars", "total_new_suffix_deepseek_tokens"):
+        assert report["after"][metric] < report["detailed_usage"][metric]
     return report
 
 

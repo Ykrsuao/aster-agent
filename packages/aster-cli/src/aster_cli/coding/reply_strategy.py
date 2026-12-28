@@ -197,6 +197,15 @@ class CodingReplyStrategy(CodeActStrategy):
         )
         super().__init__(config=config, **kwargs)
 
+    def get_block_order(self) -> list[str]:
+        """Keep the shared coding prompt ahead of workspace-specific details."""
+        return [
+            *(key for key in super().get_block_order() or () if key != "sandbox"),
+            "python_tools",
+            "host_shell",
+            "sandbox",
+        ]
+
     async def execute(self, runtime: RuntimeServices, call: Any) -> Any:
         # An explicitly selected child model is still work for the parent's task.
         budget = current_task_budget() or getattr(runtime.agent, "_task_budget", None)

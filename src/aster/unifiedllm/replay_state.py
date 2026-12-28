@@ -354,17 +354,22 @@ def prepare_chat_messages(
         reject_boundary_dict(message)
         reject_native_message(message, scope)
         message = copy.deepcopy(message)
-        if anthropic_cache_marking and isinstance(message.get("content"), str):
-            # Same stability rationale as project_chat_turn's assistant-content
-            # wrapping -- apply_cache_policy's Anthropic marking wraps whichever
-            # message it marks this turn into a content block; unmarked
-            # plain-dict messages (user turns, tool results) must already be in
-            # that same shape or they'll flip once this message stops being the
-            # one marked. Anthropic rejects an empty text block, so leave a
-            # genuinely empty string alone.
-            content = message["content"]
-            if content:
-                message["content"] = [wrap_anthropic_text(content)]
+        if anthropic_cache_marking:
+            # Keep historical content in block form even after the checkpoint moves.
+            content = message.get("content")
+            if isinstance(content, str) and content:
+                content = [wrap_anthropic_text(content)]
+                message["content"] = content
+            # With list content, LiteLLM reads message-level controls only on tool results.
+            if (
+                message.get("cache_control") is not None
+                and message.get("role") not in {"tool", "function"}
+                and isinstance(content, list)
+                and content
+                and isinstance(content[-1], dict)
+                and content[-1].get("cache_control") is None
+            ):
+                content[-1]["cache_control"] = message.pop("cache_control")
         call_id = message.get("tool_call_id")
         if isinstance(call_id, str):
             message["tool_call_id"] = private_call_ids.get(call_id, call_id)

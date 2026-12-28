@@ -150,7 +150,8 @@ class ResponsesClient(UnifiedLLM):
         Sync version: Call LLM and parse response.
 
         Accepts public message dictionaries and LLMResponse objects. Stored turns
-        are projected here; only leading system messages become `instructions`.
+        are projected here. Leading system messages become `instructions` unless
+        the cache policy keeps them in the input for a reusable checkpoint.
         """
         from ._litellm import litellm
 
@@ -249,7 +250,8 @@ class ResponsesClient(UnifiedLLM):
         Async version: Call LLM and parse response.
 
         Accepts public message dictionaries and LLMResponse objects. Stored turns
-        are projected here; only leading system messages become `instructions`.
+        are projected here. Leading system messages become `instructions` unless
+        the cache policy keeps them in the input for a reusable checkpoint.
         """
         from ._litellm import litellm
 

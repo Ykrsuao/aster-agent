@@ -388,6 +388,7 @@ class TestContextWindowStatsFormat:
             "Add, remove, or edit context blocks: doc(self.context)."
         )
         assert stats.format() == expected
+        assert stats.format_usage(detailed=False) == expected.splitlines()[0]
         assert "self.events.collapse" in stats.format()
         pending = stats.model_copy(update={"prompt_tokens": None})
         assert pending.format_usage() == "Context: awaiting first model response"
@@ -396,6 +397,7 @@ class TestContextWindowStatsFormat:
 
         full = stats.model_copy(update={"prompt_tokens": 110000})
         assert "Context is nearly full" in full.format_usage()
+        assert "Context is nearly full" in full.format_usage(detailed=False)
         assert "self.events.collapse" in full.format()
 
     def test_format_awaiting_first_response(self):
@@ -522,6 +524,7 @@ class TestContextWindowStatsFormat:
         text = stats.format()
         assert "3 EVICTED" in text
         assert "7 dropped" in text
+        assert stats.format_usage(detailed=False) == stats.format_usage()
 
 
 class TestContextWindowStatsFrozen:

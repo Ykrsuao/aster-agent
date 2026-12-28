@@ -468,7 +468,7 @@ class ContextWindowStats(BaseModel):
         """Format current usage with instructions for managing context."""
         return f"{self.format_usage()}\n{CONTEXT_MANAGEMENT_GUIDANCE}"
 
-    def format_usage(self) -> str:
+    def format_usage(self, *, detailed: bool = True) -> str:
         """Format current context window usage and any eviction or capacity warning.
 
         Before the first provider response there is no token count yet::
@@ -481,8 +481,8 @@ class ContextWindowStats(BaseModel):
               Context blocks: ~8,200 tokens — 6 blocks
               Events:         ~4,250 tokens — 18 events
 
-        The header total is the exact provider count; the per-category lines
-        are attributed from it by character share (prefixed ``~``).
+        The header total is the exact provider count. With ``detailed=False``,
+        include category counts only after eviction or truncation.
         """
         if self.prompt_tokens is None:
             return "Context: awaiting first model response"
@@ -506,19 +506,18 @@ class ContextWindowStats(BaseModel):
         else:
             lines.append(f"Context: {self.prompt_tokens:,} tokens")
 
-        # --- Context blocks line (attributed by character share) ---
-        cb = self.context_blocks_tokens or 0
-        cb_parts = [f"~{cb:,} tokens", f"{self.context_blocks_count} blocks"]
-        if self.context_blocks_dropped:
-            cb_parts.append(f"{self.context_blocks_dropped} EVICTED")
-        lines.append(f"  Context blocks: {' — '.join(cb_parts)}")
+        if detailed or self.context_blocks_dropped or self.events_dropped:
+            cb = self.context_blocks_tokens or 0
+            cb_parts = [f"~{cb:,} tokens", f"{self.context_blocks_count} blocks"]
+            if self.context_blocks_dropped:
+                cb_parts.append(f"{self.context_blocks_dropped} EVICTED")
+            lines.append(f"  Context blocks: {' — '.join(cb_parts)}")
 
-        # --- Events line (attributed by character share) ---
-        ev = self.events_tokens or 0
-        ev_parts = [f"~{ev:,} tokens", f"{self.events_count} events"]
-        if self.events_dropped:
-            ev_parts.append(f"{self.events_dropped} dropped")
-        lines.append(f"  Events:         {' — '.join(ev_parts)}")
+            ev = self.events_tokens or 0
+            ev_parts = [f"~{ev:,} tokens", f"{self.events_count} events"]
+            if self.events_dropped:
+                ev_parts.append(f"{self.events_dropped} dropped")
+            lines.append(f"  Events:         {' — '.join(ev_parts)}")
 
         # --- Warning (only when hot or something was evicted/dropped) ---
         util = self.overall_utilization

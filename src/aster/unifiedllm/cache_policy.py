@@ -157,9 +157,14 @@ def wrap_anthropic_text(text: str) -> dict[str, Any]:
     return {"type": "text", "text": text}
 
 
-def _mark_anthropic(message: dict[str, Any]) -> dict[str, Any] | None:
+def _mark_anthropic(message: dict[str, Any], *, native: bool) -> dict[str, Any] | None:
+    if message.get("cache_control") is not None:
+        return message
     content = message.get("content")
     marker = {"type": "ephemeral"}
+    if native and message.get("role") in {"tool", "function"}:
+        # Messages caches the outer tool_result block. Chat gateways use its content.
+        return {**message, "cache_control": marker}
     if isinstance(content, str) and content:
         return {
             **message,
@@ -176,10 +181,71 @@ def _mark_anthropic(message: dict[str, Any]) -> dict[str, Any] | None:
                 "document",
                 "file",
             }:
+                if block.get("cache_control") is not None:
+                    return message
                 blocks = list(content)
                 blocks[i] = {**block, "cache_control": marker}
                 return {**message, "content": blocks}
     return None
+
+
+def _has_hour_checkpoint(item: Any) -> bool:
+    if not isinstance(item, Mapping):
+        return False
+    control = item.get("cache_control")
+    if isinstance(control, Mapping) and control.get("ttl") == "1h":
+        return True
+    for key in ("content", "tool_calls"):
+        parts = item.get(key)
+        if isinstance(parts, list) and any(_has_hour_checkpoint(part) for part in parts):
+            return True
+    return False
+
+
+def _mark_anthropic_cache_breakpoints(
+    messages: list[dict[str, Any]], boundary: int, config: Mapping[str, Any], *, native: bool
+) -> None:
+    if not boundary:
+        return
+    from litellm.integrations.anthropic_cache_control_hook import (
+        MAX_CACHE_CONTROL_BLOCKS,
+        AnthropicCacheControlHook,
+    )
+
+    used = AnthropicCacheControlHook.count_request_cache_breakpoints(messages)
+    used += AnthropicCacheControlHook.count_external_cache_breakpoints_on_messages_route(
+        config.get("tools"), config.get("cache_control"), config
+    )
+    if (
+        used >= MAX_CACHE_CONTROL_BLOCKS
+        or _has_hour_checkpoint(config)
+        or _has_hour_checkpoint(config.get("extra_body"))
+    ):
+        return
+
+    # Anthropic requires 1-hour checkpoints to precede all default 5-minute checkpoints.
+    earliest = 0
+    if used:
+        for index in range(len(messages) - 1, -1, -1):
+            if _has_hour_checkpoint(messages[index]):
+                earliest = index + 1
+                break
+
+    system_end = 0
+    while system_end < boundary and messages[system_end].get("role") == "system":
+        system_end += 1
+    # Prefer the latest history, then keep the system prefix beyond the 20-block lookback.
+    for start, end in ((system_end, boundary), (0, system_end)):
+        for index in range(end - 1, max(start, earliest) - 1, -1):
+            marked = _mark_anthropic(messages[index], native=native)
+            if marked is None:
+                continue
+            if marked is not messages[index]:
+                messages[index] = marked
+                used += 1
+                if used == MAX_CACHE_CONTROL_BLOCKS:
+                    return
+            break
 
 
 def reject_boundary_dict(message: Mapping[str, Any]) -> None:
@@ -197,6 +263,8 @@ def apply_cache_policy(
     *,
     responses: bool,
     instructions: str | None = None,
+    request_config: Mapping[str, Any] | None = None,
+    native_anthropic: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
     """Consume one boundary; direct callers default to their leading instructions."""
     clean = []
@@ -223,11 +291,9 @@ def apply_cache_policy(
     if mapping == "anthropic":
         if responses:
             raise ValueError("The Anthropic cache mapping requires CompletionClient")
-        for i in range(boundary - 1, -1, -1):
-            marked = _mark_anthropic(clean[i])
-            if marked is not None:
-                clean[i] = marked
-                break
+        _mark_anthropic_cache_breakpoints(
+            clean, boundary, request_config or {}, native=native_anthropic
+        )
         return clean, instructions, False
     if not responses:
         # Keep content shapes stable when old checkpoints leave the lookup window.
@@ -238,6 +304,18 @@ def apply_cache_policy(
             else item
             for item in clean
         ]
+    config = request_config or {}
+    if (
+        responses
+        and instructions
+        and "instructions" not in config
+        and "instructions" not in (config.get("extra_body") or {})
+    ):
+        # Keep the system checkpoint in the same wire slot when history grows.
+        # An explicit instructions parameter retains its existing precedence.
+        clean.insert(0, {"role": "system", "content": [wrap_responses_text(instructions)]})
+        boundary += 1
+        instructions = None
     marked = _mark_openai_cache_breakpoints(clean, boundary, responses=responses)
     if responses and not marked and instructions:
         content, marked = _mark_openai_content(instructions)

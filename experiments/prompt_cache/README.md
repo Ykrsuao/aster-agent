@@ -636,3 +636,33 @@ entrypoints also passed direct `--help` subprocess checks.
 uv run --no-sync pytest -q packages/aster-cli/tests/test_cache_workflow_experiment.py packages/aster-memory/tests/memory/test_memory_evidence_harness.py
 uv run --no-sync python experiments/prompt_cache/offline_baseline.py
 ```
+
+## Compact usage updates — December 28, 2026
+
+How much input does the shorter context usage display save when the task,
+tool results and reported input counts stay fixed? Run the offline comparison
+from the repository root.
+
+```powershell
+uv run --no-sync python experiments/prompt_cache/offline_baseline.py --compare-guidance
+```
+
+The replay uses the eight successful input counts from the December 2
+DeepSeek coding run. The `before` case repeats the management instructions in
+the live context. Both `detailed_usage` and `after` keep those instructions in
+the system prompt. Comparing the latter two isolates the shorter expression
+and the omission of category estimates on ordinary turns.
+
+| Windows replay | `before` | `detailed_usage` | `after` |
+| --- | ---: | ---: | ---: |
+| Newly appended context, characters | 6,518 | 5,636 | 4,779 |
+| Newly appended context, estimated DeepSeek tokens | 1,745 | 1,527 | 1,304 |
+| Total serialized request characters | 238,035 | 235,441 | 231,633 |
+| Transitions retaining the full previous request | 7/7 | 7/7 | 7/7 |
+
+Compact usage reduced the new context by 857 characters (15.2%) and the
+total request size by 3,808 characters (1.62%). The replay checks both the
+stable prefix and full prior request across SQLite resume. It counts each
+new suffix once with LiteLLM 1.112.2's bundled DeepSeek tokenizer, excluding
+special tokens. Temporary directory names can shift the estimates by a few
+tokens. Provider cache reads require live usage data.

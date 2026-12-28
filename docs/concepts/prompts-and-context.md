@@ -119,13 +119,24 @@ GPT Chat/Responses checkpoints, retaining OpenAI's implicit cache mode alongside
 the checkpoints. Unsupported routes keep their provider-default behavior.
 `cache_breakpoint="openai"` forces that dialect and defaults to explicit mode;
 an explicitly configured `prompt_cache_options.mode` takes precedence. Recent
-checkpoints remain available as history grows; the current live suffix is not
-explicitly marked. This is prompt caching, not saved answers.
+checkpoints remain available as history grows. For Responses checkpoints, the
+renderer-generated system instructions stay in the same input slot as history
+grows. On Anthropic, Aster reserves space for caller controls, then marks
+the latest reusable history and, when space permits, the system prefix. This
+keeps a checkpoint available when new history exceeds the 20-block lookback.
+Aster respects the four-checkpoint limit and places its five-minute markers
+after any one-hour markers. Only the stable prefix receives Aster checkpoints.
 
 Keep changing state in the suffix. Moving an expression into `prefix=True`
 does not make its value stable: changing it can invalidate the history after
 it. A stable prefix alone is also insufficient on providers that require a
 checkpoint at the reusable boundary.
+
+The terminal coding agent puts its shared Python tools and host-shell guidance
+ahead of workspace-specific details such as sandbox paths. Its per-turn context
+update includes the reported total, its usable window and reserve when known,
+and capacity warnings. It adds the category breakdown when blocks or events
+were dropped. The context inspector shows the detailed breakdown.
 
 `prompt_cache_key` can be configured on the client or registry alias. Runtime
 defaults use a saved conversation identity and strategy; new agents start with

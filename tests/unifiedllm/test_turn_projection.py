@@ -410,7 +410,17 @@ async def test_mocked_dispatch_resume_and_changing_live_suffix(monkeypatch, tmp_
             }
             for call_id in ("call_1", "call_2")
         ]
-        assert captured[-1][:-1] == expected
+        assert captured[-1][0] == {
+            "role": "system",
+            "content": [
+                {
+                    "type": "input_text",
+                    "text": ctx.messages[0]["content"],
+                    "prompt_cache_breakpoint": {"mode": "explicit"},
+                }
+            ],
+        }
+        assert captured[-1][1:-1] == expected
         assert "live 2" in captured[-1][-1]["content"][0]["text"]
     finally:
         await client.aclose()

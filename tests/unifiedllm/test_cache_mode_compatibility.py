@@ -4,6 +4,7 @@
 
 import copy
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -152,6 +153,71 @@ def test_responses_auto_uses_effective_call_route(wire_bodies):
     assert "prompt_cache_options" not in wire_bodies[0]
     assert "prompt_cache_breakpoint" not in json.dumps(wire_bodies[0])
     assert wire_bodies[1]["prompt_cache_options"] == {"mode": "implicit"}
+
+
+def test_anthropic_chat_gateway_marks_the_last_tool_content_block(wire_bodies):
+    with CompletionClient(
+        "openai/azure/anthropic/claude-sonnet-4-5",
+        api_key="test",
+        api_base="https://models.example/v1",
+    ) as client:
+        client.call(
+            [
+                {"role": "tool", "tool_call_id": "call_1", "content": "Result"},
+                CacheBoundary(),
+                {"role": "user", "content": "Live state"},
+            ]
+        )
+    result, live = wire_bodies[0]["messages"]
+    assert result["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in result and "cache_control" not in json.dumps(live)
+
+
+@pytest.mark.parametrize("cache_breakpoint", ["auto", "openai"])
+def test_responses_preserves_system_checkpoint_when_history_grows(wire_bodies, cache_breakpoint):
+    system = {"role": "system", "content": "Reusable system instructions"}
+    first_user = {"role": "user", "content": "First user message"}
+    with ResponsesClient(
+        "openai/gpt-6.1-sol",
+        api_key="test",
+        api_base="https://models.example/v1",
+        cache_breakpoint=cache_breakpoint,
+        retry_config=RetryConfig(max_retries=0, rate_limit_extra_retries=0),
+    ) as client:
+        client.call([system, CacheBoundary(), first_user])
+        client.call([system, first_user, CacheBoundary(), {"role": "user", "content": "Next"}])
+        client.call([system, *([first_user] * 80), CacheBoundary(), first_user])
+
+    first, second, long = wire_bodies
+    assert all("instructions" not in body for body in wire_bodies)
+    assert first["input"][0] == second["input"][0]
+    assert second["input"][0]["content"][0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+    assert second["input"][1]["content"][0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+    assert "prompt_cache_breakpoint" not in json.dumps(second["input"][-1])
+    assert long["input"][0] == {
+        "role": "system",
+        "content": [{"type": "input_text", "text": system["content"]}],
+    }
+    assert json.dumps(long["input"]).count('"prompt_cache_breakpoint"') == 80
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_responses_checkpoint_keeps_existing_explicit_instructions_precedence(wire_bodies, extra):
+    config: dict[str, Any] = {"instructions": "Configured instructions"}
+    if extra:
+        config = {"extra_body": config}
+    with ResponsesClient(
+        "openai/gpt-6.1-sol",
+        api_key="test",
+        api_base="https://models.example/v1",
+        retry_config=RetryConfig(max_retries=0, rate_limit_extra_retries=0),
+        **config,
+    ) as client:
+        client.call(_messages())
+
+    body = wire_bodies[0]
+    assert body["instructions"] == ("Configured instructions" if extra else "Stable instructions")
+    assert body["input"][0]["role"] == "user"
 
 
 def test_extra_body_mode_takes_precedence_without_losing_root_options(wire_bodies):

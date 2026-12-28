@@ -48,7 +48,7 @@ with hidden:
     from aster.runtime.channels import Channel
     from aster.task_budget import TaskBudget, restore_task_budget
 
-    _CONTEXT_USAGE_EXPR = "self.context_stats.format_usage() if self.context_stats else ''"
+    _CONTEXT_USAGE_EXPR = "self._context_usage()"
     _INITIALIZATION_CLEANUPS: set[asyncio.Task[None]] = set()
     logger = logging.getLogger(__name__)
 
@@ -225,6 +225,11 @@ class CodingAgent(InteractiveAgent):
         except BaseException:
             logger.exception("Failed to close coding agent after initialization failure")
 
+    @no_trace
+    def _context_usage(self) -> str:
+        stats = self.context_stats
+        return stats.format_usage(detailed=False) if stats is not None else ""
+
     @hidden
     @no_trace
     def refresh_host_context(self) -> None:
@@ -246,10 +251,10 @@ class CodingAgent(InteractiveAgent):
             expr="self.skills._text_skill_catalog()", prefix=True, optional=True
         )
         usage = cm.declaration("context_usage") if "context_usage" in cm else None
-        if (
-            usage is not None
-            and usage.expr == "self.context_stats.format() if self.context_stats else ''"
-        ):
+        if usage is not None and usage.expr in {
+            "self.context_stats.format() if self.context_stats else ''",
+            "self.context_stats.format_usage() if self.context_stats else ''",
+        }:
             self.context["context_usage"] = Context(
                 expr=_CONTEXT_USAGE_EXPR, prefix=usage.prefix, optional=usage.optional
             )
