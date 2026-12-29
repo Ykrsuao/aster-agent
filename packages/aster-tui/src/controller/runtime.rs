@@ -2166,7 +2166,13 @@ impl Controller {
                 }
             }
             "usage_update" => {
-                self.state.hud.ingest(&update["_meta"]["aster"]["hud"]);
+                if !self
+                    .state
+                    .hud
+                    .ingest_if_new(&update["_meta"]["aster"]["hud"])
+                {
+                    return;
+                }
                 let snapshot = crate::context::ContextSnapshot::from_usage_update(update);
                 let used = snapshot.used;
                 let size = snapshot.window;

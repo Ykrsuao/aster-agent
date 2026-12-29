@@ -9,8 +9,11 @@ RuntimeServices Protocol - what strategies can use from the runtime.
 from __future__ import annotations
 
 import inspect
+import json
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel
 
 from aster.metaclass import AgentMeta
 
@@ -240,6 +243,23 @@ class GenerationStrategy(ABC, metaclass=AgentMeta):
         def analyze(self, data: str) -> dict:
             '''Analyze data.'''
     """
+
+    def _jsonable(self, value: Any) -> Any:
+        """Convert a result into JSON-compatible tool arguments."""
+        if isinstance(value, BaseModel):
+            return value.model_dump(mode="json")
+        if isinstance(value, dict):
+            return {str(k): self._jsonable(v) for k, v in value.items()}
+        if isinstance(value, set):
+            converted = [self._jsonable(v) for v in value]
+            return sorted(converted, key=lambda item: json.dumps(item, sort_keys=True))
+        if isinstance(value, (list, tuple)):
+            return [self._jsonable(v) for v in value]
+        try:
+            json.dumps(value)
+            return value
+        except TypeError:
+            return str(value)
 
     @property
     def uses_decision_model(self) -> bool:

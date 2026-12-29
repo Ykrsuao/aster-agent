@@ -145,11 +145,16 @@ class _Marker:
     def __init__(self, kind):
         self.kind = kind
 
+    def shutdown(self):
+        pass
+
 
 class TestTraceFilesGating:
     """--trace-files / --no-files must actually control jsonl file exporters (#346-1)."""
 
     def _run_start_tracing(self, monkeypatch, tmp_path, *, use_viewer, no_files, trace_files):
+        from contextlib import ExitStack
+
         import aster.tracing as tracing_mod
         from eval_pipeline import evaluator as evaluator_mod
         from eval_pipeline.evaluator import Evaluator
@@ -178,12 +183,10 @@ class TestTraceFilesGating:
 
         ev = Evaluator()
         ev._langfuse_host = None
-        ev._start_tracing(
-            tmp_path,
-            no_files,
-            "exp",
-            trace_files=trace_files,
-        )
+        with ExitStack() as resources:
+            ev._start_tracing(
+                tmp_path, no_files, "exp", trace_files=trace_files, resources=resources
+            )
         return [m.kind for m in captured["exporters"]]
 
     def test_files_written_when_no_viewer(self, monkeypatch, tmp_path):

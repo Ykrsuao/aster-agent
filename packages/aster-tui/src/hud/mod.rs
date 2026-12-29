@@ -218,16 +218,21 @@ impl Hud {
     }
 
     pub fn ingest(&mut self, value: &Value) {
+        self.ingest_if_new(value);
+    }
+
+    pub(crate) fn ingest_if_new(&mut self, value: &Value) -> bool {
         let Some(metrics) = Self::decode(value) else {
-            return;
+            return true;
         };
         if self.telemetry.stream_id == metrics.stream_id
             && self.telemetry.sequence >= metrics.sequence
         {
-            return;
+            return false;
         }
         self.queue(metrics.clone());
         self.telemetry = metrics;
+        true
     }
 
     /// Source-session activity is billable during replay and until its runtime finishes closing.

@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from aster.otlp import extract_any_value as _extract_any_value
 from aster_bench.protocol import (
     ModelUsageStats,
     TaskUsageStats,
@@ -44,28 +45,6 @@ _TOTAL_TOKEN_ATTRS = (
     "gen_ai.usage.total_tokens",
     "total_tokens",
 )
-
-
-def _extract_any_value(value_obj: dict[str, Any]) -> Any:
-    """Extract a Python value from an OTLP AnyValue object."""
-    if "stringValue" in value_obj:
-        return value_obj["stringValue"]
-    if "intValue" in value_obj:
-        return int(value_obj["intValue"])
-    if "doubleValue" in value_obj:
-        return float(value_obj["doubleValue"])
-    if "boolValue" in value_obj:
-        return value_obj["boolValue"]
-    if "bytesValue" in value_obj:
-        return value_obj["bytesValue"]
-    if "arrayValue" in value_obj:
-        return [_extract_any_value(v) for v in value_obj["arrayValue"].get("values", [])]
-    if "kvlistValue" in value_obj:
-        return {
-            kv["key"]: _extract_any_value(kv.get("value", {}))
-            for kv in value_obj["kvlistValue"].get("values", [])
-        }
-    return None
 
 
 def _otlp_attrs_to_dict(attrs: list[dict[str, Any]]) -> dict[str, Any]:

@@ -73,8 +73,7 @@ from aster_acp._runtime import (
 )
 from aster_acp._startup import mark, phase
 from aster_acp._stdio import diagnostic_stdout, protocol_streams
-lazy from aster import workspace_trust
-lazy from aster.agent import _defer_auto_tracing, _try_auto_enable_tracing
+lazy from aster import defer_auto_tracing, try_auto_enable_tracing, workspace_trust
 lazy from aster.config import CodeActConfig
 lazy from aster.errors import GenerationError
 lazy from aster.interactive import apply_model_limits
@@ -88,8 +87,7 @@ lazy from aster.strategies.codeact import (
     OUTPUT_TOKENS_EXHAUSTED_MESSAGE,
 )
 lazy from aster.task_budget import TaskBudgetError
-lazy from aster.unifiedllm import UnifiedLLM
-lazy from aster.unifiedllm._http_client import _defer_http
+lazy from aster.unifiedllm import UnifiedLLM, defer_http_client_init
 lazy from aster_acp._attachments import ParsedPrompt, parse_prompt
 lazy from aster_acp._foreground_turn import ForegroundTurns, InvalidTurnIdError
 lazy from aster_acp._input_history import HISTORY_SESSION_LIMIT, recent_inputs
@@ -929,7 +927,7 @@ class CodingACPAdapter:
         # All session factories validate settings on this loop, then build the
         # transport at refresh time so concurrent imports never block the loop.
         defer_model = prepare and self._pending_model is None
-        with _defer_http.set(True):
+        with defer_http_client_init():
             model = self._workspace_models.get(root)
             if model is not None and self._pending_model is None:
                 return self._make_model(model), model, defer_model
@@ -994,7 +992,7 @@ class CodingACPAdapter:
         # A reachable viewer installs a LiteLLM journal callback. Share the
         # probe across sessions and finish installing it before dispatch.
         if self._tracing_startup is None:
-            self._tracing_startup = asyncio.create_task(asyncio.to_thread(_try_auto_enable_tracing))
+            self._tracing_startup = asyncio.create_task(asyncio.to_thread(try_auto_enable_tracing))
         try:
             await asyncio.shield(self._tracing_startup)
         except Exception as exc:
@@ -1089,7 +1087,7 @@ class CodingACPAdapter:
             if not defer_model:
                 with phase("session_model_metadata"):
                     await llm.refresh_model_info()
-            with phase("session_agent"), _defer_auto_tracing.set(defer_model):
+            with phase("session_agent"), defer_auto_tracing(defer_model):
                 # Retain the owner so failed skill discovery can be closed asynchronously.
                 agent = CodingAgent.__new__(CodingAgent)
                 agent.__init__(

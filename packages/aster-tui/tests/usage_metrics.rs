@@ -553,6 +553,23 @@ fn hud_switching_sessions_restores_the_right_metrics_and_keeps_source_accounting
 }
 
 #[test]
+fn stale_hud_updates_do_not_rewind_context_or_cost() {
+    let mut client = Client::ready();
+    client.update("session-a", hud_usage("a", 2));
+
+    for sequence in [1, 2] {
+        let mut stale = hud_usage("a", sequence);
+        stale["used"] = json!(9_000);
+        client.update("session-a", stale);
+
+        let state = &client.controller.state;
+        assert_eq!(state.hud.telemetry.tokens.input, Some(200));
+        assert_eq!(state.usage, "18000 / 100000");
+        assert_eq!(state.cost, "$2.0000");
+    }
+}
+
+#[test]
 fn hud_model_change_clears_request_rate_while_preserving_session_tokens() {
     let mut client = Client::ready();
     client.update("session-a", hud_usage("a", 2));

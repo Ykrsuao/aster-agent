@@ -347,6 +347,9 @@ The optional `scripts/make_release.py` gate requires
 actual Aster repository; the script validates the value. It can create a draft
 release after its checks, and cannot publish that draft itself.
 
+Each gate run builds into a separate directory under `dist/release-*/`. CI copies
+only the distributions recorded by that run into the release artifacts.
+
 The gate includes live model checks and fresh-wheel quickstarts. The quickstarts
 still run with `--skip-capability`, `--checks-only`, or `--dry-run`. Configure the
 selected model aliases and provider credentials before using it. `--ci` requires

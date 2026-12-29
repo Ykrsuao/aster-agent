@@ -11,6 +11,24 @@ class ReasoningReplayError(RuntimeError):
     """A provider response or replay input violates the assistant-turn contract."""
 
 
+class ProviderResponseError(RuntimeError):
+    """A provider failure returned as a Responses API response object."""
+
+    def __init__(self, code: str | None, message: str | None):
+        code = code if isinstance(code, str) else None
+        message = message if isinstance(message, str) else None
+        self.code = code
+        status_codes: dict[str, int] = {
+            "server_error": 500,
+            "internal_server_error": 500,
+            "rate_limit_exceeded": 429,
+            "overloaded_error": 529,
+        }
+        self.status_code = status_codes.get(code, 400) if code is not None else 400
+        detail = message or code or "unknown provider error"
+        super().__init__(f"Responses API request failed: {detail}")
+
+
 class EmptyContentError(Exception):
     """A model returned reasoning without the requested final content."""
 

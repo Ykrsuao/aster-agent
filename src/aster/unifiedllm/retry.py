@@ -17,7 +17,7 @@ from typing import Any, TypeVar
 from aster.task_budget import TaskBudgetError
 from aster.unifiedllm.admission import AdmissionError
 from aster.unifiedllm.cooldown import retry_after_delay
-from aster.unifiedllm.errors import EmptyContentError
+from aster.unifiedllm.errors import EmptyContentError, ProviderResponseError
 from aster.unifiedllm.retry_config import RetryConfig
 
 logger = logging.getLogger(__name__)
@@ -217,11 +217,14 @@ def _mark_retries_exhausted(error: Exception) -> None:
 def is_non_retryable_api_error(error: Exception) -> bool:
     """Return True when outer strategies must not amplify *error* with extra retries.
 
-    Matches two cases:
+    Matches three cases:
     1. Inner ``unifiedllm`` retry already attempted and exhausted retries.
-    2. A structured HTTP 4xx client error (400/401/403/404/422, excluding 408/429).
+    2. A failed Responses object already handled by the client retry policy.
+    3. A structured HTTP 4xx client error (400/401/403/404/422, excluding 408/429).
     """
     if getattr(error, _RETRIES_EXHAUSTED_ATTR, False):
+        return True
+    if isinstance(error, ProviderResponseError):
         return True
     status_code = getattr(error, "status_code", None)
     if not isinstance(status_code, int) or isinstance(status_code, bool):

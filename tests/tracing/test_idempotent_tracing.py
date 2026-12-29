@@ -174,3 +174,46 @@ def test_instrumentors_can_be_uninstrumented_out_of_order() -> None:
         assert first_hook is not get_hooks()
     finally:
         set_hooks(None)
+
+
+def test_reused_tracer_exports_only_current_run_metadata(monkeypatch):
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from aster.tracing import enable_tracing
+
+    monkeypatch.delenv("TRACE_EXPERIMENT", raising=False)
+    tracer = trace.get_tracer(__name__)
+    for name in ("first", "second", None):
+        exporter = InMemorySpanExporter()
+        exporter.synchronous = True
+        enable_tracing(
+            exporters=[exporter], experiment=name, extra_resource_attrs={"eval.model": name}
+        )
+        with tracer.start_as_current_span("probe"):
+            pass
+        (span,) = exporter.get_finished_spans()
+        assert span.resource.attributes.get("experiment") == name
+        assert span.resource.attributes.get("eval.model") == name
+
+
+def test_isolated_tracing_restores_cached_journal_callbacks(tmp_path, monkeypatch):
+    import litellm
+
+    from aster.tracing import exporters, isolated_tracing
+
+    caller = exporters.journal_file(tmp_path / "caller")
+    marker = object()
+    monkeypatch.setattr(litellm, "success_callback", [caller._callback, marker])
+    monkeypatch.setattr(litellm, "_async_input_callback", [marker, caller._callback])
+    try:
+        with isolated_tracing():
+            assert litellm.success_callback == [marker]
+            assert litellm._async_input_callback == [marker]
+            local = exporters.journal_file(tmp_path / "local")
+            litellm.success_callback.append(local._callback)
+            local.shutdown()
+        assert litellm.success_callback == [caller._callback, marker]
+        assert litellm._async_input_callback == [marker, caller._callback]
+    finally:
+        caller.shutdown()

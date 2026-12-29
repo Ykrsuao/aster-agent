@@ -36,6 +36,35 @@ def test_agent():
     return TestAgent()
 
 
+@pytest.mark.parametrize("wrapped", [True, False])
+async def test_cell_timeout_preserves_inner_error(test_agent, wrapped):
+    async def run(code, timeout):
+        return await test_agent.runtime.execute_code(
+            code, wrap_in_function=wrapped, validate=False, timeout=timeout
+        )
+
+    result = await run('await asyncio.sleep(0)\nraise TimeoutError("db timed out")', 90)
+    assert isinstance(result.error, TimeoutError)
+    assert str(result.error) == "db timed out"
+    result = await run("await asyncio.sleep(10)", 0.01)
+    assert isinstance(result.error, TimeoutError)
+    assert "timed out after 0.01 seconds" in str(result.error)
+
+
+@pytest.mark.parametrize("timeout", [0, -1])
+async def test_expired_cell_never_starts(test_agent, timeout):
+    calls = []
+    result = await test_agent.runtime.execute_code(
+        "calls.append(1)",
+        wrap_in_function=True,
+        validate=False,
+        timeout=timeout,
+        builtins={"calls": calls},
+    )
+    assert isinstance(result.error, TimeoutError)
+    assert calls == []
+
+
 @pytest.mark.asyncio
 async def test_cancelled_cell_attaches_partial_result(test_agent):
     started = asyncio.Event()
@@ -64,6 +93,45 @@ async def test_cancelled_cell_attaches_partial_result(test_agent):
     assert "before cancel" in partial.stdout
     assert "after cancel" not in partial.stdout
     assert "warning before cancel" in partial.stderr
+
+
+@pytest.mark.asyncio
+async def test_cancelled_cell_hook_receives_prepared_source(test_agent):
+    from aster.runtime.hooks import set_hooks
+
+    started = asyncio.Event()
+    blocker = asyncio.Event()
+    observed = []
+
+    class Hooks:
+        def before_code_execution(self, agent, code, execution_id, **kwargs):
+            return None
+
+        def after_code_execution(
+            self, agent, code, result, exception, context, execution_id, **kwargs
+        ):
+            observed.append(code)
+
+    set_hooks(Hooks())
+    try:
+        task = asyncio.create_task(
+            test_agent.runtime.execute_code(
+                _CELL,
+                wrap_in_function=True,
+                validate=False,
+                builtins={"started": started, "blocker": blocker},
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        set_hooks(None)
+
+    assert len(observed) == 1
+    assert observed[0].startswith("import sys")
+    assert 'print("before cancel")' in observed[0]
 
 
 @pytest.mark.asyncio

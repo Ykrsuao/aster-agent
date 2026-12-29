@@ -447,23 +447,6 @@ class PredictStrategy(GenerationStrategy):
                     f"or raise PredictConfig(max_param_chars=...) if the size is intentional."
                 )
 
-    def _jsonable(self, value: Any) -> Any:
-        """Convert a validated Predict result into JSON-compatible tool arguments."""
-        if isinstance(value, BaseModel):
-            return value.model_dump(mode="json")
-        if isinstance(value, dict):
-            return {str(k): self._jsonable(v) for k, v in value.items()}
-        if isinstance(value, set):
-            converted = [self._jsonable(v) for v in value]
-            return sorted(converted, key=lambda item: json.dumps(item, sort_keys=True))
-        if isinstance(value, (list, tuple)):
-            return [self._jsonable(v) for v in value]
-        try:
-            json.dumps(value)
-            return value
-        except TypeError:
-            return str(value)
-
     def _append_tool_call(self, runtime: RuntimeServices, result: Any) -> None:
         """Append a synthetic return_result without replacing the provider turn."""
         tool_call_id = f"predict_{uuid4().hex[:8]}"

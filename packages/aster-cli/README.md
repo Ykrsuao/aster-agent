@@ -38,6 +38,11 @@ uv run aster traces ...   # inspect/manage trace files
 point for editor integrations. See the [ACP setup guide](../aster-acp/README.md)
 and [framework documentation](../../docs/README.md).
 
+Run `aster completion install` in PowerShell to add completion to your user
+profile. Restart the shell or run `. $PROFILE` to load it. The installer uses
+the user module path to locate redirected Documents folders and preserves
+UTF-8 and BOM-marked UTF-16 profiles.
+
 ## Terminal chat
 
 `aster` launches the Aster Rust / Ratatui terminal workspace and

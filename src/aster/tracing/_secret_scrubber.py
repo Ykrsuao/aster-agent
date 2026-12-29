@@ -64,6 +64,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 try:
     from opentelemetry.attributes import BoundedAttributes
+    from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
     from opentelemetry.sdk.util import BoundedList
     from opentelemetry.trace import Status
@@ -120,7 +121,8 @@ try:
         for observability into how often scrubbing fires.
         """
 
-        def __init__(self, inner: SpanProcessor) -> None:
+        def __init__(self, inner: SpanProcessor, *, resource: Resource | None = None) -> None:
+            self._resource = resource
             self._inner = inner
 
         @property
@@ -134,6 +136,10 @@ try:
         def on_end(self, span: ReadableSpan) -> None:
             try:
                 scrubbed = _scrub_span(span)
+                if self._resource is not None:
+                    if scrubbed is span:
+                        scrubbed = copy(span)
+                    scrubbed._resource = self._resource
             except Exception:
                 # Neither the raw span nor an exception containing it may leave this boundary.
                 logger.warning("Dropped telemetry span because secret scrubbing failed")

@@ -824,7 +824,7 @@ def test_unmerged_rehearsal_does_not_require_github_token(mr, tmp_path, monkeypa
     )
     monkeypatch.setattr(mr, "fast_checks", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mr, "build_and_smoke", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(mr, "_copy_distributions", lambda _path: [])
+    monkeypatch.setattr(mr, "_copy_distributions", lambda _path, _built: [])
     base = mr.ArmResults("base")
     head = mr.ArmResults("head")
     for arm in (base, head):
@@ -863,7 +863,7 @@ def test_ci_never_creates_draft_after_gate_failure(mr, tmp_path, monkeypatch, fa
     )
     monkeypatch.setattr(mr, "sha256", lambda _path: "e" * 64)
     monkeypatch.setattr(mr, "build_and_smoke", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(mr, "_copy_distributions", lambda _path: [])
+    monkeypatch.setattr(mr, "_copy_distributions", lambda _path, _built: [])
     draft_calls = []
     monkeypatch.setattr(mr, "create_or_update_draft", lambda *_args: draft_calls.append(True))
 
@@ -915,7 +915,7 @@ def test_noninteractive_ci_drafts_when_only_advisories_exist(mr, tmp_path, monke
     monkeypatch.setattr(mr, "sha256", lambda _path: "e" * 64)
     monkeypatch.setattr(mr, "fast_checks", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mr, "build_and_smoke", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(mr, "_copy_distributions", lambda _path: [])
+    monkeypatch.setattr(mr, "_copy_distributions", lambda _path, _built: [])
     base = mr.ArmResults("base")
     head = mr.ArmResults("head")
     for arm in (base, head):
@@ -1079,6 +1079,20 @@ def test_timeout_preserves_partial_output(mr, monkeypatch, partial):
         mr.run(["python"], timeout=1)
 
 
+def test_failed_build_preserves_previous_terminal_bundle(mr, tmp_path, monkeypatch):
+    monkeypatch.setattr(mr, "REPO", tmp_path)
+    monkeypatch.setattr(mr, "temporary_tag", lambda *_args: nullcontext())
+    bundle = tmp_path / "dist" / "terminal-windows" / "previous.zip"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_bytes(b"previous")
+    monkeypatch.setattr(
+        mr, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "fail")
+    )
+    with pytest.raises(mr.ReleaseError, match="build failed"):
+        mr.build_and_smoke("v1.2.3", "a" * 40)
+    assert bundle.read_bytes() == b"previous"
+
+
 @pytest.mark.parametrize("fail_quickstart", [False, True])
 def test_built_core_wheel_must_pass_quickstarts_before_combined_smoke(
     mr, tmp_path, monkeypatch, fail_quickstart
@@ -1093,8 +1107,7 @@ def test_built_core_wheel_must_pass_quickstarts_before_combined_smoke(
         """Simulate subprocess outcomes without running external services."""
         calls.append(cmd)
         if "build" in cmd:
-            dist = tmp_path / "dist"
-            dist.mkdir(exist_ok=True)
+            dist = Path(cmd[cmd.index("--out-dir") + 1])
             package = cmd[cmd.index("--package") + 1].replace("-", "_")
             (dist / f"{package}-1.2.3-py3-none-any.whl").touch()
         return subprocess.CompletedProcess(cmd, 0, "1.2.3", "")
@@ -1118,6 +1131,12 @@ def test_built_core_wheel_must_pass_quickstarts_before_combined_smoke(
             mr.build_and_smoke("v1.2.3", "a" * 40, manifest)
         assert not any("install" in cmd for cmd in calls)
     else:
-        mr.build_and_smoke("v1.2.3", "a" * 40, manifest)
+        built = mr.build_and_smoke("v1.2.3", "a" * 40, manifest)
         assert any("install" in cmd for cmd in calls)
+        (tmp_path / "dist" / "stale.whl").touch()
+        copied = mr._copy_distributions(tmp_path / "artifacts", built)
+        assert len(copied) == len(mr.PACKAGES)
+        assert {Path(row["path"]).name for row in copied} == {
+            Path(row["path"]).name for row in built
+        }
     assert calls.count(["quickstarts"]) == 1

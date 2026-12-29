@@ -685,14 +685,14 @@ def build_and_smoke(
     """Build versioned artifacts and require fresh-wheel and CLI smoke checks."""
     step("Build wheels and smoke test")
     expected = tag.lstrip("v")
-    dist = REPO / "dist"
+    output = REPO / "dist"
+    output.mkdir(exist_ok=True)
+    dist = Path(tempfile.mkdtemp(prefix="release-", dir=output))
 
     with temporary_tag(tag, sha):
-        if dist.exists():
-            shutil.rmtree(dist)
         for pkg in PACKAGES:
             proc = run(
-                ["uv", "build", "--no-sources", "--package", pkg, "--out-dir", "dist"],
+                ["uv", "build", "--no-sources", "--package", pkg, "--out-dir", str(dist)],
                 check=False,
             )
             if proc.returncode != 0:
@@ -1667,13 +1667,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _copy_distributions(artifact_dir: Path) -> list[dict[str, str]]:
+def _copy_distributions(artifact_dir: Path, built: list[dict[str, str]]) -> list[dict[str, str]]:
     target = artifact_dir / "dist"
     target.mkdir(parents=True, exist_ok=True)
     records = []
-    for source in sorted((REPO / "dist").iterdir()):
-        if not source.is_file():
-            continue
+    for item in built:
+        source = REPO / item["path"]
         destination = target / source.name
         shutil.copy2(source, destination)
         records.append({"path": str(destination), "sha256": sha256(destination)})
@@ -1805,8 +1804,8 @@ def ci_main(args: argparse.Namespace) -> int:
         )
 
         fast_checks(manifest, verify_containment=True)
-        build_and_smoke(args.tag, head_sha, manifest)
-        distributions = _copy_distributions(artifact_dir)
+        built = build_and_smoke(args.tag, head_sha, manifest)
+        distributions = _copy_distributions(artifact_dir, built)
         manifest.update(distributions=distributions)
 
         manifest.update(capability={"hard_gate_outcome": "running"})

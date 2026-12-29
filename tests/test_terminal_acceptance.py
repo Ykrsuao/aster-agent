@@ -347,6 +347,137 @@ def _aggregate(reports, expected_repeats=2):
     )
 
 
+@pytest.mark.parametrize("calls", [0, 9])
+def test_aggregate_rejects_completed_tasks_outside_call_budget(calls):
+    report = _evidence_report(1)
+    report["tasks"][0].update(acceptance.usage_totals([_known_usage()] * calls))
+    with pytest.raises(ValueError, match="call budget|no model response"):
+        _aggregate([report], expected_repeats=1)
+
+
+def test_evidence_metrics_preserve_partial_usage_and_task_outcomes():
+    first = {
+        "agent_completed": True,
+        "verification_passed": True,
+        "passed": True,
+        "manual_interventions": 0,
+        "attempted_calls": 1,
+        "completed_calls": 1,
+        "elapsed_seconds": 1.5,
+        **acceptance.usage_totals([_known_usage()]),
+    }
+    second = {
+        "agent_completed": False,
+        "verification_passed": True,
+        "passed": False,
+        "manual_interventions": 1,
+        "attempted_calls": 2,
+        "completed_calls": 1,
+        "elapsed_seconds": 2.5,
+        **acceptance.usage_totals([None]),
+    }
+
+    metrics = acceptance.evidence_metrics([first, second])
+
+    assert metrics["observations"] == 2
+    assert metrics["passed"] == 1 and metrics["passed_rate"] == 0.5
+    assert metrics["manual_interventions"] == 1 and metrics["elapsed_seconds"] == 4
+    assert metrics["known_input_tokens"] == 8
+    assert metrics["input_tokens"] is None and metrics["input_tokens_complete"] is False
+    assert metrics["known_cost_subtotal_usd"] == 0
+    assert metrics["cost_usd"] is None and metrics["cost_per_success_usd"] is None
+
+    unknown_cost = acceptance.evidence_metrics([second])
+    assert unknown_cost["known_cost_subtotal_usd"] is None
+    assert unknown_cost["cost_complete"] is False
+
+
+@pytest.mark.parametrize("cached,uncached", [(9, 0), (6, 99)])
+def test_evidence_metrics_reject_contradictory_complete_input_tokens(cached, uncached):
+    row = {
+        "agent_completed": True,
+        "verification_passed": True,
+        "passed": True,
+        "manual_interventions": 0,
+        "attempted_calls": 1,
+        "completed_calls": 1,
+        "elapsed_seconds": 1,
+        **acceptance.usage_totals([_known_usage()]),
+    }
+    row.update(
+        cached_input_tokens=cached,
+        known_cached_input_tokens=cached,
+        cached_input_tokens_complete=True,
+        uncached_input_tokens=uncached,
+        known_uncached_input_tokens=uncached,
+        uncached_input_tokens_complete=True,
+    )
+
+    with pytest.raises(ValueError, match="contradictory"):
+        acceptance.evidence_metrics([row])
+
+
+def test_evidence_metrics_keeps_large_integer_token_subtotals_exact():
+    row = {
+        "agent_completed": True,
+        "verification_passed": True,
+        "passed": True,
+        "manual_interventions": 0,
+        "attempted_calls": 1,
+        "completed_calls": 1,
+        "elapsed_seconds": 1,
+        **acceptance.usage_totals([_known_usage()]),
+    }
+    large_count = 10**1000
+    row.update(
+        input_tokens=None,
+        input_tokens_complete=False,
+        known_input_tokens=large_count,
+        total_tokens=None,
+        total_tokens_complete=False,
+        uncached_input_tokens=None,
+        uncached_input_tokens_complete=False,
+    )
+
+    assert acceptance.evidence_metrics([row])["known_input_tokens"] == large_count
+
+
+def test_aggregate_command_accepts_large_integer_token_subtotals(tmp_path):
+    report = _evidence_report(1)
+    row = report["tasks"][0]
+    large_count = 10**1000
+    row.update(
+        input_tokens=None,
+        input_tokens_complete=False,
+        known_input_tokens=large_count,
+        total_tokens=None,
+        total_tokens_complete=False,
+        uncached_input_tokens=None,
+        uncached_input_tokens_complete=False,
+    )
+    source = tmp_path / "report.json"
+    output = tmp_path / "aggregate"
+    acceptance.write_json(source, report)
+
+    assert (
+        acceptance.main(
+            [
+                "--aggregate",
+                str(source),
+                "--repeats",
+                "1",
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    aggregate = json.loads((output / "aggregate.json").read_text(encoding="utf-8"))
+    assert aggregate["known_input_tokens"] == large_count + sum(
+        task["known_input_tokens"] for task in report["tasks"][1:]
+    )
+
+
 def test_comparison_detects_a_task_regression_at_the_same_pass_rate(tmp_path, capsys):
     before, after = _evidence_report(1), _evidence_report(1)
     after["candidate"]["commit"] = "f" * 40
@@ -392,6 +523,8 @@ def test_comparison_of_repeats_keeps_incomplete_usage_unknown(tmp_path):
     assert result["baseline"]["cost_per_success_usd"] == 0
     for field in ("cost_usd", "cost_per_success_usd", "total_tokens"):
         assert result["candidate"][field] is result["delta"][field] is None
+    assert result["tasks"][0]["candidate"]["known_cost_subtotal_usd"] == 0
+    assert result["tasks"][0]["candidate"]["cost_complete"] is False
 
     with pytest.raises(ValueError, match="missing or extra repeat reports"):
         comparison.compare(baseline, candidate, repeats=3)
@@ -583,6 +716,16 @@ def test_aggregate_separates_completion_verification_and_usage_knownness():
         lambda rs: rs[1]["tasks"][0].update(agent_completed=False),
         lambda rs: rs[1]["tasks"][0].update(attempted_calls=2),
         lambda rs: rs[1]["tasks"][0].update(known_input_tokens=-1),
+        lambda rs: rs[0]["tasks"][0].update(cached_input_tokens=9, known_cached_input_tokens=9),
+        lambda rs: rs[0]["tasks"][0].update(
+            cached_input_tokens_complete=False,
+            cached_input_tokens=None,
+            known_cached_input_tokens=9,
+        ),
+        lambda rs: rs[0]["tasks"][0].update(
+            uncached_input_tokens=99, known_uncached_input_tokens=99
+        ),
+        lambda rs: rs[0]["tasks"][0].update(total_tokens=999, known_total_tokens=999),
     ],
 )
 def test_aggregation_rejects_mixed_incomplete_or_contradictory_evidence(tamper):

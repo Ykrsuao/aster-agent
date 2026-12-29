@@ -116,6 +116,11 @@ python -m eval_pipeline --config config.yaml --runs 3 -q
 
 ### Python API
 
+Use `parallel` to run samples concurrently within one `Evaluator.run()` call. Each
+process owns one active evaluation because OpenTelemetry shares its exporter
+configuration across threads. Overlapping calls raise `RuntimeError`. Run
+independent evaluations in separate processes.
+
 ```python
 from eval_pipeline import (
     Evaluator,           # High-level API

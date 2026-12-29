@@ -191,6 +191,11 @@ class TestOtlpAttrsToDict:
         attrs = [{"key": "b", "value": {"bytesValue": "AAEC"}}]
         assert store.otlp_attrs_to_dict(attrs) == {"b": "AAEC"}
 
+    def test_nested_binary_values_survive(self):
+        values = [{"bytesValue": "AAEC"}]
+        attrs = [{"key": "data", "value": {"arrayValue": {"values": values}}}]
+        assert store.otlp_attrs_to_dict(attrs) == {"data": ["AAEC"]}
+
     def test_unknown_value_type_skipped(self):
         attrs = [{"key": "k", "value": {"unknownType": "x"}}]
         assert store.otlp_attrs_to_dict(attrs) == {}

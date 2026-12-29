@@ -30,18 +30,6 @@ def _read_run(path: Path, task_ids: list[str], repeats: int) -> tuple[dict, list
         )
     except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError("malformed terminal acceptance report") from exc
-    for report in reports:
-        for task in report["tasks"]:
-            if task["attempted_calls"] > summary["limits"]["max_calls"]:
-                raise ValueError("task exceeded the declared call budget")
-            if task["agent_completed"] and not task["completed_calls"]:
-                raise ValueError("completed task has no model response")
-            if task.get("total_tokens_complete") is True and (
-                task.get("input_tokens_complete") is not True
-                or task.get("output_tokens_complete") is not True
-                or task["total_tokens"] != task["input_tokens"] + task["output_tokens"]
-            ):
-                raise ValueError("total tokens contradict the input and output counts")
     return summary, reports
 
 
@@ -52,13 +40,13 @@ def _task_results(reports: list[dict], task_ids: list[str]) -> dict[str, list[di
     }
 
 
-def _metrics(run: dict) -> dict:
-    cost = run["cost_usd"]
-    passed = run["passed"]
+def _metrics(reports: list[dict]) -> dict:
+    rows = [task for report in reports for task in report["tasks"]]
+    run = acceptance.evidence_metrics(rows)
     return {
         "agent_completed": run["agent_completed"],
         "verification_passed": run["verification_passed"],
-        "passed": passed,
+        "passed": run["passed"],
         "passed_rate": run["passed_rate"],
         "manual_interventions": run["manual_interventions"],
         "attempted_calls": run["attempted_calls"],
@@ -72,62 +60,9 @@ def _metrics(run: dict) -> dict:
         "cache_write_input_tokens": run["cache_write_input_tokens"],
         "reasoning_tokens": run["reasoning_tokens"],
         "cache_hit_ratio": run["cache_hit_ratio"],
-        "cost_usd": cost,
-        "cost_per_success_usd": cost / passed if passed and cost is not None else None,
+        "cost_usd": run["cost_usd"],
+        "cost_per_success_usd": run["cost_per_success_usd"],
     }
-
-
-def _task_metrics(rows: list[dict]) -> dict:
-    passed = sum(row["passed"] for row in rows)
-    result = {
-        "observations": len(rows),
-        "agent_completed": sum(row["agent_completed"] for row in rows),
-        "verification_passed": sum(row["verification_passed"] for row in rows),
-        "passed": passed,
-        "passed_rate": passed / len(rows),
-        "manual_interventions": sum(row["manual_interventions"] for row in rows),
-        "attempted_calls": sum(row["attempted_calls"] for row in rows),
-        "completed_calls": sum(row["completed_calls"] for row in rows),
-        "elapsed_seconds": sum(row["elapsed_seconds"] for row in rows),
-    }
-    known_usage: dict[str, int] = {}
-    complete_usage: dict[str, bool] = {}
-    for name in (
-        "input_tokens",
-        "output_tokens",
-        "total_tokens",
-        "cached_input_tokens",
-        "uncached_input_tokens",
-        "cache_write_input_tokens",
-        "reasoning_tokens",
-    ):
-        subtotal, complete = f"known_{name}", f"{name}_complete"
-        known = sum(row.get(subtotal) or 0 for row in rows)
-        is_complete = all(row.get(complete) is True for row in rows)
-        result[name] = known if is_complete else None
-        known_usage[name] = known
-        complete_usage[name] = is_complete
-        result[f"known_{name}"] = known
-        result[f"{name}_complete"] = is_complete
-    known_cost = sum(row.get("known_cost_subtotal_usd") or 0 for row in rows)
-    cost_complete = all(row.get("cost_complete") is True for row in rows)
-    result["cost_usd"] = known_cost if cost_complete else None
-    result["cost_per_success_usd"] = known_cost / passed if cost_complete and passed else None
-    input_tokens = result["input_tokens"]
-    cached_tokens = result["cached_input_tokens"]
-    result["cache_hit_ratio"] = (
-        cached_tokens / input_tokens
-        if input_tokens is not None
-        and cached_tokens is not None
-        and result["uncached_input_tokens_complete"]
-        and input_tokens
-        else None
-    )
-    result.update({f"known_{name}": value for name, value in known_usage.items()})
-    result.update({f"{name}_complete": value for name, value in complete_usage.items()})
-    result["known_cost_subtotal_usd"] = known_cost
-    result["cost_complete"] = cost_complete
-    return result
 
 
 def compare(baseline: Path, candidate: Path, *, repeats: int = 1) -> dict:
@@ -159,7 +94,7 @@ def compare(baseline: Path, candidate: Path, *, repeats: int = 1) -> dict:
         if drops:
             regressions[old["id"]] = drops
 
-    previous, current = _metrics(before), _metrics(after)
+    previous, current = _metrics(before_reports), _metrics(after_reports)
     baseline_tasks = _task_results(before_reports, task_ids)
     candidate_tasks = _task_results(after_reports, task_ids)
     if regressions or current["manual_interventions"] > previous["manual_interventions"]:
@@ -168,8 +103,8 @@ def compare(baseline: Path, candidate: Path, *, repeats: int = 1) -> dict:
         verdict = "non_regressing"
     task_comparisons = []
     for task_id in task_ids:
-        before_row = _task_metrics(baseline_tasks[task_id])
-        after_row = _task_metrics(candidate_tasks[task_id])
+        before_row = acceptance.evidence_metrics(baseline_tasks[task_id])
+        after_row = acceptance.evidence_metrics(candidate_tasks[task_id])
         task_comparisons.append(
             {
                 "id": task_id,

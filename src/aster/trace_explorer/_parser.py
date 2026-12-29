@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from aster.otlp import extract_any_value as _extract_any_value  # noqa: F401 - explorer re-export
+from aster.otlp import otlp_attrs_to_dict as _otlp_attrs_to_dict
 from aster.trace_explorer._models import (
     AgentSession,
     ExecutionTurn,
@@ -196,54 +198,6 @@ def _io_json_field(
         if v is not None:
             return v
     return default
-
-
-def _extract_any_value(value_obj: dict[str, Any]) -> Any:
-    """Extract a scalar from an OTLP AnyValue dict."""
-    if "stringValue" in value_obj:
-        return value_obj["stringValue"]
-    if "intValue" in value_obj:
-        return int(value_obj["intValue"])
-    if "doubleValue" in value_obj:
-        return float(value_obj["doubleValue"])
-    if "boolValue" in value_obj:
-        return value_obj["boolValue"]
-    if "bytesValue" in value_obj:
-        return value_obj["bytesValue"]
-    if "arrayValue" in value_obj:
-        return [_extract_any_value(v) for v in value_obj["arrayValue"].get("values", [])]
-    if "kvlistValue" in value_obj:
-        return {
-            kv["key"]: _extract_any_value(kv.get("value", {}))
-            for kv in value_obj["kvlistValue"].get("values", [])
-        }
-    return None
-
-
-def _otlp_attrs_to_dict(attrs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Convert OTLP attribute array [{key, value}] to a flat dict."""
-    result: dict[str, Any] = {}
-    for attr in attrs:
-        key = attr.get("key", "")
-        value_obj = attr.get("value", {})
-        if "stringValue" in value_obj:
-            result[key] = value_obj["stringValue"]
-        elif "intValue" in value_obj:
-            result[key] = int(value_obj["intValue"])
-        elif "doubleValue" in value_obj:
-            result[key] = float(value_obj["doubleValue"])
-        elif "boolValue" in value_obj:
-            result[key] = value_obj["boolValue"]
-        elif "arrayValue" in value_obj:
-            result[key] = [_extract_any_value(v) for v in value_obj["arrayValue"].get("values", [])]
-        elif "kvlistValue" in value_obj:
-            result[key] = {
-                kv["key"]: _extract_any_value(kv.get("value", {}))
-                for kv in value_obj["kvlistValue"].get("values", [])
-            }
-        elif "bytesValue" in value_obj:
-            result[key] = value_obj["bytesValue"]
-    return result
 
 
 def _normalize_otlp_span(span: dict[str, Any]) -> dict[str, Any]:

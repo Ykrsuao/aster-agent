@@ -40,6 +40,7 @@ from ._schema_tools import (
     _strict_schema_valid,
     extract_and_parse_json,
 )
+from .errors import ProviderResponseError
 from .http_config import HttpConfig
 from .limits import REPLY_CAP_KEYS
 from .retry import sync_retry, with_retry
@@ -212,9 +213,11 @@ class ResponsesClient(UnifiedLLM):
         _validate_budget_retries(api_params)
 
         def _make_call():
-            return _run_sync_provider_call(
+            raw_response = _run_sync_provider_call(
                 lambda: cast("litellm.ResponsesAPIResponse", litellm.responses(**api_params))
             )
+            self._raise_failed_response(raw_response)
+            return raw_response
 
         # Track LLM call for debugging (visible via SIGUSR2 if aster debug handler installed)
         with _track_llm_call(model=effective_model, endpoint=self.config.get("api_base")):
@@ -318,10 +321,13 @@ class ResponsesClient(UnifiedLLM):
                     api_params.setdefault("stream", True)
                 return await _collect_responses_async(await litellm.aresponses(**api_params))
 
-            return await _run_async_provider_call(
+            raw_response = await _run_async_provider_call(
                 call_provider,
                 request_timeout=self._http_config.request_timeout,
             )
+            # Settle reported usage before turning a failed response into a retryable error.
+            self._raise_failed_response(raw_response)
+            return raw_response
 
         # Track LLM call for debugging (visible via SIGUSR2 if aster debug handler installed)
         with _track_llm_call(model=effective_model, endpoint=self.config.get("api_base")):
@@ -395,6 +401,18 @@ class ResponsesClient(UnifiedLLM):
                     pass
                 raise
         return response
+
+    @staticmethod
+    def _raise_failed_response(raw_response) -> None:
+        if getattr(raw_response, "status", None) == "failed":
+            error = getattr(raw_response, "error", None)
+            message = (
+                error.get("message")
+                if isinstance(error, Mapping)
+                else getattr(error, "message", None)
+            )
+            code = error.get("code") if isinstance(error, Mapping) else getattr(error, "code", None)
+            raise ProviderResponseError(code, message)
 
     @staticmethod
     def _transform_content_blocks(blocks, text_kind="input_text"):

@@ -19,7 +19,13 @@ from aster import Agent, strategy
 from aster.config import CodeActConfig
 from aster.errors import GenerationError
 from aster.strategies.codeact import CodeActStrategy
-from aster.unifiedllm import CompletionClient, ResponsesClient, create_tool_from_callable
+from aster.unifiedllm import (
+    CompletionClient,
+    ProviderResponseError,
+    ResponsesClient,
+    RetryConfig,
+    create_tool_from_callable,
+)
 from aster.unifiedllm.unifiedllm import (
     _map_completion_finish_reason,
     _map_responses_finish_reason,
@@ -216,7 +222,7 @@ class TestCompletionClientPropagation:
         assert out.content == "I will use the tool."
 
 
-def _make_responses_api_response(status: str, reason: str | None = None):
+def _make_responses_api_response(status: str, reason: str | None = None, error=None):
     """Fake a litellm Responses-API response with a given status/reason."""
     details = SimpleNamespace(reason=reason) if reason is not None else None
     return SimpleNamespace(
@@ -224,6 +230,7 @@ def _make_responses_api_response(status: str, reason: str | None = None):
         usage=None,
         status=status,
         incomplete_details=details,
+        error=error,
     )
 
 
@@ -274,17 +281,47 @@ class TestResponsesClientPropagation:
             out = await client.acall([{"role": "user", "content": "Hi"}])
         assert out.finish_reason == "length"
 
+    @pytest.mark.parametrize("is_async", [False, True])
+    @pytest.mark.asyncio
+    async def test_failed_response_raises_provider_error(self, client, is_async):
+        resp = _make_responses_api_response(
+            "failed", error={"code": "server_error", "message": "upstream returned 502"}
+        )
+        if is_async:
+            with patch("litellm.aresponses", new_callable=AsyncMock, return_value=resp):
+                with pytest.raises(ProviderResponseError, match="upstream returned 502") as error:
+                    await client.acall([{"role": "user", "content": "Hi"}])
+        else:
+            with patch("litellm.responses", return_value=resp):
+                with pytest.raises(ProviderResponseError, match="upstream returned 502") as error:
+                    client.call([{"role": "user", "content": "Hi"}])
+        assert error.value.status_code == 500
+
+    @pytest.mark.asyncio
+    async def test_provider_failure_uses_configured_client_retries(self, client):
+        client.retry_config = RetryConfig(
+            max_retries=1,
+            rate_limit_extra_retries=0,
+            base_delay=0,
+            max_delay=0,
+            jitter_factor=0,
+        )
+        failure = _make_responses_api_response(
+            "failed", error={"code": "server_error", "message": "upstream failed"}
+        )
+        with patch(
+            "litellm.aresponses", new_callable=AsyncMock, side_effect=[failure, failure]
+        ) as provider_call:
+            with pytest.raises(ProviderResponseError, match="upstream failed"):
+                await client.acall([{"role": "user", "content": "Hi"}])
+
+        assert provider_call.call_count == 2
+
     def test_sync_completed_maps_to_stop(self, client):
         resp = _make_responses_api_response("completed")
         with patch("litellm.responses", return_value=resp):
             out = client.call([{"role": "user", "content": "Hi"}])
         assert out.finish_reason == "stop"
-
-    def test_sync_failed_maps_to_error(self, client):
-        resp = _make_responses_api_response("failed")
-        with patch("litellm.responses", return_value=resp):
-            out = client.call([{"role": "user", "content": "Hi"}])
-        assert out.finish_reason == "error"
 
     def test_sync_length_takes_precedence_over_parsed_tool_calls(self, client):
         resp = _make_incomplete_responses_tool_response()
@@ -343,6 +380,70 @@ class TestCodeActAbortOnRealLengthPath:
 
         # Abort must be immediate: a single call, no retry loop.
         assert mock_acompletion.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_failed_responses_prompt_is_not_retried_by_codeact(self):
+        failed_response = _make_responses_api_response(
+            "failed", error={"code": "invalid_prompt", "message": "The prompt is invalid."}
+        )
+        real_llm = ResponsesClient(
+            model="test-model",
+            retry_config=RetryConfig(max_retries=0, rate_limit_extra_retries=0),
+        )
+
+        class TestAgent(Agent, llm=real_llm):
+            @strategy(CodeActStrategy(config=CodeActConfig(max_retries=3, max_iterations=10)))
+            async def my_task(self) -> str:
+                """A task."""
+                ...
+
+        agent_instance = TestAgent(llm=real_llm)
+        try:
+            with patch(
+                "litellm.aresponses", new_callable=AsyncMock, return_value=failed_response
+            ) as mock_aresponses:
+                with pytest.raises(GenerationError, match="LLM API error"):
+                    await agent_instance.my_task()
+
+            assert mock_aresponses.call_count == 1
+        finally:
+            await real_llm.aclose()
+
+    @pytest.mark.asyncio
+    async def test_failed_response_does_not_retry_again_after_client_budget_exhaustion(self):
+        failed_response = _make_responses_api_response(
+            "failed", error={"code": "server_error", "message": "upstream failed"}
+        )
+        real_llm = ResponsesClient(
+            model="test-model",
+            retry_config=RetryConfig(
+                max_retries=1,
+                rate_limit_extra_retries=0,
+                base_delay=0,
+                max_delay=0,
+                jitter_factor=0,
+            ),
+        )
+
+        class TestAgent(Agent, llm=real_llm):
+            @strategy(CodeActStrategy(config=CodeActConfig(max_retries=3, max_iterations=10)))
+            async def my_task(self) -> str:
+                """A task."""
+                ...
+
+        agent_instance = TestAgent(llm=real_llm)
+        try:
+            with patch(
+                "litellm.aresponses",
+                new_callable=AsyncMock,
+                side_effect=[failed_response, failed_response, failed_response],
+            ) as mock_aresponses:
+                with pytest.raises(GenerationError, match="LLM API error"):
+                    await agent_instance.my_task()
+
+            assert mock_aresponses.call_count == 2
+        finally:
+            await real_llm.aclose()
 
     @pytest.mark.asyncio
     async def test_truncated_tool_call_is_never_executed(self):

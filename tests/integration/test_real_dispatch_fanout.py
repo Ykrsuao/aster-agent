@@ -10,11 +10,8 @@ plugs into litellm's ``custom_provider_map`` instead, which routes
 ``acompletion`` through the *full* callback chain without any network
 call, then asserts both running HTTP recorders saw the journal POSTs.
 
-The backends are minimal HTTP recorders rather than real
-``HeadlessOtlpBackend``s because two of those in the same process
-clobber each other's ``otlp_store`` module state.  All we need is to
-verify that the journal exporter posts to *both* of them; the receiver-
-side persistence and reconstruction is covered by T5.
+The HTTP recorders exercise both sides of the local dispatch and capture
+journal POSTs directly. T5 covers receiver storage and reconstruction.
 """
 
 from __future__ import annotations

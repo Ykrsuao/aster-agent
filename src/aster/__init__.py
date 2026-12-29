@@ -23,7 +23,7 @@ _logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
 from aster._logging import enable_logging  # noqa: E402
 from aster._visible import visible  # noqa: E402
-from aster.agent import Agent  # noqa: E402
+from aster.agent import Agent, defer_auto_tracing, try_auto_enable_tracing  # noqa: E402
 from aster.agentdoc import hidden, spec  # noqa: E402
 from aster.context_blocks import Context, ContextWindowStats, DynamicContext  # noqa: E402
 from aster.decisions import (  # noqa: E402
@@ -165,6 +165,8 @@ __all__ = [
     "File",
     # Agent and decorators
     "Agent",
+    "defer_auto_tracing",
+    "try_auto_enable_tracing",
     "Skill",
     "TextSkill",
     "slash_command",

@@ -28,9 +28,11 @@ Example:
 import os
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +45,8 @@ from .models import Task
 from .pipeline import PipelineConfig, Sample, run_evaluation
 from .scoring import ScorerConfig
 
+# enable_tracing replaces the process-wide exporter list, including the journal callback.
+_tracing_owner = threading.Lock()
 _DEFAULT_OTLP_ENDPOINT = "http://localhost:5001/v1/traces"
 
 
@@ -218,6 +222,8 @@ class Evaluator:
         no_files: bool,
         run_experiment_name: str,
         trace_files: bool = False,
+        *,
+        resources: ExitStack,
     ):
         """Start headless OTLP backend and configure tracing exporters.
 
@@ -228,42 +234,51 @@ class Evaluator:
             trace_files: Write JSONL trace files even when viewer is running (default: False).
                         Has no effect when no_files=True.
 
-        Returns (backend, headless_base_url, use_viewer, external_otlp_endpoint).
-        Caller is responsible for calling backend.stop() in a finally block.
+        Register cleanup before creating exporters or opening the results writer.
+        Returns (headless_base_url, use_viewer, external_otlp_endpoint).
         """
-        from aster.tracing import enable_tracing, exporters
+        from aster.tracing import enable_tracing, exporters, isolated_tracing
 
         from .headless_backend import HeadlessOtlpBackend
 
         _backend = HeadlessOtlpBackend()
         _headless_base = _backend.start()
+        resources.callback(_backend.stop)
 
         _external_otlp = os.getenv("OTLP_ENDPOINT", _DEFAULT_OTLP_ENDPOINT)
         _use_viewer = _probe_otlp(_external_otlp)
 
-        _headless_journal = exporters.journal(endpoint=f"{_headless_base}/v1/traces")
-        _headless_journal.synchronous = True  # Use SimpleSpanProcessor (no queue drops)
-        exporter_list: list = [_headless_journal]
-        if _use_viewer:
-            exporter_list.append(exporters.journal(endpoint=_external_otlp))
-        # File traces: always suppressed when no_files. Otherwise written unless a
-        # viewer is active (traces go to OTLP only), which --trace-files overrides.
-        if not no_files and (not _use_viewer or trace_files):
-            exporter_list.append(exporters.jsonl(traces_dir))
+        resources.enter_context(isolated_tracing())
+        with ExitStack() as setup:
+            _headless_journal = exporters.journal(endpoint=f"{_headless_base}/v1/traces")
+            _headless_journal.synchronous = True  # Use SimpleSpanProcessor (no queue drops)
+            exporter_list: list = [_headless_journal]
+            setup.callback(_headless_journal.shutdown)
+            if _use_viewer:
+                exporter_list.append(exporters.journal(endpoint=_external_otlp))
+                setup.callback(exporter_list[-1].shutdown)
+            # File traces: always suppressed when no_files. Otherwise written unless a
+            # viewer is active (traces go to OTLP only), which --trace-files overrides.
+            if not no_files and (not _use_viewer or trace_files):
+                exporter_list.append(exporters.jsonl(traces_dir))
+                setup.callback(exporter_list[-1].shutdown)
 
-        if self._langfuse_host:
-            try:
-                exporter_list.append(exporters.langfuse(host=self._langfuse_host))
-            except Exception as e:
-                import logging
+            if self._langfuse_host:
+                try:
+                    exporter_list.append(exporters.langfuse(host=self._langfuse_host))
+                    setup.callback(exporter_list[-1].shutdown)
+                except Exception as e:
+                    import logging
 
-                logging.getLogger(__name__).warning(f"Langfuse tracing not enabled: {e}")
-        enable_tracing(exporters=exporter_list, experiment=run_experiment_name)
+                    logging.getLogger(__name__).warning(f"Langfuse tracing not enabled: {e}")
+            enable_tracing(exporters=exporter_list, experiment=run_experiment_name)
+            setup.pop_all()  # The provider now owns the exporters.
+
         if _use_viewer:
             viewer_base = _external_otlp.split("/v1/")[0]
             print(f"Viewer: {viewer_base}/eval/experiment/{run_experiment_name}")
 
-        return _backend, _headless_base, _use_viewer, _external_otlp
+        return _headless_base, _use_viewer, _external_otlp
 
     async def run(
         self,
@@ -352,160 +367,165 @@ class Evaluator:
         if parallel != 1:
             suffix += f"_p{parallel}"
         run_experiment_name = f"{self.name}_{ts}{suffix}"
-        _tmpdir = tempfile.TemporaryDirectory() if no_files else None
-        experiment_dir = (
-            Path(_tmpdir.name) if _tmpdir is not None else self.output_dir / run_experiment_name
-        )
-        if not no_files:
-            experiment_dir.mkdir(parents=True, exist_ok=True)
-        traces_dir = experiment_dir / "traces"
-        traces_dir.mkdir(exist_ok=True)
-
-        _backend, _headless_base, _use_viewer, _external_otlp = self._start_tracing(
-            traces_dir, no_files, run_experiment_name, trace_files
-        )
-
-        # Create writer
-        if no_files:
-            writer: ExperimentWriter | NullExperimentWriter = NullExperimentWriter()
-        else:
-            writer = ExperimentWriter(output_dir=experiment_dir, experiment_name=self.name)
-        writer.start(
-            suite_name=self.name,
-            # YAML/from_config fills _model_metadata with ModelSpec dicts. The
-            # documented Python API does not, so fall back to the model id
-            # string — EvalMetadata.models accepts either.
-            models=[
-                ModelSpec.model_validate(self._model_metadata[m])
-                if m in self._model_metadata
-                else m
-                for m in model_ids
-            ],
-            tests=[t.name for t in tests_to_run],
-            runs=runs,
-        )
-
-        # Phase 1: Create all samples upfront
-        # Loop order: run -> test -> task -> model
-        # This interleaves models naturally, so task1 runs on all models before task2 starts
-        all_samples: list[Sample] = []
-
-        _task_id_set = set(task_ids) if task_ids is not None else None
-        # Warn once if limit may have excluded a requested task ID
-        if _task_id_set is not None and limit is not None:
-            for test in tests_to_run:
-                limited_ids = {t.id for t in test.data[:limit]}
-                all_ids = {t.id for t in test.data}
-                cut_ids = _task_id_set & (all_ids - limited_ids)
-                if cut_ids:
-                    sys.stderr.write(
-                        f"WARNING: --limit {limit} excluded requested task IDs from test"
-                        f" '{test.name}': {sorted(cut_ids)}\n"
-                    )
-        # Determine the set of (label, tests) pairs to iterate over.
-        # agent_variants = bundled multi-agent mode (--agents)
-        # Otherwise treat as a single anonymous variant.
-        if agent_variants:
-            labeled_tests = agent_variants  # list of (label, tests_list)
-        else:
-            labeled_tests = [(agent_label, tests_to_run)]
-
-        for label, variant_tests in labeled_tests:
-            for run_id in range(1, runs + 1):
-                for test in variant_tests:
-                    tasks = test.data[:limit] if limit is not None else test.data
-                    if _task_id_set is not None:
-                        tasks = [t for t in tasks if t.id in _task_id_set]
-                    for i, task in enumerate(tasks):
-                        for model_id in model_ids:
-                            client = self.models[model_id]
-                            sample = self._create_sample(test, task, i, client, model_id, run_id)
-                            sample.agent_label = label
-                            if label and sample.sample_id:
-                                sample.sample_id = f"{label}_{sample.sample_id}"
-                            all_samples.append(sample)
-
-        total_samples = len(all_samples)
-        if not quiet:
-            print(f"Running {total_samples} samples (parallel={parallel})...")
-
-        # Progress callback for real-time output
-        passed_count = [0]  # Use list for mutable closure
-        import time
-
-        start_time = time.perf_counter()
-
-        def on_progress(completed: int, total: int, result) -> None:
-            # Call external hook first (e.g., watchdog ping) - always runs
-            if on_progress_hook:
-                try:
-                    on_progress_hook()
-                except Exception:
-                    pass  # Don't let hook errors affect evaluation
-
-            if quiet:
-                return
-            try:
-                if result.passed:
-                    passed_count[0] += 1
-                mem_warn = getattr(result, "memory_diag_file", None) is not None
-                icon = "✓" if result.passed else "✗"
-                if mem_warn:
-                    icon += "M"
-                name = getattr(result, "display_name", None) or getattr(
-                    result, "test_id", "unknown"
+        with ExitStack() as resources:
+            if not _tracing_owner.acquire(blocking=False):
+                raise RuntimeError(
+                    "An evaluation is already running in this process. "
+                    "Use parallel for concurrent samples or a separate process for each evaluation."
                 )
-                pct = (completed / total * 100) if total else 0
-                elapsed = time.perf_counter() - start_time
-                # Per-sample duration from result (if available)
-                sample_dur = getattr(result, "duration_seconds", None)
-                sample_str = f"({sample_dur:5.1f}s)" if sample_dur else "(--.-s)"
-                # Worker ID for tracking parallel execution slots
-                wid = getattr(result, "worker_id", None)
-                wid_str = f"W{wid:02d}" if wid else "W--"
-                # Write to stderr which is unbuffered
-                line = f"  {icon} [{completed}/{total}] {elapsed:6.1f}s {sample_str} {wid_str} {name} — {passed_count[0]} passed ({pct:.0f}%)"
-                # Show truncated error for failed results (helps debug subprocess crashes)
-                err = getattr(result, "error", None)
-                if err and not result.passed:
-                    line += f"\n    error: {err[:200]}"
-                sys.stderr.write(line + "\n")
-                sys.stderr.flush()
-            except Exception as e:
-                sys.stderr.write(f"  [PROGRESS ERROR] {completed}/{total}: {e}\n")
-                sys.stderr.flush()
+            resources.callback(_tracing_owner.release)
+            if no_files:
+                experiment_dir = Path(resources.enter_context(tempfile.TemporaryDirectory()))
+            else:
+                experiment_dir = self.output_dir / run_experiment_name
+                experiment_dir.mkdir(parents=True, exist_ok=True)
+            traces_dir = experiment_dir / "traces"
+            traces_dir.mkdir(exist_ok=True)
 
-        # Use CLI timeout if provided, otherwise fall back to config default
-        effective_timeout = timeout if timeout is not None else self.timeout_seconds
+            _headless_base, _use_viewer, _external_otlp = self._start_tracing(
+                traces_dir, no_files, run_experiment_name, trace_files, resources=resources
+            )
 
-        pipeline_config = PipelineConfig(
-            trace_dir=traces_dir,
-            on_progress=on_progress,
-            pass_threshold=self.pass_threshold,
-            timeout_seconds=effective_timeout,
-            engine_type=engine_type,
-            batch_size=batch_size,
-            use_otlp=True,
-            no_files=no_files,
-            experiment_name=run_experiment_name,
-            agent_label=agent_label,
-            memory_limit_mb=memory_limit_mb,
-            otlp_base_url=_headless_base,
-            viewer_endpoint=_external_otlp if _use_viewer else None,
-        )
+            # Create writer
+            if no_files:
+                writer: ExperimentWriter | NullExperimentWriter = NullExperimentWriter()
+            else:
+                writer = ExperimentWriter(output_dir=experiment_dir, experiment_name=self.name)
+            writer.start(
+                suite_name=self.name,
+                # YAML/from_config fills _model_metadata with ModelSpec dicts. The
+                # documented Python API does not, so fall back to the model id
+                # string — EvalMetadata.models accepts either.
+                models=[
+                    ModelSpec.model_validate(self._model_metadata[m])
+                    if m in self._model_metadata
+                    else m
+                    for m in model_ids
+                ],
+                tests=[t.name for t in tests_to_run],
+                runs=runs,
+            )
 
-        # Phase 2: Run all samples in one parallel batch
-        try:
+            def finish_report(exc_type, exc, traceback):
+                writer.finalize(status="failed" if exc_type is not None else "completed")
+
+            resources.push(finish_report)
+
+            # Phase 1: Create all samples upfront
+            # Loop order: run -> test -> task -> model
+            # This interleaves models naturally, so task1 runs on all models before task2 starts
+            all_samples: list[Sample] = []
+
+            _task_id_set = set(task_ids) if task_ids is not None else None
+            # Warn once if limit may have excluded a requested task ID
+            if _task_id_set is not None and limit is not None:
+                for test in tests_to_run:
+                    limited_ids = {t.id for t in test.data[:limit]}
+                    all_ids = {t.id for t in test.data}
+                    cut_ids = _task_id_set & (all_ids - limited_ids)
+                    if cut_ids:
+                        sys.stderr.write(
+                            f"WARNING: --limit {limit} excluded requested task IDs from test"
+                            f" '{test.name}': {sorted(cut_ids)}\n"
+                        )
+            # Determine the set of (label, tests) pairs to iterate over.
+            # agent_variants = bundled multi-agent mode (--agents)
+            # Otherwise treat as a single anonymous variant.
+            if agent_variants:
+                labeled_tests = agent_variants  # list of (label, tests_list)
+            else:
+                labeled_tests = [(agent_label, tests_to_run)]
+
+            for label, variant_tests in labeled_tests:
+                for run_id in range(1, runs + 1):
+                    for test in variant_tests:
+                        tasks = test.data[:limit] if limit is not None else test.data
+                        if _task_id_set is not None:
+                            tasks = [t for t in tasks if t.id in _task_id_set]
+                        for i, task in enumerate(tasks):
+                            for model_id in model_ids:
+                                client = self.models[model_id]
+                                sample = self._create_sample(
+                                    test, task, i, client, model_id, run_id
+                                )
+                                sample.agent_label = label
+                                if label and sample.sample_id:
+                                    sample.sample_id = f"{label}_{sample.sample_id}"
+                                all_samples.append(sample)
+
+            total_samples = len(all_samples)
+            if not quiet:
+                print(f"Running {total_samples} samples (parallel={parallel})...")
+
+            # Progress callback for real-time output
+            passed_count = [0]  # Use list for mutable closure
+            import time
+
+            start_time = time.perf_counter()
+
+            def on_progress(completed: int, total: int, result) -> None:
+                # Call external hook first (e.g., watchdog ping) - always runs
+                if on_progress_hook:
+                    try:
+                        on_progress_hook()
+                    except Exception:
+                        pass  # Don't let hook errors affect evaluation
+
+                if quiet:
+                    return
+                try:
+                    if result.passed:
+                        passed_count[0] += 1
+                    mem_warn = getattr(result, "memory_diag_file", None) is not None
+                    icon = "✓" if result.passed else "✗"
+                    if mem_warn:
+                        icon += "M"
+                    name = getattr(result, "display_name", None) or getattr(
+                        result, "test_id", "unknown"
+                    )
+                    pct = (completed / total * 100) if total else 0
+                    elapsed = time.perf_counter() - start_time
+                    # Per-sample duration from result (if available)
+                    sample_dur = getattr(result, "duration_seconds", None)
+                    sample_str = f"({sample_dur:5.1f}s)" if sample_dur else "(--.-s)"
+                    # Worker ID for tracking parallel execution slots
+                    wid = getattr(result, "worker_id", None)
+                    wid_str = f"W{wid:02d}" if wid else "W--"
+                    # Write to stderr which is unbuffered
+                    line = f"  {icon} [{completed}/{total}] {elapsed:6.1f}s {sample_str} {wid_str} {name} — {passed_count[0]} passed ({pct:.0f}%)"
+                    # Show truncated error for failed results (helps debug subprocess crashes)
+                    err = getattr(result, "error", None)
+                    if err and not result.passed:
+                        line += f"\n    error: {err[:200]}"
+                    sys.stderr.write(line + "\n")
+                    sys.stderr.flush()
+                except Exception as e:
+                    sys.stderr.write(f"  [PROGRESS ERROR] {completed}/{total}: {e}\n")
+                    sys.stderr.flush()
+
+            # Use CLI timeout if provided, otherwise fall back to config default
+            effective_timeout = timeout if timeout is not None else self.timeout_seconds
+
+            pipeline_config = PipelineConfig(
+                trace_dir=traces_dir,
+                on_progress=on_progress,
+                pass_threshold=self.pass_threshold,
+                timeout_seconds=effective_timeout,
+                engine_type=engine_type,
+                batch_size=batch_size,
+                use_otlp=True,
+                no_files=no_files,
+                experiment_name=run_experiment_name,
+                agent_label=agent_label,
+                memory_limit_mb=memory_limit_mb,
+                otlp_base_url=_headless_base,
+                viewer_endpoint=_external_otlp if _use_viewer else None,
+            )
+
+            # Phase 2: Run all samples in one parallel batch
             all_results = await run_evaluation(
                 all_samples, pipeline_config, writer, max_concurrent=parallel
             )
-        finally:
-            try:
-                writer.finalize()
-            finally:
-                _backend.stop()
-                if _tmpdir is not None:
-                    _tmpdir.cleanup()
 
         return EvalResults(
             results=all_results,

@@ -328,6 +328,92 @@ def usage_totals(usages: list[dict | None], *, attempted_calls: int | None = Non
     return result
 
 
+def evidence_metrics(rows: Sequence[Mapping]) -> dict:
+    """Project validated task evidence into shared run or task metrics."""
+    if not rows:
+        raise ValueError("evidence metrics require at least one task row")
+    metrics = {
+        "observations": len(rows),
+        "agent_completed": sum(row["agent_completed"] for row in rows),
+        "verification_passed": sum(row["verification_passed"] for row in rows),
+        "passed": sum(row["passed"] for row in rows),
+        "manual_interventions": sum(row["manual_interventions"] for row in rows),
+        "attempted_calls": sum(row["attempted_calls"] for row in rows),
+        "completed_calls": sum(row["completed_calls"] for row in rows),
+        "elapsed_seconds": sum(row["elapsed_seconds"] for row in rows),
+    }
+    for name in ("agent_completed", "verification_passed", "passed"):
+        metrics[f"{name}_rate"] = metrics[name] / len(rows)
+    for name in (
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "reasoning_tokens",
+        "uncached_input_tokens",
+        "cost_usd",
+    ):
+        subtotal = "known_cost_subtotal_usd" if name == "cost_usd" else f"known_{name}"
+        complete = "cost_complete" if name == "cost_usd" else f"{name}_complete"
+        values = [row.get(subtotal) for row in rows]
+        known = [value for value in values if value is not None]
+        if any(
+            type(value) not in ((int, float) if name == "cost_usd" else (int,))
+            or (isinstance(value, float) and not math.isfinite(value))
+            or value < 0
+            for value in known
+        ):
+            raise ValueError("invalid usage subtotal")
+        is_complete = len(known) == len(rows) and all(row.get(complete) is True for row in rows)
+        for row in rows:
+            if row.get(complete) is True and (
+                row.get(subtotal) is None
+                or row.get(name) != row[subtotal]
+                or row.get("attempted_calls") != row.get("completed_calls")
+            ):
+                raise ValueError("complete usage contradicts call or subtotal evidence")
+        metrics[subtotal] = sum(known) if known else None
+        metrics[complete] = is_complete
+        metrics[name] = sum(known) if is_complete else None
+    for row in rows:
+        if row.get("total_tokens_complete") is True and (
+            row.get("input_tokens_complete") is not True
+            or row.get("output_tokens_complete") is not True
+            or row["total_tokens"] != row["input_tokens"] + row["output_tokens"]
+        ):
+            raise ValueError("complete total token evidence is contradictory")
+        if row.get("known_cached_input_tokens") is not None and (
+            row.get("input_tokens_complete") is True
+            and row["known_cached_input_tokens"] > row["input_tokens"]
+        ):
+            raise ValueError("complete cached input token evidence is contradictory")
+        if row.get("uncached_input_tokens_complete") is True and (
+            row.get("input_tokens_complete") is not True
+            or row.get("cached_input_tokens_complete") is not True
+        ):
+            raise ValueError("complete input token evidence is contradictory")
+        if (
+            row.get("uncached_input_tokens_complete") is True
+            and row["uncached_input_tokens"] != row["input_tokens"] - row["cached_input_tokens"]
+        ):
+            raise ValueError("complete input token evidence is contradictory")
+    metrics["cache_hit_ratio"] = (
+        metrics["cached_input_tokens"] / metrics["input_tokens"]
+        if metrics["cached_input_tokens_complete"]
+        and metrics["input_tokens_complete"]
+        and metrics["uncached_input_tokens_complete"]
+        and metrics["input_tokens"]
+        else None
+    )
+    metrics["cost_per_success_usd"] = (
+        metrics["cost_usd"] / metrics["passed"]
+        if metrics["cost_complete"] and metrics["passed"]
+        else None
+    )
+    return metrics
+
+
 def write_json(path: Path, data: dict) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -816,6 +902,10 @@ def aggregate_reports(
                 or not 0 <= completed <= attempted
             ):
                 raise ValueError("missing or invalid call counts")
+            if attempted > limits["max_calls"]:
+                raise ValueError("task exceeded the declared call budget")
+            if task["agent_completed"] and not completed:
+                raise ValueError("completed task has no model response")
             elapsed = task.get("elapsed_seconds")
             if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
                 raise ValueError("missing or invalid elapsed time")
@@ -836,59 +926,11 @@ def aggregate_reports(
         "expected_repeats": expected_repeats,
         "repeat_ids": sorted(repeats),
         "task_count": len(task_ids),
-        "observations": len(rows),
-        "agent_completed": sum(row["agent_completed"] for row in rows),
-        "verification_passed": sum(row["verification_passed"] for row in rows),
-        "passed": sum(row["passed"] for row in rows),
-        "elapsed_seconds": sum(row["elapsed_seconds"] for row in rows),
-        "manual_interventions": sum(row["manual_interventions"] for row in rows),
-        "attempted_calls": sum(row["attempted_calls"] for row in rows),
-        "completed_calls": sum(row["completed_calls"] for row in rows),
         "recovery_scopes": sorted({row["recovery_scope"] for row in rows}),
         "scope": "observed fixed-fixture outcomes; offline scripts do not measure live model reliability",
     }
-    for name in ("agent_completed", "verification_passed", "passed"):
-        summary[f"{name}_rate"] = summary[name] / len(rows)
-    for name in (
-        "input_tokens",
-        "output_tokens",
-        "total_tokens",
-        "cached_input_tokens",
-        "cache_write_input_tokens",
-        "reasoning_tokens",
-        "uncached_input_tokens",
-        "cost_usd",
-    ):
-        subtotal = "known_cost_subtotal_usd" if name == "cost_usd" else f"known_{name}"
-        complete = "cost_complete" if name == "cost_usd" else f"{name}_complete"
-        values = [row.get(subtotal) for row in rows]
-        known = [value for value in values if value is not None]
-        if any(
-            type(value) not in ((int, float) if name == "cost_usd" else (int,))
-            or not math.isfinite(value)
-            or value < 0
-            for value in known
-        ):
-            raise ValueError("invalid usage subtotal")
-        is_complete = len(known) == len(rows) and all(row.get(complete) is True for row in rows)
-        for row in rows:
-            if row.get(complete) is True and (
-                row.get(subtotal) is None
-                or row.get(name) != row[subtotal]
-                or row.get("attempted_calls") != row.get("completed_calls")
-            ):
-                raise ValueError("complete usage contradicts call or subtotal evidence")
-        summary[subtotal] = sum(known) if known else None
-        summary[complete] = is_complete
-        summary[name] = sum(known) if is_complete else None
-    summary["cache_hit_ratio"] = (
-        summary["cached_input_tokens"] / summary["input_tokens"]
-        if summary["cached_input_tokens_complete"]
-        and summary["input_tokens_complete"]
-        and summary["uncached_input_tokens_complete"]
-        and summary["input_tokens"]
-        else None
-    )
+    metrics = evidence_metrics(rows)
+    summary.update({key: value for key, value in metrics.items() if key != "cost_per_success_usd"})
     summary["tasks"] = [
         {
             "id": task_id,
@@ -975,9 +1017,14 @@ def main(argv=None) -> int:
         if args.output is None:
             parser.error("aggregation requires a new --output directory")
         reports = [json.loads(path.read_text(encoding="utf-8")) for path in args.aggregate]
-        aggregate = aggregate_reports(
-            reports, expected_task_ids=[task["id"] for task in tasks], expected_repeats=args.repeats
-        )
+        try:
+            aggregate = aggregate_reports(
+                reports,
+                expected_task_ids=[task["id"] for task in tasks],
+                expected_repeats=args.repeats,
+            )
+        except (KeyError, TypeError, OverflowError, ValueError) as exc:
+            parser.error(str(exc))
         args.output.mkdir(parents=True, exist_ok=False)
         write_json(args.output / "aggregate.json", aggregate)
         return 0

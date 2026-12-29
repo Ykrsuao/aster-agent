@@ -16,6 +16,7 @@ asyncio and subprocess engines behave identically.
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import tempfile
 import threading
@@ -30,14 +31,20 @@ from fastapi.responses import JSONResponse as _JSONResponse
 from starlette.requests import ClientDisconnect as _ClientDisconnect
 
 
-def _find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        return s.getsockname()[1]
+def _bind_listener() -> socket.socket:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+        listener.setsockopt(socket.SOL_SOCKET, option, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(socket.SOMAXCONN)
+    except BaseException:
+        listener.close()
+        raise
+    return listener
 
 
-def _make_headless_app():
+def _make_headless_app(database=None):
     """Build a minimal FastAPI app: OTLP ingest + trace read routes, no UI."""
     import fastapi
     from fastapi.middleware.cors import CORSMiddleware
@@ -46,7 +53,11 @@ def _make_headless_app():
     from aster.viewer.trace_routes import router as trace_router
 
     _ingest_queue: _ingest.IngestQueue = asyncio.Queue()
-    _write_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="headless-writer")
+    _write_executor = ThreadPoolExecutor(
+        max_workers=1,
+        thread_name_prefix="headless-writer",
+        initializer=database.bind if database else None,
+    )
 
     @asynccontextmanager
     async def lifespan(app: fastapi.FastAPI):
@@ -165,8 +176,7 @@ class HeadlessOtlpBackend:
     """Lifecycle manager for a local headless OTLP backend.
 
     Starts a minimal FastAPI/uvicorn server in a background daemon thread.
-    Each instance gets its own temporary SQLite database, so concurrent eval
-    runs in separate processes don't interfere.
+    Each server and its worker threads share a private temporary SQLite database.
 
     Usage::
 
@@ -186,37 +196,43 @@ class HeadlessOtlpBackend:
         self._port: int | None = None
         self._server = None
         self._thread: threading.Thread | None = None
-        self._previous_db_path: Path | None = None
-        self._previous_db = None
+        self._listener: socket.socket | None = None
 
     def start(self) -> str:
         """Start the backend. Returns base URL, e.g. 'http://127.0.0.1:54321'."""
         from aster.viewer import otlp_store
 
+        if self._tmpdir is not None:
+            raise RuntimeError("Headless backend already started")
         self._tmpdir = tempfile.TemporaryDirectory()
-        db_path = Path(self._tmpdir.name) / "eval_traces.db"
-        self._port = _find_free_port()
-
-        # Redirect otlp_store to the temp DB before uvicorn opens any connections.
-        # Thread-local connections in otlp_store are lazily opened using DB_PATH at
-        # first access, so patching here (before the uvicorn thread starts) is safe.
-        self._previous_db_path = otlp_store.DB_PATH
-        self._previous_db = otlp_store._db
-        otlp_store.DB_PATH = db_path
-        otlp_store._db = None
-
-        import uvicorn
-
-        app = _make_headless_app()
-        config = uvicorn.Config(app, host="127.0.0.1", port=self._port, log_level="error")
-        self._server = uvicorn.Server(config)
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
-        self._thread.start()
         try:
+            db_path = Path(self._tmpdir.name) / "eval_traces.db"
+            self._listener = _bind_listener()
+            self._port = self._listener.getsockname()[1]
+
+            database = otlp_store.TraceDatabase(db_path)
+
+            import uvicorn
+
+            app = _make_headless_app(database)
+            config = uvicorn.Config(app, host="127.0.0.1", port=self._port, log_level="error")
+            self._server = uvicorn.Server(config)
+            server = self._server
+            listener = self._listener
+
+            def serve():
+                # Uvicorn creates request tasks outside the lifespan task.
+                database.bind()
+                server.run(sockets=[listener])
+
+            self._thread = threading.Thread(target=serve, daemon=True)
+            self._thread.start()
             self._wait_ready()
         except BaseException:
             self.stop()
             raise
+        if self._port is None:
+            raise RuntimeError("Headless backend listener was not initialized")
         return f"http://127.0.0.1:{self._port}"
 
     def _wait_ready(self, timeout: float = 5.0) -> None:
@@ -237,15 +253,15 @@ class HeadlessOtlpBackend:
 
         if self._server is not None:
             self._server.should_exit = True
-        if self._thread is not None:
+        if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=5)
             if self._thread.is_alive():
                 raise RuntimeError("Headless backend is still running; its database was preserved")
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
         if self._tmpdir is not None:
             db_path = Path(self._tmpdir.name) / "eval_traces.db"
             otlp_store.close_db(db_path)
-            if otlp_store.DB_PATH == db_path:
-                otlp_store.DB_PATH = self._previous_db_path
-                otlp_store._db = self._previous_db
             self._tmpdir.cleanup()
             self._tmpdir = None

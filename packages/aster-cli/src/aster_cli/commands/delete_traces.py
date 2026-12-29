@@ -13,19 +13,14 @@ import urllib.request
 
 import click
 
-from ._otlp_helpers import OtlpRequestError, _viewer_headers, check_endpoint_reachable
+from ._otlp_helpers import (
+    OtlpRequestError,
+    _viewer_headers,
+    check_endpoint_reachable,
+    validate_endpoint,
+)
 
 NAME = "delete-traces"
-
-
-def _validate_endpoint(endpoint: str) -> None:
-    """Validate that the endpoint uses an HTTP(S) scheme."""
-    parsed = urllib.parse.urlparse(endpoint)
-    if parsed.scheme not in ("http", "https"):
-        raise click.BadParameter(
-            f"Endpoint must use http:// or https:// scheme, got: {endpoint}",
-            param_hint="'--endpoint'",
-        )
 
 
 @click.command()
@@ -42,7 +37,7 @@ def _validate_endpoint(endpoint: str) -> None:
 )
 def command(batch_id: str, endpoint: str):
     """Delete all traces belonging to a batch."""
-    _validate_endpoint(endpoint)
+    validate_endpoint(endpoint)
 
     try:
         reachable = check_endpoint_reachable(endpoint)

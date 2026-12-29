@@ -325,10 +325,16 @@ def enable_tracing(
         if exporters is None:
             return
 
+    experiment = experiment or os.getenv("TRACE_EXPERIMENT")
+    # Keep run-specific attributes off the process-wide provider, even on the first run.
+    run_attrs: dict[str, Any] = {"experiment": experiment} if experiment else {}
+    if extra_resource_attrs:
+        run_attrs.update({k: v for k, v in extra_resource_attrs.items() if v is not None})
+
     # --- Already enabled: replace exporters on existing provider -----------
     if _enabled and _provider is not None:
-        _replace_exporters(_provider, exporters)
-        _print_trace_target(exporters, experiment or os.getenv("TRACE_EXPERIMENT"))
+        _replace_exporters(_provider, exporters, run_attrs)
+        _print_trace_target(exporters, experiment)
         # Re-register hooks in the current async context.
         # Hooks are stored in a ContextVar; loop.run_until_complete() creates a fresh
         # Task context from the calling thread each time, so hooks set in a previous
@@ -338,22 +344,6 @@ def enable_tracing(
         return
 
     # --- First-time setup --------------------------------------------------
-    # Metadata
-    metadata = get_all_metadata()
-
-    # Experiment name (optional)
-    experiment = experiment or os.getenv("TRACE_EXPERIMENT")
-    if experiment:
-        metadata["experiment"] = experiment
-
-    # Merge extra resource attributes
-    if extra_resource_attrs:
-        for k, v in extra_resource_attrs.items():
-            if v is not None:
-                metadata[k] = v
-
-    resource = Resource(attributes=metadata)
-
     # Create or reuse TracerProvider
     existing_provider = trace.get_tracer_provider()
 
@@ -361,7 +351,7 @@ def enable_tracing(
         tracer_provider = existing_provider
     else:
         tracer_provider = TracerProvider(
-            resource=resource,
+            resource=Resource(attributes=get_all_metadata()),
             # User code run via execute_python may call random.seed(); OTel's
             # default id generator draws from the global random module, so a
             # private-RNG generator keeps span ids unique regardless.
@@ -385,7 +375,7 @@ def enable_tracing(
     tracer_provider.add_span_processor(SessionSpanProcessor())
 
     # Add one processor per exporter
-    _add_exporters(tracer_provider, exporters)
+    _add_exporters(tracer_provider, exporters, run_attrs)
 
     # Default session ID so spans always have one
     default_session = datetime.now(UTC).strftime("%Y%m%d_%H%M%S") + "_" + uuid4().hex[:8]
@@ -440,7 +430,9 @@ def register_hooks_in_current_context() -> None:
         set_hooks(compose_hooks(get_hooks(), _hooks))
 
 
-def _add_exporters(provider: TracerProvider, exporters: list[SpanExporter]) -> None:
+def _add_exporters(
+    provider: TracerProvider, exporters: list[SpanExporter], run_attrs: dict[str, Any] | None = None
+) -> None:
     """Attach span processors for each exporter to *provider*.
 
     Exporters that are known-local (file, console) or that set
@@ -452,6 +444,7 @@ def _add_exporters(provider: TracerProvider, exporters: list[SpanExporter]) -> N
     """
     from aster.tracing._secret_scrubber import SecretScrubSpanProcessor
 
+    resource = provider.resource.merge(Resource(run_attrs)) if run_attrs else None
     for exp in exporters:
         if isinstance(exp, _LOCAL_EXPORTER_TYPES) or getattr(exp, "synchronous", False):
             inner = SimpleSpanProcessor(exp)
@@ -461,10 +454,82 @@ def _add_exporters(provider: TracerProvider, exporters: list[SpanExporter]) -> N
                 schedule_delay_millis=1000,
                 max_queue_size=8192,
             )
-        provider.add_span_processor(SecretScrubSpanProcessor(inner))
+        provider.add_span_processor(SecretScrubSpanProcessor(inner, resource=resource))
 
 
-def _replace_exporters(provider: TracerProvider, exporters: list[SpanExporter]) -> None:
+@contextlib.contextmanager
+def isolated_tracing() -> Iterator[None]:
+    """Temporarily isolate process-wide exporters and journals for one evaluation."""
+    import litellm
+
+    from aster.runtime.hooks import get_hooks, set_hooks
+    from aster.tracing._litellm_journal import _INSTALL_LOCK, MessageJournalCallback
+
+    global _enabled, _provider, _hooks
+    state = _enabled, _provider, _hooks
+    previous_hooks = get_hooks()
+    previous = ()
+    provider = trace.get_tracer_provider()
+    if isinstance(provider, TracerProvider):
+        multi = provider._active_span_processor
+        with multi._lock:
+            previous = multi._span_processors
+            multi._span_processors = tuple(
+                proc for proc in previous if _enabled and isinstance(proc, SessionSpanProcessor)
+            )
+    # Journal exporters register callbacks at construction, before enable_tracing().
+    with _INSTALL_LOCK, litellm.logging_callback_manager.callback_lists_lock:
+        # LiteLLM copies callbacks into event-specific lists on the first model call.
+        journals = {}
+        for name in (
+            "callbacks",
+            "input_callback",
+            "success_callback",
+            "failure_callback",
+            "_async_input_callback",
+            "_async_success_callback",
+            "_async_failure_callback",
+        ):
+            callbacks = getattr(litellm, name)
+            journals[name] = [
+                (i, cb) for i, cb in enumerate(callbacks) if isinstance(cb, MessageJournalCallback)
+            ]
+            setattr(
+                litellm,
+                name,
+                [cb for cb in callbacks if not isinstance(cb, MessageJournalCallback)],
+            )
+    with session_scope(get_session()):
+        try:
+            yield
+        finally:
+            set_hooks(previous_hooks)
+            _enabled, _provider, _hooks = state
+            provider = trace.get_tracer_provider()
+            if isinstance(provider, TracerProvider):
+                multi = provider._active_span_processor
+                with multi._lock:
+                    active = multi._span_processors
+                    multi._span_processors = previous
+                for proc in active:
+                    if proc not in previous:
+                        with contextlib.suppress(Exception):
+                            proc.shutdown()
+            with _INSTALL_LOCK, litellm.logging_callback_manager.callback_lists_lock:
+                for name, saved in journals.items():
+                    callbacks = [
+                        cb
+                        for cb in getattr(litellm, name)
+                        if not isinstance(cb, MessageJournalCallback)
+                    ]
+                    for index, callback in saved:
+                        callbacks.insert(index, callback)
+                    setattr(litellm, name, callbacks)
+
+
+def _replace_exporters(
+    provider: TracerProvider, exporters: list[SpanExporter], run_attrs: dict[str, Any]
+) -> None:
     """Replace all exporter processors on *provider*, keeping SessionSpanProcessor.
 
     Shuts down the old exporter processors (flushing pending spans), then
@@ -487,7 +552,7 @@ def _replace_exporters(provider: TracerProvider, exporters: list[SpanExporter]) 
         multi._span_processors = tuple(keep)
 
     # Add new exporter processors
-    _add_exporters(provider, exporters)
+    _add_exporters(provider, exporters, run_attrs)
 
 
 def _default_exporters() -> list[SpanExporter] | None:
@@ -537,7 +602,9 @@ def _instrument_litellm(tracer_provider: TracerProvider) -> None:
 
     from aster.tracing._litellm_patch import apply_litellm_patch
 
-    LiteLLMInstrumentor().instrument(tracer_provider=tracer_provider)
+    instrumentor = LiteLLMInstrumentor()
+    if not instrumentor.is_instrumented_by_opentelemetry:
+        instrumentor.instrument(tracer_provider=tracer_provider)
     apply_litellm_patch()
 
 
@@ -627,6 +694,7 @@ __all__ = [
     "OtlpJsonHttpExporter",
     "apply_viewer_auth",
     "enable_tracing",
+    "isolated_tracing",
     "end_active_spans",
     "exporters",
     "journal_llm_call",

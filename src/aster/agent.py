@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Annotated, Any, cast
 from uuid import uuid4
@@ -49,6 +51,21 @@ def _try_auto_enable_tracing() -> None:
         enable_tracing()
     except ImportError:
         pass
+
+
+def try_auto_enable_tracing() -> None:
+    """Enable the default trace exporter once when the application creates an Agent."""
+    _try_auto_enable_tracing()
+
+
+@contextmanager
+def defer_auto_tracing(defer: bool = True) -> Iterator[None]:
+    """Delay automatic tracing while a caller prepares an Agent's model."""
+    token = _defer_auto_tracing.set(defer)
+    try:
+        yield
+    finally:
+        _defer_auto_tracing.reset(token)
 
 
 # Internal sentinel for LLM cascading resolution

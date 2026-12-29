@@ -110,6 +110,76 @@ def test_fish_install_preserves_custom_previous_named_files(isolated_home, monke
     assert b"_ASTER_COMPLETE=fish_complete" in aster_custom.read_bytes()
 
 
+@pytest.mark.parametrize("edition", ["PowerShell", "WindowsPowerShell"])
+def test_powershell_install_detects_native_windows_and_is_idempotent(
+    isolated_home, monkeypatch, edition
+):
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(completion, "_detect_shell", lambda: "powershell")
+    monkeypatch.setenv("PSModulePath", str(isolated_home / "Documents" / edition / "Modules"))
+    profile = isolated_home / "Documents" / edition / "Microsoft.PowerShell_profile.ps1"
+
+    first = CliRunner().invoke(completion.install)
+
+    assert first.exit_code == 0, first.output
+    expected = (
+        bytes([10])
+        + b"# aster shell completions"
+        + bytes([10])
+        + (b"aster completion powershell | Out-String | Invoke-Expression" + bytes([10]))
+    )
+    assert profile.read_bytes() == expected
+    second = CliRunner().invoke(completion.install)
+    assert second.exit_code == 0, second.output
+    assert profile.read_bytes() == expected
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16-le", "utf-16-be"])
+def test_powershell_install_preserves_redirected_profile(isolated_home, monkeypatch, encoding):
+    monkeypatch.setattr(completion, "_detect_shell", lambda: "powershell")
+    directory = isolated_home / "OneDrive - Work" / "Documents" / "PowerShell"
+    directory.mkdir(parents=True)
+    monkeypatch.setenv("PSModulePath", str(directory / "Modules"))
+    profile = directory / "Microsoft.PowerShell_profile.ps1"
+    prefix = "\ufeff" if encoding.startswith("utf-16") else ""
+    original = (prefix + "# \u4fdd\u7559\r\n").encode(encoding)
+    profile.write_bytes(original)
+    for _ in range(2):
+        result = CliRunner().invoke(completion.install)
+        assert result.exit_code == 0, result.output
+    raw = profile.read_bytes()
+    assert raw.startswith(original)
+    text = raw.decode(encoding)
+    assert text.count("aster completion powershell") == 1
+    assert "\r\n# aster shell completions\r\n" in text
+    assert "\ufeff" not in text[1:]
+
+
+def test_powershell_uses_redirected_documents_outside_home(isolated_home, monkeypatch):
+    directory = isolated_home / "redirected" / "Documents" / "PowerShell"
+    monkeypatch.setattr(completion.Path, "home", lambda: isolated_home / "user")
+    monkeypatch.setenv("PSModulePath", str(directory / "Modules"))
+    assert completion._powershell_profile() == directory / "Microsoft.PowerShell_profile.ps1"
+
+
+@pytest.mark.parametrize("edition", ["WindowsPowerShell", "PowerShell"])
+def test_powershell_nested_shell_uses_current_edition(isolated_home, monkeypatch, edition):
+    docs = isolated_home / "OneDrive" / "Documents"
+    paths = [docs / folder / "Modules" for folder in ("PowerShell", "WindowsPowerShell")]
+    monkeypatch.setenv("PSModulePath", completion.os.pathsep.join(map(str, paths)))
+    monkeypatch.setattr(completion, "_powershell_edition", lambda: edition)
+    assert completion._powershell_profile().parent == docs / edition
+
+
+def test_detect_shell_uses_powershell_on_windows_without_shell_variable(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(completion, "os", SimpleNamespace(name="nt", environ={}))
+
+    assert completion._detect_shell() == "powershell"
+
+
 def test_powershell_completion_script_emits_register_argument_completer():
     from aster_cli import cli
 

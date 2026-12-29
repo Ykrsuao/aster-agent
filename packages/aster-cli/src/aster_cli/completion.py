@@ -191,26 +191,40 @@ def install():
     elif shell == "fish":
         profile = Path.home() / ".config" / "fish" / "completions" / "aster.fish"
         line = None  # Fish uses a completions file with the script directly
+    elif shell == "powershell":
+        profile = _powershell_profile()
+        line = "aster completion powershell | Out-String | Invoke-Expression"
     else:
         click.secho(f"Unsupported shell: {shell}", fg="red")
         raise SystemExit(1)
 
     existing = ""
+    encoding = "utf-8"
     line_ending = "\n"
     if profile.exists():
-        existing = _read_preserving_newlines(profile)
+        raw = profile.read_bytes()
+        if shell == "powershell":
+            if raw.startswith(b"\xff\xfe"):
+                encoding = "utf-16-le"
+            elif raw.startswith(b"\xfe\xff"):
+                encoding = "utf-16-be"
+        existing = raw.decode(encoding)
         line_ending = _detect_line_ending(existing)
-        cleaned = _remove_previous_shell_setup(existing)
+        cleaned = existing if shell == "powershell" else _remove_previous_shell_setup(existing)
         if cleaned != existing:
             profile.write_text(cleaned, encoding="utf-8", newline="")
             existing = cleaned
             click.secho(f"Updated previous completion setup in {profile}", fg="yellow")
-        if any(
-            match is not None
-            and match.group("brand") == "ASTER"
-            and match.group("command") == "aster"
-            for match in (_SHELL_SETUP.fullmatch(row.strip()) for row in existing.splitlines())
-        ) or (shell == "fish" and _render_script(_FISH_SCRIPT) in existing):
+        if (
+            any(
+                match is not None
+                and match.group("brand") == "ASTER"
+                and match.group("command") == "aster"
+                for match in (_SHELL_SETUP.fullmatch(row.strip()) for row in existing.splitlines())
+            )
+            or (shell == "fish" and _render_script(_FISH_SCRIPT) in existing)
+            or (shell == "powershell" and line in existing.removeprefix("\ufeff").splitlines())
+        ):
             if shell == "fish":
                 _remove_previous_fish_setup(profile.parent)
             click.secho(f"Completions already installed in {profile}", fg="green")
@@ -225,11 +239,15 @@ def install():
         _remove_previous_fish_setup(profile.parent)
         click.secho(f"Completions written to {profile}", fg="green")
     else:
-        # Bash/zsh: append eval one-liner to profile
-        with profile.open("a", encoding="utf-8", newline="") as f:
+        if shell == "powershell":
+            profile.parent.mkdir(parents=True, exist_ok=True)
+        with profile.open("a", encoding=encoding, newline="") as f:
             f.write(f"{line_ending}# aster shell completions{line_ending}{line}{line_ending}")
         click.secho(f"Completions added to {profile}", fg="green")
-        click.echo(f"Run: source {profile}")
+        if shell == "powershell":
+            click.echo("Restart PowerShell or run: . $PROFILE")
+        else:
+            click.echo(f"Run: source {profile}")
 
 
 _SHELL_SETUP = re.compile(
@@ -288,10 +306,64 @@ def _detect_line_ending(text: str) -> str:
     return "\n"
 
 
-def _read_preserving_newlines(path: Path) -> str:
-    """Read file without Python's universal newline translation."""
-    with open(path, encoding="utf-8", newline="") as f:
-        return f.read()
+def _powershell_edition() -> str | None:
+    """Nested shells can inherit the same PSModulePath in either order."""
+    if os.name != "nt":
+        return None
+    import subprocess
+
+    script = (
+        f"$id = {os.getppid()}\n"
+        + """
+    for ($i = 0; $i -lt 6; $i++) {
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
+        if ($parent.Name -eq 'pwsh.exe') { 'PowerShell'; break }
+        if ($parent.Name -eq 'powershell.exe') { 'WindowsPowerShell'; break }
+        if (!$parent.ParentProcessId) { break }
+        $id = $parent.ParentProcessId
+    }
+    """
+    )
+    try:
+        edition = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            text=True,
+        ).strip()
+    except OSError, subprocess.SubprocessError:
+        return None
+    return edition if edition in {"PowerShell", "WindowsPowerShell"} else None
+
+
+def _powershell_profile() -> Path:
+    """Use the per-user module directory, including redirected Documents folders."""
+    name = "Microsoft.PowerShell_profile.ps1"
+    candidates = {}
+    for entry in os.environ.get("PSModulePath", "").split(os.pathsep):
+        path = Path(entry)
+        folder = path.parent.name.casefold()
+        if (
+            path.is_absolute()
+            and path.name.casefold() == "modules"
+            and folder in {"powershell", "windowspowershell"}
+            and (
+                path.is_relative_to(Path.home())
+                or path.parent.parent.name.casefold() == "documents"
+            )
+        ):
+            candidates.setdefault(folder, path.parent / name)
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+    edition = _powershell_edition()
+    if candidates:
+        if not edition:
+            raise click.ClickException(
+                "Multiple PowerShell profiles found. Add the following line to $PROFILE:\n"
+                "aster completion powershell | Out-String | Invoke-Expression"
+            )
+        return candidates[edition.casefold()]
+    return Path.home() / "Documents" / (edition or "WindowsPowerShell") / name
 
 
 def _detect_shell() -> str | None:
@@ -303,4 +375,6 @@ def _detect_shell() -> str | None:
         return "bash"
     elif "fish" in shell:
         return "fish"
+    elif os.name == "nt":
+        return "powershell"
     return None

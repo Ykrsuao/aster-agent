@@ -141,6 +141,25 @@ async def test_503_retries_consume_each_dispatch(provider, transport, is_async, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["responses"])
+async def test_failed_response_with_usage_settles_before_retry(provider, transport, is_async):
+    client, stub = provider
+    failed = _response(transport)
+    failed.status = "failed"
+    failed.error = {"code": "server_error", "message": "try again"}
+    stub.side_effect = [failed, _response(transport)]
+    owner = TaskBudget(TaskBudgetLimits(calls=2, tokens=100))
+    with task_budget_scope(owner):
+        assert (await _call(client, is_async)).content == "ok"
+
+    state = owner.snapshot()
+    assert state["calls"] == 2
+    assert state["unknown_usage"] == 0
+    assert (state["input_tokens"], state["output_tokens"]) == (20, 8)
+    assert state["known_cost_usd"] == pytest.approx(0.50)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["completion"])
 async def test_empty_content_attempt_keeps_its_usage(provider, transport, is_async):
     client, stub = provider

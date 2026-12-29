@@ -520,7 +520,7 @@ def get_config() -> dict:
     stats = otlp_store.get_stats()
     return {
         "provider": "otlp_sqlite",
-        "db_path": str(otlp_store.DB_PATH),
+        "db_path": str(otlp_store.database_path()),
         "experiments": otlp_store.list_experiments(),
         "stats": stats,
     }
@@ -533,7 +533,7 @@ def get_provider_status() -> dict[str, Any]:
     return {
         "provider_type": "otlp_sqlite",
         "sources": ["otlp"],
-        "db_path": str(otlp_store.DB_PATH),
+        "db_path": str(otlp_store.database_path()),
         "stats": stats,
     }
 
@@ -542,7 +542,7 @@ def get_provider_status() -> dict[str, Any]:
 def get_discovered_directories():
     """Get store info (legacy compat endpoint)."""
     return {
-        "db_path": str(otlp_store.DB_PATH),
+        "db_path": str(otlp_store.database_path()),
         "experiments": otlp_store.list_experiments(),
     }
 

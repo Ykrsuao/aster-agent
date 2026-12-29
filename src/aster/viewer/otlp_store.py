@@ -20,9 +20,12 @@ import os
 import sqlite3
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
+
+from aster.otlp import otlp_attrs_to_dict as otlp_attrs_to_dict
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +57,28 @@ _connections: WeakKeyDictionary[sqlite3.Connection, Path] = WeakKeyDictionary()
 _connections_lock = threading.Lock()
 
 
+class TraceDatabase:
+    """One headless server's schema connection and thread-local workers."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.schema: sqlite3.Connection | None = None
+        self.read = threading.local()
+        self.write = threading.local()
+
+    def bind(self) -> None:
+        """Select this database for a dedicated server or writer thread."""
+        _active_database.set(self)
+
+
+_active_database: ContextVar[TraceDatabase | None] = ContextVar("trace_database", default=None)
+
+
+def database_path() -> Path:
+    database = _active_database.get()
+    return database.path if database else DB_PATH
+
+
 class _Connection(sqlite3.Connection):
     """Track connections without retaining them after their worker thread exits."""
 
@@ -66,7 +91,7 @@ class _Connection(sqlite3.Connection):
 
 def _connect_db() -> sqlite3.Connection:
     # Connections stay thread-local during use; their owner closes them after its workers stop.
-    path = DB_PATH.resolve()
+    path = database_path().resolve()
     connection = sqlite3.connect(
         str(path), timeout=30, check_same_thread=False, factory=_Connection
     )
@@ -105,9 +130,11 @@ def get_cache_version() -> tuple[sqlite3.Connection, int]:
     Including the connection identity also invalidates caches after init_db().
     """
     with _connections_lock:
-        if _db is None:
+        database = _active_database.get()
+        schema = database.schema if database else _db
+        if schema is None:
             raise RuntimeError("Database not initialized. Call init_db() first.")
-        return _db, _db.execute("PRAGMA data_version").fetchone()[0]
+        return schema, schema.execute("PRAGMA data_version").fetchone()[0]
 
 
 _WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on WAL file growth
@@ -128,12 +155,10 @@ def _get_db() -> sqlite3.Connection:
     Safe to call from any thread — each thread gets its own sqlite3.Connection
     so there is no shared mutable state between concurrent callers.
     """
-    if _db is None:
+    database = _active_database.get()
+    if (database.schema if database else _db) is None:
         raise RuntimeError("Database not initialized. Call init_db() first.")
-    if not hasattr(_read_tls, "conn"):
-        _read_tls.conn = _connect_db()
-        _apply_connection_pragmas(_read_tls.conn)
-    return _read_tls.conn
+    return _thread_connection(database.read if database else _read_tls)
 
 
 def _get_write_db() -> sqlite3.Connection:
@@ -148,10 +173,15 @@ def _get_write_db() -> sqlite3.Connection:
     the same file) is mid-fsync. Without it, lock contention surfaces
     as 500s on the client in under a second.
     """
-    if not hasattr(_write_tls, "conn"):
-        _write_tls.conn = _connect_db()
-        _apply_connection_pragmas(_write_tls.conn)
-    return _write_tls.conn
+    database = _active_database.get()
+    return _thread_connection(database.write if database else _write_tls)
+
+
+def _thread_connection(local: threading.local) -> sqlite3.Connection:
+    if not hasattr(local, "conn"):
+        local.conn = _connect_db()
+        _apply_connection_pragmas(local.conn)
+    return local.conn
 
 
 def _has_column(db: sqlite3.Connection, table: str, column: str) -> bool:
@@ -364,35 +394,27 @@ def init_db() -> int:
     footgun at process start instead of as runtime 500s/503s later.
     """
     global _db
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    path = database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _check_writable(path)
+    database = _active_database.get()
+    locals_to_reset = (database.read, database.write) if database else (_read_tls, _write_tls)
+    for local in locals_to_reset:
+        if hasattr(local, "conn"):
+            try:
+                _close_connection(local.conn)
+            except Exception:
+                log.debug("Failed to close thread-local connection during init_db()", exc_info=True)
+            del local.conn
 
-    _check_writable(DB_PATH)
+    schema = _connect_db()
+    if database:
+        database.schema = schema
+    else:
+        _db = schema
+    _apply_connection_pragmas(schema)
 
-    # Reset any existing thread-local read connection so _get_db() opens a
-    # fresh one pointing at the new DB_PATH (important in tests where each
-    # test uses a different tmp database file).
-    if hasattr(_read_tls, "conn"):
-        try:
-            _close_connection(_read_tls.conn)
-        except Exception:
-            log.debug(
-                "Failed to close thread-local read connection during init_db()", exc_info=True
-            )
-        del _read_tls.conn
-
-    if hasattr(_write_tls, "conn"):
-        try:
-            _close_connection(_write_tls.conn)
-        except Exception:
-            log.debug(
-                "Failed to close thread-local write connection during init_db()", exc_info=True
-            )
-        del _write_tls.conn
-
-    _db = _connect_db()
-    _apply_connection_pragmas(_db)
-
-    _db.executescript("""
+    schema.executescript("""
         CREATE TABLE IF NOT EXISTS sessions (
             session_id TEXT PRIMARY KEY,
             experiment TEXT NOT NULL,
@@ -457,15 +479,15 @@ def init_db() -> int:
             PRIMARY KEY (session_id, hash)
         );
     """)
-    _db.commit()
+    schema.commit()
 
-    if _has_column(_db, "sessions", "eval_model"):
-        _migrate_v1_to_v2(_db)
+    if _has_column(schema, "sessions", "eval_model"):
+        _migrate_v1_to_v2(schema)
 
-    _ensure_journal_schema(_db)
+    _ensure_journal_schema(schema)
 
     # FTS5 index for fast text search across span content
-    _db.execute("""
+    schema.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS spans_fts USING fts5(
             session_id UNINDEXED,
             span_id UNINDEXED,
@@ -477,63 +499,17 @@ def init_db() -> int:
     # Add total_size to sessions if missing — cached sum of span payload sizes
     # so /api/traces doesn't need a full-table scan on spans.
     # Existing sessions will show size=0 until new spans are ingested.
-    if not _has_column(_db, "sessions", "total_size"):
-        _db.execute("ALTER TABLE sessions ADD COLUMN total_size INTEGER DEFAULT 0")
-    _db.commit()
+    if not _has_column(schema, "sessions", "total_size"):
+        schema.execute("ALTER TABLE sessions ADD COLUMN total_size INTEGER DEFAULT 0")
+    schema.commit()
 
-    row = _db.execute("SELECT COUNT(*) FROM sessions").fetchone()
+    row = schema.execute("SELECT COUNT(*) FROM sessions").fetchone()
     return row[0]
 
 
 # ---------------------------------------------------------------------------
 # OTLP parsing helpers
 # ---------------------------------------------------------------------------
-
-
-def otlp_attrs_to_dict(attrs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Convert OTLP attribute array [{key, value}] to a flat dict."""
-    result: dict[str, Any] = {}
-    for attr in attrs:
-        key = attr.get("key", "")
-        value_obj = attr.get("value", {})
-        if "stringValue" in value_obj:
-            result[key] = value_obj["stringValue"]
-        elif "intValue" in value_obj:
-            result[key] = int(value_obj["intValue"])
-        elif "doubleValue" in value_obj:
-            result[key] = float(value_obj["doubleValue"])
-        elif "boolValue" in value_obj:
-            result[key] = value_obj["boolValue"]
-        elif "arrayValue" in value_obj:
-            result[key] = [_extract_any_value(v) for v in value_obj["arrayValue"].get("values", [])]
-        elif "kvlistValue" in value_obj:
-            result[key] = {
-                kv["key"]: _extract_any_value(kv.get("value", {}))
-                for kv in value_obj["kvlistValue"].get("values", [])
-            }
-        elif "bytesValue" in value_obj:
-            result[key] = value_obj["bytesValue"]
-    return result
-
-
-def _extract_any_value(value_obj: dict[str, Any]) -> Any:
-    """Extract a scalar from an OTLP AnyValue."""
-    if "stringValue" in value_obj:
-        return value_obj["stringValue"]
-    if "intValue" in value_obj:
-        return int(value_obj["intValue"])
-    if "doubleValue" in value_obj:
-        return float(value_obj["doubleValue"])
-    if "boolValue" in value_obj:
-        return value_obj["boolValue"]
-    if "arrayValue" in value_obj:
-        return [_extract_any_value(v) for v in value_obj["arrayValue"].get("values", [])]
-    if "kvlistValue" in value_obj:
-        return {
-            kv["key"]: _extract_any_value(kv.get("value", {}))
-            for kv in value_obj["kvlistValue"].get("values", [])
-        }
-    return None
 
 
 def _extract_session_and_experiment(body: dict) -> tuple[str, str]:

@@ -18,7 +18,7 @@ import math
 import re as _re
 import types
 import warnings
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
@@ -75,6 +75,25 @@ from aster.runtime.hooks import call_after_hook, call_before_hook
 logger = logging.getLogger(__name__)
 
 _MISSING = sentinel("_MISSING")
+
+
+async def _await_cell(coro: Coroutine[Any, Any, Any], timeout: float | None) -> Any:
+    if timeout is None:
+        return await coro
+    if timeout <= 0:
+        coro.close()
+    else:
+        deadline = asyncio.timeout(timeout)
+        try:
+            async with deadline:
+                return await coro
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+    raise TimeoutError(
+        f"Code execution timed out after {timeout} seconds. "
+        "Check for infinite loops or blocking operations."
+    )
 
 
 def _derive_prompt_cache_key(agent_id: str, strategy_tag: str) -> str:
@@ -1491,7 +1510,7 @@ class ActorRuntime:
             builtins: Strategy-provided functions (return_result, message, method args, etc.)
             validate: Run planning language validation first.
             wrap_in_function: If True, wrap code in async function and capture return value.
-            timeout: Maximum execution time in seconds (default 30s). None to disable.
+            timeout: Maximum execution time in seconds (default 90s). None to disable.
             tool_call_id: LLM's tool call ID for trace correlation (OpenAI format).
             execution_count: Execution number for Jupyter-style "Cell In[N]" filename.
             restrictions: Code execution restrictions (blocked modules/calls).
@@ -1560,8 +1579,6 @@ class ActorRuntime:
         if in_reentry:
             _in_exec_middleware.set(_in_exec_middleware.get() - {mid})
 
-        from aster.events import _NO_RETURN
-
         # Generate execution ID and call hooks
         execution_id = str(uuid4())
         # Get current generation_id for correlation (if in a generation session)
@@ -1590,154 +1607,17 @@ class ActorRuntime:
         # Set parent agent context for LLM inheritance by subagents
         parent_token = _parent_agent_var.set(self.agent)
         try:
-            # Build execution globals first (needed for validation error messages).
-            # Walk the MRO so an agent inheriting from a parent defined in another
-            # module also gets that module's module-level symbols (functions,
-            # constants, types). Leaf module wins on name collisions.
-            from aster.agentdoc.visibility import filter_mro_module_globals
-
-            exec_globals = filter_mro_module_globals(type(self.agent))
-
-            # Import agentdoc functions for use in generated code
-            # Import decorators and strategies for use in generated code
-            # NOTE: stdout/stderr capture is handled by ContextVarStream wrappers
-            # installed below.
-            import typing as _typing
-
-            from aster.agentdoc import doc
-            from aster.decorators import strategy
-            from aster.media import Audio, File, Image, Media, Video
-            from aster.runtime.media_capture import show
-            from aster.runtime.pprint import pprint
-            from aster.strategies import (
-                CodeActStrategy,
-                CompositeStrategy,
-                PredictStrategy,
-                ReflexionStrategy,
-                TemplateStrategy,
+            exec_globals, code, validation_error = self._prepare_code_execution(
+                code,
+                builtins=builtins,
+                validate=validate,
+                execution_count=execution_count,
+                restrictions=restrictions,
+                namespace=namespace,
             )
-            from aster.strategies.pure_python import PurePythonStrategy
-
-            exec_globals.update(
-                {
-                    "self": self.agent,
-                    "asyncio": asyncio,
-                    "typing": _typing,
-                    # Common typing constructs — LLMs use these constantly
-                    "Annotated": _typing.Annotated,
-                    "Any": _typing.Any,
-                    "Literal": _typing.Literal,
-                    "Optional": _typing.Optional,
-                    "Union": _typing.Union,
-                    # agentdoc introspection (doc respects hidden fields)
-                    "doc": doc,
-                    "methods": methods,
-                    "variables": variables,
-                    "help": doc,  # Shadow built-in help() to prevent blocking on stdin
-                    # Pretty printing with Rich-compatible API
-                    "pprint": pprint,
-                    # Media display for multimodal models
-                    "show": show,
-                    "Media": Media,
-                    "Image": Image,
-                    "Audio": Audio,
-                    "Video": Video,
-                    "File": File,
-                    # decorators and strategies for LLM-generated methods
-                    "strategy": strategy,
-                    "PurePythonStrategy": PurePythonStrategy,
-                    "CodeActStrategy": CodeActStrategy,
-                    "ReflexionStrategy": ReflexionStrategy,
-                    "PredictStrategy": PredictStrategy,
-                    "TemplateStrategy": TemplateStrategy,
-                    "CompositeStrategy": CompositeStrategy,
-                }
-            )
-
-            # Add strategy builtins (includes reasoning, message, method args)
-            if builtins:
-                exec_globals.update(builtins)
-
-            # ── Pre-execution cleanup ────────────────────────────────────
-            # Intercept point: all code cleanup transforms are bundled here.
-            # Consider making this an extensible middleware point in the future.
-            from aster.runtime.response_cleanup import strip_code_fences
-            from aster.runtime.restrictions import RestrictionsConfig
-
-            hm = get_harness_metrics()
-
-            # 1. Strip markdown code fences (safety net — CodeAct already strips
-            #    at the tool-call boundary; this covers
-            #    PurePython and any direct execute_code callers).
-            code, fence_token = strip_code_fences(code)
-            if fence_token:
-                hm.fence_removal(fence_token)
-
-            # 2. Strip blocked modules and their members from exec_globals
-            effective_restrictions = restrictions or RestrictionsConfig()
-            exec_globals = _strip_blocked_modules(
-                exec_globals, effective_restrictions.blocked_modules
-            )
-            if namespace is not None:
-                namespace.clear()
-                namespace.update(exec_globals)
-                exec_globals = namespace
-
-            # 3. Strip redundant imports (from typing import Literal, etc.)
-            from aster.runtime.code_validator import strip_redundant_imports
-
-            code, stripped_imports = strip_redundant_imports(code, set(exec_globals.keys()))
-            for stmt in stripped_imports:
-                hm.import_stripped(stmt)
-
-            # Validate code if requested (unified validator handles all checks)
-            with get_harness_metrics().timer("time_code_validation"):
-                if validate:
-                    try:
-                        from aster.runtime.code_validator import (
-                            UnifiedCodeValidator,
-                            ValidationContext,
-                        )
-
-                        # Prevent recursive calls to the method currently being generated
-                        forbidden_self_calls: set[str] = set()
-                        current_call = self._current_call
-                        if current_call and hasattr(current_call, "method_name"):
-                            forbidden_self_calls = {current_call.method_name}
-                        return_type = getattr(current_call, "return_type", None)
-
-                        # Build importable_modules from actual module names (not aliases)
-                        # e.g., 'import pandas as pd' means 'pandas' is importable, not 'os'
-                        importable_modules: set[str] = set()
-                        for obj in exec_globals.values():
-                            if isinstance(obj, types.ModuleType):
-                                actual_name = getattr(obj, "__name__", None)
-                                if actual_name:
-                                    importable_modules.add(actual_name)
-
-                        # Create validation context
-                        context = ValidationContext(
-                            code=code,
-                            agent_class=type(self.agent),
-                            available_names=set(exec_globals.keys()),
-                            importable_modules=importable_modules,
-                            restricted_imports=effective_restrictions.restricted_imports,
-                            blocked_modules=effective_restrictions.blocked_modules,
-                            forbidden_self_calls=forbidden_self_calls,
-                            execution_count=execution_count,
-                            agent=self.agent,
-                            exec_globals=exec_globals,
-                            return_type=return_type,
-                        )
-
-                        # Run unified validation (security, blocking calls, REPL policy)
-                        validator = UnifiedCodeValidator(
-                            restrictions=effective_restrictions,
-                        )
-                        validator.validate(code, context)
-                    except Exception as e:
-                        result = ExecutionResult(stdout="", error=e, defined_methods={})
-                        return result
+            if validation_error is not None:
+                result = ExecutionResult(stdout="", error=validation_error, defined_methods={})
+                return result
 
             # Sandbox backend: delegate the exec to the guarded worker AFTER the
             # shared cleanup + validation above (so restrictions/cell-guard parity
@@ -1808,216 +1688,21 @@ class ActorRuntime:
             if not isinstance(sys.stdin, BlockedStdinWrapper):
                 sys.stdin = BlockedStdinWrapper(sys.stdin)
 
-            # Use the execution-cell filename for parser diagnostics as well as
-            # compiled runtime tracebacks.
-            cell_filename = f"Cell In[{execution_count}]"
-
-            returned_value = _NO_RETURN
-            captured_locals: dict[str, Any] = {}
-            wrapper_line_offset = 0
-
-            try:
-                try:
-                    cell = prepare_cell(
-                        code,
-                        cell_filename,
-                        variables=builtins or {},
-                        wrap_in_function=wrap_in_function,
-                    )
-                except SyntaxError as e:
-                    result = ExecutionResult(stdout="", error=e, defined_methods={})
-                    return result
-
-                # Keep the transformed body available to the after-execution hook.
-                code = cell.source
-                if cell.implicit_return_added:
-                    get_harness_metrics().implicit_return()
-                has_explicit_return = cell.explicit_return
-                wrapper_line_offset = cell.wrapper_line_offset
-
-                if wrap_in_function:
-                    exec_globals["__repl_captured_locals__"] = {}
-                    # Host cells use Python defaults, independent of this module's future flags.
-                    exec(
-                        compile(cell.execution_source(), cell_filename, "exec", dont_inherit=True),
-                        exec_globals,
-                    )
-                    # Execute with async safety (blocks Future.result() etc from event loop)
-                    from aster.runtime.async_safety import agent_async_safety_context
-
-                    coro = exec_globals["__repl_wrapper__"]()
-                    with agent_async_safety_context():
-                        if timeout is not None:
-                            try:
-                                result_value = await asyncio.wait_for(coro, timeout=timeout)
-                            except TimeoutError:
-                                raise TimeoutError(
-                                    f"Code execution timed out after {timeout} seconds. "
-                                    "Check for infinite loops or blocking operations."
-                                ) from None
-                        else:
-                            result_value = await coro
-
-                    # Extract captured locals (filter out non-serializable/internal items)
-                    captured_locals = _extract_captured_locals(exec_globals)
-
-                    returned_value = cell.returned_value(result_value)
-
-                else:
-                    # Original mode: separate function defs from other statements
-                    other_stmts: list[ast.stmt] = [
-                        n
-                        for n in cell.tree.body
-                        if not isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
-                    ]
-
-                    # Execute function definitions
-                    if cell.helper_ast is not None:
-                        exec(
-                            compile(cell.helper_ast, cell_filename, "exec", dont_inherit=True),
-                            exec_globals,
-                        )
-
-                    # Execute other statements
-                    if other_stmts:
-                        other_tree = ast.Module(body=other_stmts, type_ignores=[])
-                        has_await = any(isinstance(n, ast.Await) for n in ast.walk(other_tree))
-                        if has_await:
-                            other_code = ast.unparse(other_tree)
-                            indented = "\n".join("    " + line for line in other_code.split("\n"))
-                            wrapper = f"async def __wrapper__():\n{indented}"
-                            # Register wrapper with linecache so traceback can show source lines
-                            linecache.cache[cell_filename] = (
-                                len(wrapper),
-                                None,
-                                wrapper.splitlines(keepends=True),
-                                cell_filename,
-                            )
-                            exec(
-                                compile(wrapper, cell_filename, "exec", dont_inherit=True),
-                                exec_globals,
-                            )
-                            # Execute with async safety (blocks Future.result() etc)
-                            from aster.runtime.async_safety import (
-                                agent_async_safety_context,
-                            )
-
-                            coro = exec_globals["__wrapper__"]()
-                            with agent_async_safety_context():
-                                if timeout is not None:
-                                    try:
-                                        await asyncio.wait_for(coro, timeout=timeout)
-                                    except TimeoutError:
-                                        raise TimeoutError(
-                                            f"Code execution timed out after {timeout} seconds. "
-                                            "Check for infinite loops or blocking operations."
-                                        ) from None
-                                else:
-                                    await coro
-                        else:
-                            # Sync code execution - enable async safety for Future.result() etc
-                            from aster.runtime.async_safety import (
-                                agent_async_safety_context,
-                            )
-
-                            with agent_async_safety_context():
-                                exec(
-                                    compile(other_tree, cell_filename, "exec", dont_inherit=True),
-                                    exec_globals,
-                                )
-
-                # Helpers stay as REPL locals (captured via __repl_captured_locals__).
-                # The names list is kept in ExecutionResult.defined_methods for feedback only.
-                defined_methods = cell.finish_helpers(exec_globals)
-
-                result = ExecutionResult(
-                    stdout=stdout_buffer.getvalue(),
-                    stderr=stderr_buffer.getvalue(),
-                    error=None,
-                    defined_methods=defined_methods,
-                    returned_value=returned_value,
-                    explicit_return=has_explicit_return,
-                    captured_locals=captured_locals,
-                    wrapper_line_offset=wrapper_line_offset,
-                    images=media_buffer.blocks,
-                )
-                return result
-
-            except ExecutionSignal as sig:
-                # Extract captured locals even on signal (IPython behavior).
-                # The wrapper function's finally block still runs before this handler,
-                # populating exec_globals["__repl_captured_locals__"] with all variables
-                # that were defined before the signal was raised.
-                captured_locals = _extract_captured_locals(exec_globals)
-
-                result = ExecutionResult(
-                    stdout=stdout_buffer.getvalue(),
-                    stderr=stderr_buffer.getvalue(),
-                    error=None,  # NOT an error
-                    signal=sig,  # Store signal separately
-                    defined_methods={},
-                    returned_value=_NO_RETURN,
-                    explicit_return=False,
-                    captured_locals=captured_locals,
-                    wrapper_line_offset=wrapper_line_offset,
-                    images=media_buffer.blocks,
-                )
-                return result
-
-            except (SystemExit, KeyboardInterrupt) as e:
-                # A generated cell used raise SystemExit / sys.exit() / exit() / quit()
-                # (or Ctrl-C surfaced as KeyboardInterrupt). These are BaseException,
-                # not Exception, so without this handler they would escape execute_code,
-                # propagate through the strategy into the parent async flow, and cancel
-                # sibling tasks (e.g. a surrounding asyncio.TaskGroup). Convert to an
-                # ordinary execution error so one cell cannot terminate the parent run.
-                # NOTE: asyncio.CancelledError (also BaseException) is deliberately NOT
-                # caught here — real cancellation must still propagate.
-                captured_locals = _extract_captured_locals(exec_globals)
-
-                # ExecutionResult.error is typed Exception | None, so wrap the
-                # BaseException in a RuntimeError (original kept as __cause__).
-                wrapped = RuntimeError(
-                    f"{type(e).__name__} raised inside generated code. "
-                    "Do not use raise SystemExit / sys.exit() / exit() / quit() to stop "
-                    "a cell — use break, a flag, a helper return, or return_result()."
-                )
-                wrapped.__cause__ = e
-
-                result = ExecutionResult(
-                    stdout=stdout_buffer.getvalue(),
-                    stderr=stderr_buffer.getvalue(),
-                    error=wrapped,
-                    defined_methods={},
-                    returned_value=_NO_RETURN,
-                    explicit_return=False,
-                    captured_locals=captured_locals,
-                    wrapper_line_offset=wrapper_line_offset,
-                    images=media_buffer.blocks,
-                )
-                return result
-
-            except Exception as e:
-                # Extract captured locals even on error (IPython behavior).
-                # The wrapper function's finally block still runs before this handler,
-                # populating exec_globals["__repl_captured_locals__"] with all variables
-                # that were defined before the exception was raised.
-                captured_locals = _extract_captured_locals(exec_globals)
-
-                result = ExecutionResult(
-                    stdout=stdout_buffer.getvalue(),
-                    stderr=stderr_buffer.getvalue(),
-                    error=e,
-                    defined_methods={},
-                    returned_value=_NO_RETURN,
-                    explicit_return=False,
-                    captured_locals=captured_locals,
-                    wrapper_line_offset=wrapper_line_offset,
-                    images=media_buffer.blocks,
-                )
-                return result
+            result, code = await self._execute_host_cell(
+                code,
+                exec_globals,
+                builtins=builtins,
+                execution_count=execution_count,
+                wrap_in_function=wrap_in_function,
+                timeout=timeout,
+                stdout_buffer=stdout_buffer,
+                stderr_buffer=stderr_buffer,
+                media_buffer=media_buffer,
+            )
+            return result
 
         except asyncio.CancelledError as error:
+            code = getattr(error, "execution_code", code)
             execution_exception = error
             # A cancelled cell still produced output up to the cancel point. Build
             # a partial result from the buffers captured so far and append it to
@@ -2091,6 +1776,340 @@ class ActorRuntime:
                 execution_id=execution_id,
                 tool_call_id=tool_call_id,  # LLM's tool call ID for trace correlation
             )
+
+    async def _execute_host_cell(
+        self,
+        code: str,
+        exec_globals: dict[str, Any],
+        *,
+        builtins: dict[str, Any] | None,
+        execution_count: int,
+        wrap_in_function: bool,
+        timeout: float | None,
+        stdout_buffer: Any,
+        stderr_buffer: Any,
+        media_buffer: Any,
+    ) -> tuple[ExecutionResult, str]:
+        """Prepare and run one validated cell in the host process."""
+        from aster.events import _NO_RETURN
+
+        # Use the execution-cell filename for parser diagnostics as well as
+        # compiled runtime tracebacks.
+        cell_filename = f"Cell In[{execution_count}]"
+
+        returned_value = _NO_RETURN
+        captured_locals: dict[str, Any] = {}
+        wrapper_line_offset = 0
+
+        try:
+            try:
+                cell = prepare_cell(
+                    code,
+                    cell_filename,
+                    variables=builtins or {},
+                    wrap_in_function=wrap_in_function,
+                )
+            except SyntaxError as e:
+                result = ExecutionResult(stdout="", error=e, defined_methods={})
+                return result, code
+
+            # Keep the transformed body available to the after-execution hook.
+            code = cell.source
+            if cell.implicit_return_added:
+                get_harness_metrics().implicit_return()
+            has_explicit_return = cell.explicit_return
+            wrapper_line_offset = cell.wrapper_line_offset
+
+            if wrap_in_function:
+                exec_globals["__repl_captured_locals__"] = {}
+                # Host cells use Python defaults, independent of this module's future flags.
+                exec(
+                    compile(cell.execution_source(), cell_filename, "exec", dont_inherit=True),
+                    exec_globals,
+                )
+                # Execute with async safety (blocks Future.result() etc from event loop)
+                from aster.runtime.async_safety import agent_async_safety_context
+
+                coro = exec_globals["__repl_wrapper__"]()
+                with agent_async_safety_context():
+                    result_value = await _await_cell(coro, timeout)
+
+                # Extract captured locals (filter out non-serializable/internal items)
+                captured_locals = _extract_captured_locals(exec_globals)
+
+                returned_value = cell.returned_value(result_value)
+
+            else:
+                # Original mode: separate function defs from other statements
+                other_stmts: list[ast.stmt] = [
+                    n
+                    for n in cell.tree.body
+                    if not isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+                ]
+
+                # Execute function definitions
+                if cell.helper_ast is not None:
+                    exec(
+                        compile(cell.helper_ast, cell_filename, "exec", dont_inherit=True),
+                        exec_globals,
+                    )
+
+                # Execute other statements
+                if other_stmts:
+                    other_tree = ast.Module(body=other_stmts, type_ignores=[])
+                    has_await = any(isinstance(n, ast.Await) for n in ast.walk(other_tree))
+                    if has_await:
+                        other_code = ast.unparse(other_tree)
+                        indented = "\n".join("    " + line for line in other_code.split("\n"))
+                        wrapper = f"async def __wrapper__():\n{indented}"
+                        # Register wrapper with linecache so traceback can show source lines
+                        linecache.cache[cell_filename] = (
+                            len(wrapper),
+                            None,
+                            wrapper.splitlines(keepends=True),
+                            cell_filename,
+                        )
+                        exec(
+                            compile(wrapper, cell_filename, "exec", dont_inherit=True),
+                            exec_globals,
+                        )
+                        # Execute with async safety (blocks Future.result() etc)
+                        from aster.runtime.async_safety import (
+                            agent_async_safety_context,
+                        )
+
+                        coro = exec_globals["__wrapper__"]()
+                        with agent_async_safety_context():
+                            await _await_cell(coro, timeout)
+                    else:
+                        # Sync code execution - enable async safety for Future.result() etc
+                        from aster.runtime.async_safety import (
+                            agent_async_safety_context,
+                        )
+
+                        with agent_async_safety_context():
+                            exec(
+                                compile(other_tree, cell_filename, "exec", dont_inherit=True),
+                                exec_globals,
+                            )
+
+            # Helpers stay as REPL locals (captured via __repl_captured_locals__).
+            # The names list is kept in ExecutionResult.defined_methods for feedback only.
+            defined_methods = cell.finish_helpers(exec_globals)
+
+            result = ExecutionResult(
+                stdout=stdout_buffer.getvalue(),
+                stderr=stderr_buffer.getvalue(),
+                error=None,
+                defined_methods=defined_methods,
+                returned_value=returned_value,
+                explicit_return=has_explicit_return,
+                captured_locals=captured_locals,
+                wrapper_line_offset=wrapper_line_offset,
+                images=media_buffer.blocks,
+            )
+            return result, code
+
+        except ExecutionSignal as sig:
+            # Extract captured locals even on signal (IPython behavior).
+            # The wrapper function's finally block still runs before this handler,
+            # populating exec_globals["__repl_captured_locals__"] with all variables
+            # that were defined before the signal was raised.
+            captured_locals = _extract_captured_locals(exec_globals)
+
+            result = ExecutionResult(
+                stdout=stdout_buffer.getvalue(),
+                stderr=stderr_buffer.getvalue(),
+                error=None,  # NOT an error
+                signal=sig,  # Store signal separately
+                defined_methods={},
+                returned_value=_NO_RETURN,
+                explicit_return=False,
+                captured_locals=captured_locals,
+                wrapper_line_offset=wrapper_line_offset,
+                images=media_buffer.blocks,
+            )
+            return result, code
+
+        except (SystemExit, KeyboardInterrupt) as e:
+            # A generated cell used raise SystemExit / sys.exit() / exit() / quit()
+            # (or Ctrl-C surfaced as KeyboardInterrupt). These are BaseException,
+            # not Exception, so without this handler they would escape execute_code,
+            # propagate through the strategy into the parent async flow, and cancel
+            # sibling tasks (e.g. a surrounding asyncio.TaskGroup). Convert to an
+            # ordinary execution error so one cell cannot terminate the parent run.
+            # NOTE: asyncio.CancelledError (also BaseException) is deliberately NOT
+            # caught here — real cancellation must still propagate.
+            captured_locals = _extract_captured_locals(exec_globals)
+
+            # ExecutionResult.error is typed Exception | None, so wrap the
+            # BaseException in a RuntimeError (original kept as __cause__).
+            wrapped = RuntimeError(
+                f"{type(e).__name__} raised inside generated code. "
+                "Do not use raise SystemExit / sys.exit() / exit() / quit() to stop "
+                "a cell — use break, a flag, a helper return, or return_result()."
+            )
+            wrapped.__cause__ = e
+
+            result = ExecutionResult(
+                stdout=stdout_buffer.getvalue(),
+                stderr=stderr_buffer.getvalue(),
+                error=wrapped,
+                defined_methods={},
+                returned_value=_NO_RETURN,
+                explicit_return=False,
+                captured_locals=captured_locals,
+                wrapper_line_offset=wrapper_line_offset,
+                images=media_buffer.blocks,
+            )
+            return result, code
+
+        except asyncio.CancelledError as error:
+            error.execution_code = code  # type: ignore[attr-defined]
+            raise
+
+        except Exception as e:
+            # Extract captured locals even on error (IPython behavior).
+            # The wrapper function's finally block still runs before this handler,
+            # populating exec_globals["__repl_captured_locals__"] with all variables
+            # that were defined before the exception was raised.
+            captured_locals = _extract_captured_locals(exec_globals)
+
+            result = ExecutionResult(
+                stdout=stdout_buffer.getvalue(),
+                stderr=stderr_buffer.getvalue(),
+                error=e,
+                defined_methods={},
+                returned_value=_NO_RETURN,
+                explicit_return=False,
+                captured_locals=captured_locals,
+                wrapper_line_offset=wrapper_line_offset,
+                images=media_buffer.blocks,
+            )
+            return result, code
+
+    def _prepare_code_execution(
+        self,
+        code: str,
+        *,
+        builtins: dict[str, Any] | None,
+        validate: bool,
+        execution_count: int,
+        restrictions: RestrictionsConfig | None,
+        namespace: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], str, Exception | None]:
+        """Build the cell namespace, apply shared cleanup, and run validation."""
+        from aster.agentdoc.visibility import filter_mro_module_globals
+
+        exec_globals = filter_mro_module_globals(type(self.agent))
+
+        import typing as _typing
+
+        from aster.agentdoc import doc
+        from aster.decorators import strategy
+        from aster.media import Audio, File, Image, Media, Video
+        from aster.runtime.media_capture import show
+        from aster.runtime.pprint import pprint
+        from aster.strategies import (
+            CodeActStrategy,
+            CompositeStrategy,
+            PredictStrategy,
+            ReflexionStrategy,
+            TemplateStrategy,
+        )
+        from aster.strategies.pure_python import PurePythonStrategy
+
+        exec_globals.update(
+            {
+                "self": self.agent,
+                "asyncio": asyncio,
+                "typing": _typing,
+                "Annotated": _typing.Annotated,
+                "Any": _typing.Any,
+                "Literal": _typing.Literal,
+                "Optional": _typing.Optional,
+                "Union": _typing.Union,
+                "doc": doc,
+                "methods": methods,
+                "variables": variables,
+                "help": doc,
+                "pprint": pprint,
+                "show": show,
+                "Media": Media,
+                "Image": Image,
+                "Audio": Audio,
+                "Video": Video,
+                "File": File,
+                "strategy": strategy,
+                "PurePythonStrategy": PurePythonStrategy,
+                "CodeActStrategy": CodeActStrategy,
+                "ReflexionStrategy": ReflexionStrategy,
+                "PredictStrategy": PredictStrategy,
+                "TemplateStrategy": TemplateStrategy,
+                "CompositeStrategy": CompositeStrategy,
+            }
+        )
+        if builtins:
+            exec_globals.update(builtins)
+
+        from aster.runtime.code_validator import strip_redundant_imports
+        from aster.runtime.response_cleanup import strip_code_fences
+        from aster.runtime.restrictions import RestrictionsConfig
+
+        hm = get_harness_metrics()
+        code, fence_token = strip_code_fences(code)
+        if fence_token:
+            hm.fence_removal(fence_token)
+
+        effective_restrictions = restrictions or RestrictionsConfig()
+        exec_globals = _strip_blocked_modules(exec_globals, effective_restrictions.blocked_modules)
+        if namespace is not None:
+            namespace.clear()
+            namespace.update(exec_globals)
+            exec_globals = namespace
+
+        code, stripped_imports = strip_redundant_imports(code, set(exec_globals.keys()))
+        for stmt in stripped_imports:
+            hm.import_stripped(stmt)
+
+        validation_error = None
+        with hm.timer("time_code_validation"):
+            if validate:
+                try:
+                    from aster.runtime.code_validator import UnifiedCodeValidator, ValidationContext
+
+                    current_call = self._current_call
+                    forbidden_self_calls = (
+                        {current_call.method_name}
+                        if current_call and hasattr(current_call, "method_name")
+                        else set()
+                    )
+                    return_type = getattr(current_call, "return_type", None)
+                    importable_modules = {
+                        obj.__name__
+                        for obj in exec_globals.values()
+                        if isinstance(obj, types.ModuleType) and hasattr(obj, "__name__")
+                    }
+                    context = ValidationContext(
+                        code=code,
+                        agent_class=type(self.agent),
+                        available_names=set(exec_globals.keys()),
+                        importable_modules=importable_modules,
+                        restricted_imports=effective_restrictions.restricted_imports,
+                        blocked_modules=effective_restrictions.blocked_modules,
+                        forbidden_self_calls=forbidden_self_calls,
+                        execution_count=execution_count,
+                        agent=self.agent,
+                        exec_globals=exec_globals,
+                        return_type=return_type,
+                    )
+                    UnifiedCodeValidator(restrictions=effective_restrictions).validate(
+                        code, context
+                    )
+                except Exception as error:
+                    validation_error = error
+
+        return exec_globals, code, validation_error
 
     async def execute_nested(
         self,

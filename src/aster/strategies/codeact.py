@@ -2608,29 +2608,6 @@ Standard Python builtins and agent instance (`self`) are available."""
             )
         )
 
-    def _jsonable(self, value: Any) -> Any:
-        """JSON-coerce a Python value for the synthetic-return ``arguments``.
-
-        Mirrors :meth:`PredictStrategy._jsonable`. Handles Pydantic
-        models, dicts, sets, lists/tuples, then falls back to
-        ``json.dumps`` round-trip; non-serialisable values become their
-        ``str()`` repr so the synthetic event never raises.
-        """
-        if isinstance(value, BaseModel):
-            return value.model_dump(mode="json")
-        if isinstance(value, dict):
-            return {str(k): self._jsonable(v) for k, v in value.items()}
-        if isinstance(value, set):
-            converted = [self._jsonable(v) for v in value]
-            return sorted(converted, key=lambda item: json.dumps(item, sort_keys=True))
-        if isinstance(value, (list, tuple)):
-            return [self._jsonable(v) for v in value]
-        try:
-            json.dumps(value)
-            return value
-        except TypeError:
-            return str(value)
-
     def _maybe_parse_json_string(self, value: Any) -> Any:
         """Parse a JSON or Python literal string, otherwise return as-is.
 

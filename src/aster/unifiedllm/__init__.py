@@ -10,6 +10,7 @@ from aster.llm_types import (
     ToolCall,
     assistant_message,
 )
+from aster.unifiedllm._http_client import defer_http_client_init
 from aster.unifiedllm.admission import (
     AdmissionCallCapError,
     AdmissionControlConfig,
@@ -28,7 +29,7 @@ from aster.unifiedllm.broker_admission import (
     BrokerAdmissionSnapshot,
 )
 from aster.unifiedllm.controlled import AdmissionControl
-from aster.unifiedllm.errors import EmptyContentError, ReasoningReplayError
+from aster.unifiedllm.errors import EmptyContentError, ProviderResponseError, ReasoningReplayError
 from aster.unifiedllm.fake import (
     FakeLLMCall,
     FakeLLMClient,
@@ -87,6 +88,7 @@ __all__ = [
     "AssistantText",
     "AssistantReasoning",
     "ReasoningReplayError",
+    "ProviderResponseError",
     # Admission control
     "AdmissionBroker",
     "AdmissionCallCapError",
@@ -104,6 +106,7 @@ __all__ = [
     "CooldownAdmissionPermit",
     # HTTP config
     "HttpConfig",
+    "defer_http_client_init",
     # Retry utilities
     "EmptyContentError",
     "RetryConfig",
